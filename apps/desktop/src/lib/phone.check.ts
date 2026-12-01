@@ -76,6 +76,12 @@ for (const sel of [".mb-bulk .pdbulk-fields", ".mb-bulk .pdbulk-acts"])
 if (decl(CAL, ".mb-bulk .pdbulk-acts>.mb-btn", "width") !== "100%") throw new Error(`${CAL} the bulk panel buttons must be full width on phones`);
 if (!decl(CAL, ".mb-bulk .pdbulk-acts>.mb-btn.pri", "scroll-margin-bottom").includes("--mb-safe-b"))
   throw new Error(`${CAL} Apply must scroll clear of the sticky footer and the home indicator`);
+// Coral stays on the primary action: no calendar rule may repaint every .mb-btn under a
+// parent (that outranks .mb-btn.pri, as the first 0.3.76 Cancel fill did to Apply).
+for (const m of sheets.get(CAL)!.matchAll(/([^{}]+)\{([^}]*)\}/g))
+  for (const sel of m[1]!.split(",").map((s) => s.trim()))
+    if (/\s|>/.test(sel) && /\.mb-btn$/.test(sel) && /(^|;)\s*background\s*:/.test(m[2]!))
+      throw new Error(`${CAL} ${sel} paints every button under it, the coral Apply too: add :not(.pri)`);
 // Phone-only classes never style the desktop card.
 const desktopCss = read(`${process.cwd()}/src/styles.css`);
 for (const cls of [".mb-bulk", ".mb-dtday", ".mb-wheel", ".mb-dtgrid"])

@@ -138,7 +138,8 @@
   .mb-bulk .mb-input{min-width:0;background:var(--mb-raised2)}
   .mb-bulk .pdbulk-sum{margin:0;font-size:13px;line-height:1.45;color:var(--mb-muted)}
   .mb-bulk .pdbulk-acts{display:flex;flex-direction:column;gap:10px}
-  .mb-bulk .pdbulk-acts>.mb-btn{width:100%;background:var(--mb-raised2)}
+  .mb-bulk .pdbulk-acts>.mb-btn{width:100%}
+  .mb-bulk .pdbulk-acts>.mb-btn:not(.pri){background:var(--mb-raised2)}
   .mb-bulk .pdbulk-acts>.mb-btn.pri{scroll-margin-bottom:calc(84px + var(--mb-safe-b))}
   .mb-bulk .pdbulk-note{font-size:13.5px;line-height:1.45;color:var(--mb-ink)}
   .mb-bulk .pdbulk-note.bad{color:var(--c-bad)}
