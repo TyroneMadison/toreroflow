@@ -5,6 +5,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Every change ships to both surfaces: the web app at app.torerone.com and the
 desktop app (a `v*` tag publishes it through auto-update).
 
+## [0.3.77] - 2026-12-01
+
+### Fixed - Apply to all accounts is coral again on phones (I2 follow-up)
+
+- In 0.3.76 the new grey fill for Cancel in the phone **Change all dates** panel also painted **Apply to all accounts**, so Apply showed dark text on grey instead of coral. Only Cancel is grey now; Apply is the coral primary button again. Desktop and web on wider windows were not affected
+- `phone.check.ts` now fails if a calendar phone rule repaints every button under a parent (which outranks the coral primary)
+
 ## [0.3.76] - 2026-12-01
 
 ### Changed - The post details card on phones (I2)
