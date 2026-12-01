@@ -16,9 +16,12 @@ const files = [
   `${process.cwd()}/src/styles/mobile.css`,
   ...(existsSync(dir) ? (readdirSync(dir) as string[]).filter((f) => f.endsWith(".css")).map((f) => `${dir}/${f}`) : []),
 ];
+const read = (file: string) => (readFileSync(file, "utf8") as string).replace(/\/\*[\s\S]*?\*\//g, "");
+const sheets = new Map<string, string>();
 for (const file of files) {
   const name = file.slice(file.indexOf("src/"));
-  const css = (readFileSync(file, "utf8") as string).replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = read(file);
+  sheets.set(name, css);
   const queries = css.match(/@media[^{]*/g) ?? [];
   if (!queries.length) throw new Error(`${name} has no media query`);
   for (const q of queries) {
@@ -37,6 +40,46 @@ for (const file of files) {
   if (outside.replace(/@media[^{]*/g, "").trim()) throw new Error(`${name} has rules outside the phone query: ${outside.trim().slice(0, 80)}`);
 }
 if (PHONE_QUERY !== `(max-width: ${PHONE_MAX}px)`) throw new Error("PHONE_QUERY drifted from PHONE_MAX");
+
+// The post details card on phones (Change all dates, per-account times, the date sheet):
+// 44px tap targets with 8px between them, 16px inputs (no iOS zoom on focus), the bulk
+// panel in one column with Apply full width and clear of the sticky footer. Measured at
+// 320, 360 and 390 wide when this was pinned; these keep the rules from drifting.
+const decl = (file: string, selector: string, prop: string) => {
+  const css = sheets.get(file);
+  if (!css) throw new Error(`${file} is not a phone stylesheet`);
+  const at = css.search(new RegExp(`(?<=(?:^|[{}])\\s*)${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\{`));
+  if (at < 0) throw new Error(`${file} has no rule for ${selector}`);
+  const body = css.slice(css.indexOf("{", at) + 1, css.indexOf("}", at));
+  const m = body.match(new RegExp(`(?:^|;)\\s*${prop}:([^;]+)`));
+  if (!m) throw new Error(`${file} ${selector} sets no ${prop}`);
+  return m[1]!.replace(/\s*!important/, "").trim();
+};
+const atLeast = (file: string, selector: string, prop: string, min: number) => {
+  const v = decl(file, selector, prop);
+  if (!(parseFloat(v) >= min)) throw new Error(`${file} ${selector} ${prop} is ${v}, want at least ${min}px`);
+};
+const CAL = "src/styles/mobile/calendar.css";
+const MOB = "src/styles/mobile.css";
+for (const sel of [".mb-dtday", ".mb-wheel button"]) for (const prop of ["height", "min-height"]) atLeast(CAL, sel, prop, 44);
+atLeast(CAL, ".mb-dttime .mb-chip", "height", 44);
+for (const sel of [".mb-dtgrid", ".mb-wheel", ".mb-dtwheels"]) atLeast(CAL, sel, "gap", 8);
+atLeast(MOB, ".mb-btn", "min-height", 44);
+atLeast(MOB, ".mb-btn.sm", "min-height", 44);
+atLeast(MOB, ".mb-input", "min-height", 44);
+atLeast(MOB, ".mb-input", "font-size", 16);
+const mob = sheets.get(MOB)!;
+if (!/\.overlay :is\(button,[^{]*\{min-height:44px;min-width:44px\}/.test(mob)) throw new Error(`${MOB} lost the 44px rule for every control in a sheet`);
+if (!/\.overlay :is\(input[^{]*\{min-height:44px;font-size:16px\}/.test(mob)) throw new Error(`${MOB} lost the 16px rule for every input in a sheet`);
+for (const sel of [".mb-bulk .pdbulk-fields", ".mb-bulk .pdbulk-acts"])
+  if (decl(CAL, sel, "flex-direction") !== "column") throw new Error(`${CAL} ${sel} must stack in one column on phones`);
+if (decl(CAL, ".mb-bulk .pdbulk-acts>.mb-btn", "width") !== "100%") throw new Error(`${CAL} the bulk panel buttons must be full width on phones`);
+if (!decl(CAL, ".mb-bulk .pdbulk-acts>.mb-btn.pri", "scroll-margin-bottom").includes("--mb-safe-b"))
+  throw new Error(`${CAL} Apply must scroll clear of the sticky footer and the home indicator`);
+// Phone-only classes never style the desktop card.
+const desktopCss = read(`${process.cwd()}/src/styles.css`);
+for (const cls of [".mb-bulk", ".mb-dtday", ".mb-wheel", ".mb-dtgrid"])
+  if (desktopCss.includes(cls)) throw new Error(`styles.css styles ${cls}, a phone-only class: keep it inside the phone query`);
 // Phone avatars show at most two initials, so the text fits the circle.
 for (const [name, want] of [["Northwind Studio", "NS"], ["acme", "A"], ["Lumen Fitness Club", "LF"], ["  ", "?"]] as const)
   if (initials(name) !== want) throw new Error(`initials(${JSON.stringify(name)}) is ${initials(name)}, want ${want}`);

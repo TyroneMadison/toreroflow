@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Modal from "./Modal";
 import CoverModal from "./CoverModal";
 import PreviewModal from "./PreviewModal";
@@ -362,6 +362,19 @@ export default function PostDetailModal({
     ? "Leave the time blank and each account keeps its own time."
     : `Moves ${accounts(bulk.moves.length)} to ${fmtBulkDay(bulkDate)}, ${bulkTime ? `all at ${fmtBulkClock(bulkTime)}` : "each at its own time"}.`;
 
+  // Phones: Apply stays in view when the panel opens and while a field has focus
+  // (the keyboard or the date picker covers the bottom of the sheet).
+  const applyRef = useRef<HTMLButtonElement>(null);
+  const showApply = () => applyRef.current?.scrollIntoView({ block: "nearest" });
+  useEffect(() => {
+    if (bulkOpen && isPhone) showApply();
+  }, [bulkOpen, isPhone]);
+  const onBulkFocus = () => {
+    if (!isPhone) return;
+    showApply();
+    window.visualViewport?.addEventListener("resize", showApply, { once: true });
+  };
+
   const runBulk = async (moves: BulkPlan["moves"], skipped: BulkPlan["skipped"], keep: BulkResult["saved"] = []) => {
     if (moves.length === 0) return;
     setBulkBusy(true);
@@ -381,6 +394,12 @@ export default function PostDetailModal({
     }
   };
 
+  // Desktop: Cancel then Apply on one row. Phone: Apply full width, Cancel under it.
+  const bulkCancel = (
+    <button type="button" className={isPhone ? "mb-btn" : "btn ghost"} disabled={bulkBusy} onClick={() => setBulkOpen(false)}>
+      Cancel
+    </button>
+  );
   const bulkBlock = canBulk && (
     <div className={isPhone ? "mb-bulk" : "pdbulk"} data-testid="post-details.bulk">
       {bulkOpen ? (
@@ -401,6 +420,7 @@ export default function PostDetailModal({
                 min={localValue(null).slice(0, 10)}
                 value={bulkDate}
                 onChange={(e) => setBulkDate(e.target.value)}
+                onFocus={onBulkFocus}
                 data-testid="post-details.bulk.date"
               />
             </div>
@@ -414,6 +434,7 @@ export default function PostDetailModal({
                 className={isPhone ? "mb-input" : "field-in"}
                 value={bulkTime}
                 onChange={(e) => setBulkTime(e.target.value)}
+                onFocus={onBulkFocus}
                 data-testid="post-details.bulk.time"
               />
             </div>
@@ -425,10 +446,9 @@ export default function PostDetailModal({
           )}
           {bulk.skipped.length > 0 && <p className="pdbulk-sum">{skipLine(bulk.skipped)}</p>}
           <div className="pdbulk-acts">
-            <button type="button" className={isPhone ? "mb-btn" : "btn ghost"} disabled={bulkBusy} onClick={() => setBulkOpen(false)}>
-              Cancel
-            </button>
+            {!isPhone && bulkCancel}
             <button
+              ref={applyRef}
               type="button"
               className={isPhone ? "mb-btn pri" : "btn pri"}
               disabled={!bulkDate || bulk.error !== null || bulkBusy || busy}
@@ -437,6 +457,7 @@ export default function PostDetailModal({
             >
               {bulkBusy ? "Applying" : "Apply to all accounts"}
             </button>
+            {isPhone && bulkCancel}
           </div>
         </div>
       ) : isPhone ? (
