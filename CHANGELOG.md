@@ -5,6 +5,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Every change ships to both surfaces: the web app at app.torerone.com and the
 desktop app (a `v*` tag publishes it through auto-update).
 
+## [0.3.76] - 2026-12-01
+
+### Changed - The post details card on phones (I2)
+
+- **Change all dates on a phone**: the panel is now one column: Date, then Time (optional), then **Apply to all accounts** across the full width with Cancel under it. Before, at 360 and 390 wide the two fields sat side by side and Apply shared a row with Cancel
+- Opening the panel scrolls the sheet so Apply is in view above the sticky Cancel / Save changes bar (it used to open below the fold), and tapping Date or Time keeps Apply in view while the keyboard or date picker is up. Apply also clears the home indicator on phones that have one
+- **The date and time sheet** (tap one account's time): days and wheel rows are 44px tall with 8px between them (they were 39px and 40px, nearly touching), and **In 10 minutes** is 44px tall
+- "Same time for every platform" wraps on a 320 wide phone instead of cutting off
+- Measured with a headless phone at 320, 360 and 390 wide: every button, field, link and account row on the card is at least 44px tall with 8px or more between targets, inputs are 16px (no zoom on focus), and nothing runs past the screen edge. `phone.check.ts` now pins those rules. Desktop and wider windows are unchanged
+
 ## [0.3.75] - 2026-12-01
 
 ### Added - Change all dates on a post (I1)
