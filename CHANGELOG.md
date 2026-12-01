@@ -5,6 +5,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Every change ships to both surfaces: the web app at app.torerone.com and the
 desktop app (a `v*` tag publishes it through auto-update).
 
+## [0.3.75] - 2026-12-01
+
+### Added - Change all dates on a post (I1)
+
+- **One date for every account at once**: a post's details card (open it from the Calendar) has a **Change all dates** button under its accounts when the post goes to more than one (desktop, web and phone). Pick a date, and optionally a time under **Time (optional)**, then **Apply to all accounts**
+- With the time left blank, every account keeps its own time of day and only the date changes (9:00 stays 9:00, also across a daylight saving change); with a time, every account gets that date and time
+- Apply saves straight away through the same reschedule as each account's own picker (one call per account), so each publish job moves with it. Posted, publishing, failed and sent-to-client accounts stay untouched, and the card says how many were skipped and why. A date and time already passed is refused before anything saves, the same rule as the per-account picker
+- If an account is refused while saving, the others stay saved and the card names the one that failed, with a **Retry** button for just those
+- Each account's own date and time picker works exactly as before, and starts from its new time after a bulk change
+- No API change: the card calls `PATCH /posts/targets/:id/reschedule` once per account that moves
+
 ## [0.3.74] - 2026-11-28
 
 ### Fixed - The Inbox live dot sits by its title (H1 follow-up)
