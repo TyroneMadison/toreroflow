@@ -2188,3 +2188,20 @@ button.pdpf-pick:focus-visible{outline:2px solid var(--v);outline-offset:3px;bor
 .pdpf .pdstatus{align-self:center;margin-left:auto}
 .pdpf-when{flex:1 1 220px;min-width:0}
 .pdpf-fixed{font-size:12.5px;color:var(--txt-2)}
+/* "Change all dates": one date (and maybe one time) for every account on the post. */
+.pdbulk{display:flex;flex-direction:column;align-items:flex-start;gap:8px;margin-top:10px}
+.pdbulk-open{font-size:12px}
+.pdbulk-panel{align-self:stretch;display:flex;flex-direction:column;gap:10px;padding:12px;border-radius:13px;border:1px solid var(--brd-soft);background:var(--glass)}
+.pdbulk-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px}
+.pdbulk-head b{font-size:13px;font-weight:650}
+.pdbulk-head small{font-size:11.5px;color:var(--txt-3)}
+.pdbulk-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.pdbulk-field{min-width:0}
+.pdbulk-field .flabel{margin-bottom:6px}
+.pdbulk-field .field-in{padding:9px 11px;font-size:13px}
+.pdbulk-sum{margin:0;font-size:11.5px;line-height:1.45;color:var(--txt-3)}
+.pdbulk-panel .autherr{margin-top:0}
+.pdbulk-acts{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}
+.pdbulk-note{font-size:12px;line-height:1.45;color:var(--txt-2)}
+.pdbulk-note.bad{color:var(--red)}
+.pdbulk-note .btn{margin-top:6px;font-size:11.5px}

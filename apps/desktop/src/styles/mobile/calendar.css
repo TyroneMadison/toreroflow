@@ -124,6 +124,23 @@
   .mb-sametime{display:flex;align-items:center;gap:12px;width:100%;min-height:56px;padding:0;border:0;background:none;color:var(--mb-ink);font:inherit;text-align:left;cursor:pointer}
   .mb-sametime .mb-lt b{font-size:15px;font-weight:620}
   .mb-sametime .mb-lt small{font-size:12.5px}
+  /* "Change all dates" on the details sheet: 48px fields and buttons, fits 360. */
+  .mb-bulk{display:flex;flex-direction:column;gap:10px}
+  .mb-bulk .mb-bulkchev{flex:none;width:18px;height:18px;stroke:var(--mb-muted);stroke-width:2;fill:none;stroke-linecap:round;stroke-linejoin:round}
+  .mb-bulk .pdbulk-panel{display:flex;flex-direction:column;gap:12px;padding:14px 12px;border:0;border-radius:18px;background:var(--mb-raised)}
+  .mb-bulk .pdbulk-head{display:flex;flex-direction:column;gap:2px}
+  .mb-bulk .pdbulk-head b{font-size:15.5px;font-weight:650;color:var(--mb-ink)}
+  .mb-bulk .pdbulk-head small{font-size:12.5px;color:var(--mb-muted)}
+  .mb-bulk .pdbulk-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(136px,1fr));gap:10px}
+  .mb-bulk .mb-field{min-width:0}
+  .mb-bulk .mb-input{min-width:0;background:var(--mb-raised2)}
+  .mb-bulk .pdbulk-sum{margin:0;font-size:13px;line-height:1.45;color:var(--mb-muted)}
+  .mb-bulk .pdbulk-acts{display:flex;gap:10px}
+  .mb-bulk .pdbulk-acts>.mb-btn{flex:none;padding:0 16px}
+  .mb-bulk .pdbulk-acts>.mb-btn.pri{flex:1 1 auto}
+  .mb-bulk .pdbulk-note{font-size:13.5px;line-height:1.45;color:var(--mb-ink)}
+  .mb-bulk .pdbulk-note.bad{color:var(--c-bad)}
+  .mb-bulk .pdbulk-note .mb-btn{display:flex;margin-top:8px}
   .mb-yttask{display:flex;align-items:center;gap:12px;min-height:60px;padding:8px 12px;border-radius:16px;background:var(--mb-raised)}
   .mb-yttask .mb-lt small{white-space:normal}
   .mb-ab{display:block}

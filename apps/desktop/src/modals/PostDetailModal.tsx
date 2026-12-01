@@ -8,6 +8,7 @@ import Pf from "../components/Pf";
 import { api, fileUrl, uploadAbThumb, type MediaAssetInfo, type PostTargetInfo } from "../lib/api";
 import { PF_ID, PLATFORM_LABELS } from "../lib/platforms";
 import { canMove, POST_STATUS } from "../lib/postStatus";
+import { applyBulk, bulkPlan, localValue, skippedText, withSaved, type BulkPlan, type BulkResult } from "../lib/bulkReschedule";
 import { captionLimits, explainPublishFailure, scheduleTimeError } from "@toreroflow/core";
 import { useIsPhone } from "../lib/phone";
 import { navigate } from "../lib/routes";
@@ -35,13 +36,6 @@ interface PostDetailModalProps {
 
 type AbTest = NonNullable<NonNullable<PostTargetInfo["youtube"]>["abTest"]>;
 
-/** Local datetime value ("YYYY-MM-DDTHH:mm") for the picker. */
-function localValue(iso: string | null): string {
-  const d = iso ? new Date(iso) : new Date();
-  const pad = (n: number) => n.toString().padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
 // Wider than moving: a failed post cannot move, but its words can change
 // before a retry.
 const captionEditableFor = (t: PostTargetInfo) => t.status === "scheduled" || t.status === "failed";
@@ -61,7 +55,10 @@ export default function PostDetailModal({
   onChanged,
 }: PostDetailModalProps) {
   const toast = useToast();
-  const platforms = siblings?.length ? siblings : [opened];
+  // Times "Change all dates" saved while this stays open, laid over the
+  // opener's snapshot so each picker starts from its new time.
+  const [saved, setSaved] = useState<Record<string, string>>({});
+  const platforms = withSaved(siblings?.length ? siblings : [opened], saved);
   const multi = platforms.length > 1;
   const [activeId, setActiveId] = useState(opened.id);
   /** The platform picked in the list. Everything below the list is about it. */
@@ -340,6 +337,173 @@ export default function PostDetailModal({
       setBusy(false);
     }
   };
+
+  /*
+   * "Change all dates": one date, and optionally one time, for every account
+   * on this post. Apply saves straight away through each account's own
+   * reschedule (which re-keys its publish job), so posted and in-flight
+   * accounts are skipped exactly as the server refuses them, and a refusal on
+   * one never undoes the rest. Captions and other unsaved edits stay for Save.
+   */
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkDate, setBulkDate] = useState("");
+  const [bulkTime, setBulkTime] = useState("");
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkDone, setBulkDone] = useState<(BulkResult & { day: string; skipped: BulkPlan["skipped"] }) | null>(null);
+  const canBulk = multi && platforms.some((t) => canMove(t.status));
+  const bulk = bulkPlan(platforms, whenOf, bulkDate, bulkTime);
+  const bulkError = bulkDate ? bulk.error : null;
+  const accounts = (n: number) => `${n} ${n === 1 ? "account" : "accounts"}`;
+  const fmtBulkDay = (d: string) => new Date(`${d}T12:00`).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
+  const fmtBulkClock = (hhmm: string) => new Date(`2000-01-01T${hhmm}`).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const skipLine = (s: BulkPlan["skipped"]) =>
+    s.length ? `${s.length} skipped: ${skippedText(s)}. Only scheduled posts can move.` : "";
+  const bulkSummary = !bulkDate
+    ? "Leave the time blank and each account keeps its own time."
+    : `Moves ${accounts(bulk.moves.length)} to ${fmtBulkDay(bulkDate)}, ${bulkTime ? `all at ${fmtBulkClock(bulkTime)}` : "each at its own time"}.`;
+
+  const runBulk = async (moves: BulkPlan["moves"], skipped: BulkPlan["skipped"], keep: BulkResult["saved"] = []) => {
+    if (moves.length === 0) return;
+    setBulkBusy(true);
+    try {
+      const r = await applyBulk(moves, (id, scheduledAt) => api.patch(`/posts/targets/${id}/reschedule`, { scheduledAt }));
+      setSaved((m) => ({ ...m, ...Object.fromEntries(r.saved.map((s) => [s.target.id, s.iso])) }));
+      setWhens((m) => {
+        const next = { ...m };
+        for (const s of r.saved) delete next[s.target.id];
+        return next;
+      });
+      setBulkDone({ saved: [...keep, ...r.saved], failed: r.failed, day: moves[0]!.value.slice(0, 10), skipped });
+      if (r.failed.length === 0) setBulkOpen(false);
+      if (r.saved.length) onChanged();
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const bulkBlock = canBulk && (
+    <div className={isPhone ? "mb-bulk" : "pdbulk"} data-testid="post-details.bulk">
+      {bulkOpen ? (
+        <div className="pdbulk-panel" role="group" aria-labelledby="pd-bulk-h">
+          <div className="pdbulk-head">
+            <b id="pd-bulk-h">Change all dates</b>
+            <small>One date for every account on this post</small>
+          </div>
+          <div className="pdbulk-fields">
+            <div className={isPhone ? "mb-field" : "pdbulk-field"}>
+              <label htmlFor="pd-bulk-date" className={isPhone ? undefined : "flabel"}>
+                Date
+              </label>
+              <input
+                id="pd-bulk-date"
+                type="date"
+                className={isPhone ? "mb-input" : "field-in"}
+                min={localValue(null).slice(0, 10)}
+                value={bulkDate}
+                onChange={(e) => setBulkDate(e.target.value)}
+                data-testid="post-details.bulk.date"
+              />
+            </div>
+            <div className={isPhone ? "mb-field" : "pdbulk-field"}>
+              <label htmlFor="pd-bulk-time" className={isPhone ? undefined : "flabel"}>
+                Time (optional)
+              </label>
+              <input
+                id="pd-bulk-time"
+                type="time"
+                className={isPhone ? "mb-input" : "field-in"}
+                value={bulkTime}
+                onChange={(e) => setBulkTime(e.target.value)}
+                data-testid="post-details.bulk.time"
+              />
+            </div>
+          </div>
+          {bulkError ? (
+            <div className={isPhone ? "mb-err" : "autherr"}>{bulkError}</div>
+          ) : (
+            <p className="pdbulk-sum">{bulkSummary}</p>
+          )}
+          {bulk.skipped.length > 0 && <p className="pdbulk-sum">{skipLine(bulk.skipped)}</p>}
+          <div className="pdbulk-acts">
+            <button type="button" className={isPhone ? "mb-btn" : "btn ghost"} disabled={bulkBusy} onClick={() => setBulkOpen(false)}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className={isPhone ? "mb-btn pri" : "btn pri"}
+              disabled={!bulkDate || bulk.error !== null || bulkBusy || busy}
+              onClick={() => void runBulk(bulk.moves, bulk.skipped)}
+              data-testid="post-details.bulk.apply"
+            >
+              {bulkBusy ? "Applying" : "Apply to all accounts"}
+            </button>
+          </div>
+        </div>
+      ) : isPhone ? (
+        <button
+          type="button"
+          className="mb-sametime"
+          onClick={() => {
+            setBulkOpen(true);
+            setBulkDone(null);
+          }}
+          data-testid="post-details.bulk.open"
+        >
+          <span className="mb-lic n">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <use href="#i-cal" />
+            </svg>
+          </span>
+          <span className="mb-lt">
+            <b>Change all dates</b>
+            <small>One date for every account, times kept or set</small>
+          </span>
+          <svg className="mb-bulkchev" viewBox="0 0 24 24" aria-hidden="true">
+            <use href="#i-chev-r" />
+          </svg>
+        </button>
+      ) : (
+        <button
+          type="button"
+          className="btn ghost pdbulk-open"
+          onClick={() => {
+            setBulkOpen(true);
+            setBulkDone(null);
+          }}
+          data-testid="post-details.bulk.open"
+        >
+          <svg>
+            <use href="#i-cal" />
+          </svg>{" "}
+          Change all dates
+        </button>
+      )}
+      {bulkDone && (
+        <div className={`pdbulk-note${bulkDone.failed.length ? " bad" : ""}`} aria-live="polite" data-testid="post-details.bulk.result">
+          {bulkDone.saved.length > 0 && <span>Moved {accounts(bulkDone.saved.length)} to {fmtBulkDay(bulkDone.day)}. </span>}
+          {bulkDone.skipped.length > 0 && <span>{skipLine(bulkDone.skipped)} </span>}
+          {bulkDone.failed.length > 0 && (
+            <>
+              <span>
+                Could not save{" "}
+                {bulkDone.failed.map((f) => `${PLATFORM_LABELS[f.target.platform]} (${f.message.replace(/\.$/, "")})`).join(", ")}.
+                {bulkDone.saved.length > 0 ? " The rest are saved." : ""}{" "}
+              </span>
+              <button
+                type="button"
+                className={isPhone ? "mb-btn sm" : "btn ghost"}
+                disabled={bulkBusy}
+                onClick={() => void runBulk(bulkDone.failed, bulkDone.skipped, bulkDone.saved)}
+                data-testid="post-details.bulk.retry"
+              >
+                {bulkBusy ? "Retrying" : `Retry ${accounts(bulkDone.failed.length)}`}
+              </button>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
 
   /**
    * This caption onto every post that day, this one included.
@@ -717,6 +881,7 @@ export default function PostDetailModal({
                 <span className={`mb-tog${sameTime ? " on" : ""}`} aria-hidden="true" />
               </button>
             )}
+            {bulkBlock}
             {platforms.some((t) => !canMove(t.status)) && movable.length > 0 && <p className="mb-p muted small">Only scheduled posts can be moved.</p>}
 
             {target.youtube && target.youtube.studioTasks.length > 0 && (
@@ -1131,6 +1296,7 @@ export default function PostDetailModal({
             Only scheduled posts can be moved.
           </p>
         )}
+        {bulkBlock}
 
         {target.youtube && (target.youtube.studioTasks.length > 0 || target.youtube.enrich) && (
           <div className="pdtasks">
