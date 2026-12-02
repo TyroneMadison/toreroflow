@@ -148,7 +148,13 @@ export interface ZernioAccount {
   followersCount?: number;
   externalPostCount?: number;
   isActive?: boolean;
+  /** What the platform granted, e.g. LinkedIn w_member_social, r_member_postAnalytics. */
+  permissions?: unknown;
   metadata?: {
+    /** LinkedIn: "personal" or "organization". */
+    accountType?: string;
+    /** The same grant as one comma separated string. */
+    scope?: string;
     profileData?: {
       username?: string;
       displayName?: string;
@@ -163,6 +169,73 @@ export function zernioProfileId(account: ZernioAccount): string | null {
   if (typeof p === "string") return p;
   if (p && typeof p === "object" && typeof p._id === "string") return p._id;
   return null;
+}
+
+/** The profile's name when Zernio populated it, else null. */
+export function zernioProfileName(account: ZernioAccount): string | null {
+  const p = account.profileId ?? account.profile;
+  const name = p && typeof p === "object" ? (p as { name?: unknown }).name : undefined;
+  return typeof name === "string" ? name : null;
+}
+
+/** The scopes an account was granted: permissions[], else metadata.scope split on commas. */
+export function zernioScopes(account: ZernioAccount): string[] {
+  if (Array.isArray(account.permissions)) return account.permissions.filter((s): s is string => typeof s === "string");
+  const raw = account.metadata?.scope;
+  return typeof raw === "string" ? raw.split(/[,\s]+/).filter(Boolean) : [];
+}
+
+/** A Zernio account's health, as far as Toreroflow reads it. */
+export interface AccountHealth {
+  status: string | null;
+  tokenValid: boolean | null;
+  tokenExpiresAt: string | null;
+  permissions: { posting: Array<{ scope: string; granted: boolean }>; analytics: Array<{ scope: string; granted: boolean }> };
+}
+
+const grants = (raw: unknown): Array<{ scope: string; granted: boolean }> =>
+  Array.isArray(raw)
+    ? raw.flatMap((g) => (g && typeof g === "object" && typeof (g as { scope?: unknown }).scope === "string" ? [{ scope: (g as { scope: string }).scope, granted: (g as { granted?: unknown }).granted === true }] : []))
+    : [];
+
+export function accountHealth(data: Record<string, unknown>): AccountHealth {
+  const perms = (data.permissions ?? {}) as Record<string, unknown>;
+  const token = (data.tokenStatus ?? {}) as Record<string, unknown>;
+  return {
+    status: typeof data.status === "string" ? data.status : null,
+    tokenValid: typeof token.valid === "boolean" ? token.valid : null,
+    tokenExpiresAt: typeof token.expiresAt === "string" ? token.expiresAt : null,
+    permissions: { posting: grants(perms.posting), analytics: grants(perms.analytics) },
+  };
+}
+
+/** A post made outside Zernio (ExternalPostSummary). */
+export interface ExternalPost {
+  platform: string;
+  platformPostId: string;
+  url: string | null;
+  content: string | null;
+  publishedAt: string | null;
+  mediaType: string | null;
+  durationSec: number | null;
+}
+
+export function externalPost(raw: unknown): ExternalPost | null {
+  const p = raw as Record<string, unknown> | null;
+  if (!p || typeof p !== "object") return null;
+  const id = typeof p.platformPostId === "string" && p.platformPostId ? p.platformPostId : null;
+  if (!id) return null;
+  const items = Array.isArray(p.mediaItems) ? (p.mediaItems as Array<Record<string, unknown>>) : [];
+  const dur = [p.duration, p.videoDuration, items[0]?.duration].find((v) => typeof v === "number" && Number.isFinite(v)) as number | undefined;
+  return {
+    platform: typeof p.platform === "string" ? p.platform : "unknown",
+    platformPostId: id,
+    url: typeof p.platformPostUrl === "string" ? p.platformPostUrl : null,
+    content: typeof p.content === "string" ? p.content : null,
+    publishedAt: typeof p.publishedAt === "string" ? p.publishedAt : null,
+    mediaType: typeof p.mediaType === "string" ? p.mediaType : typeof items[0]?.type === "string" ? (items[0]!.type as string) : null,
+    durationSec: dur ?? null,
+  };
 }
 
 export interface HistoryWindow {
@@ -920,6 +993,63 @@ export class ZernioProvider {
       return accounts;
     }
     return tagged;
+  }
+
+  // ---------------------------------------------------------------------------
+  // LinkedIn (J2, Torerone's personal profile). Read calls, plus the one
+  // import of a post made by hand from its link.
+  // ---------------------------------------------------------------------------
+
+  /**
+   * An account's health: token state and what the platform granted, per area
+   * (posting, analytics). GET /v1/accounts/{accountId}/health
+   * (https://docs.zernio.com/accounts/get-account-health).
+   */
+  async accountHealth(accountId: string): Promise<AccountHealth> {
+    const data = await this.request<Record<string, unknown>>("GET", `/accounts/${encodeURIComponent(accountId)}/health`);
+    return accountHealth(data);
+  }
+
+  /**
+   * One LinkedIn post's numbers by urn, personal profiles included.
+   * GET /v1/accounts/{accountId}/linkedin-post-analytics?urn=
+   * (https://docs.zernio.com/analytics/get-linkedin-post-analytics).
+   */
+  async linkedinPostAnalytics(accountId: string, urn: string): Promise<{ analytics: Record<string, unknown>; lastUpdated: string | null; accountType: string | null }> {
+    const data = await this.request<Record<string, unknown>>(
+      "GET",
+      `/accounts/${encodeURIComponent(accountId)}/linkedin-post-analytics?urn=${encodeURIComponent(urn)}`,
+    );
+    return {
+      analytics: (data.analytics && typeof data.analytics === "object" ? data.analytics : {}) as Record<string, unknown>,
+      lastUpdated: typeof data.lastUpdated === "string" ? data.lastUpdated : null,
+      accountType: typeof data.accountType === "string" ? data.accountType : null,
+    };
+  }
+
+  /**
+   * Posts made outside Zernio on one account, newest first (about 12 months).
+   * GET /v1/posts?source=external&accountId= (https://docs.zernio.com/posts/list-posts).
+   * A LinkedIn personal profile returns none: LinkedIn has no listing for it.
+   */
+  async externalPosts(accountId: string, limit = 50): Promise<ExternalPost[]> {
+    const data = await this.request<Record<string, unknown>>(
+      "GET",
+      `/posts?source=external&accountId=${encodeURIComponent(accountId)}&limit=${limit}`,
+    );
+    const arr = Array.isArray(data.posts) ? data.posts : Array.isArray(data.data) ? data.data : [];
+    return (arr as unknown[]).map(externalPost).filter((p): p is ExternalPost => !!p);
+  }
+
+  /**
+   * Import one post made outside Zernio, by its link, so its numbers are read.
+   * The only way in for a LinkedIn personal profile. POST /v1/posts/sync-external
+   * {accountId, url} (https://docs.zernio.com/analytics/sync-external-posts).
+   */
+  async syncExternalPost(accountId: string, url: string): Promise<ExternalPost | null> {
+    const data = await this.request<Record<string, unknown>>("POST", "/posts/sync-external", { accountId, url });
+    const raw = data.post ?? (Array.isArray(data.posts) ? data.posts[0] : undefined) ?? data;
+    return externalPost(raw);
   }
 
   // ---------------------------------------------------------------------------

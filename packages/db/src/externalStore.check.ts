@@ -395,3 +395,14 @@ assert.equal(bareRow.metricsUpdatedAt, null, "absent timestamp is null");
 }
 
 console.log("externalStore.check: all checks passed");
+
+/* LinkedIn (J2) rows are written only by the worker's per-post LinkedIn read. */
+{
+  const row = mapProviderEntry(
+    { publishedAt: "2026-12-01 15:00:00", content: "Guide" },
+    { accountId: "z-li", platform: "linkedin", platformPostId: "urn:li:share:1", analytics: { impressions: 900 } },
+    { socialAccountId: "sa-li", platform: "linkedin" },
+  );
+  assert.equal(row, null, "the provider pull never writes a LinkedIn row");
+  console.log("externalStore.check: linkedin checks passed");
+}

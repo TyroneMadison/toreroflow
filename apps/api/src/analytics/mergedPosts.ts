@@ -108,13 +108,15 @@ function num(item: Record<string, unknown>, ...names: string[]): number | null {
 /**
  * Whether a stored ExternalVideo row survives the merge when the provider
  * also returned the same video live. YouTube's stored rows come straight
- * from YouTube's own API and stay authoritative. Every other platform's
+ * from YouTube's own API and stay authoritative, and so do LinkedIn's (J2):
+ * they are read per post from LinkedIn's own numbers (video views, not
+ * impressions under another name). Every other platform's
  * stored rows are a previous pull of the same provider data, so the live
  * post wins and the store only covers what the live window no longer
  * reaches.
  */
 export function keepStoredRow(platform: string, hasLiveMatch: boolean): boolean {
-  return platform === "youtube" || !hasLiveMatch;
+  return platform === "youtube" || platform === "linkedin" || !hasLiveMatch;
 }
 
 /**

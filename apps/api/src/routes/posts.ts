@@ -20,6 +20,9 @@ import {
   youtubeShortsPublishBlock,
   youtubeTitleFor,
   type Platform,
+  isOwnBrand,
+  linkedinVideoBlock,
+  TORERONE_ONLY,
 } from "@toreroflow/core";
 import { probeDuration } from "@toreroflow/media";
 import { getPrisma, cancelByKey, enqueue } from "@toreroflow/db";
@@ -149,6 +152,14 @@ export async function postRoutes(app: FastifyInstance): Promise<void> {
     // X accounts exist for keyword triggers (J1); nothing posts to X from the calendar.
     if (accounts.some((a) => a.platform === "x")) {
       return reply.status(400).send({ error: "Toreroflow does not post to X from the calendar.", reason: "not_a_publish_platform" });
+    }
+    // LinkedIn (J2) is Torerone only, and a personal profile takes one video of 3 seconds to 10 minutes.
+    if (accounts.some((a) => a.platform === "linkedin")) {
+      if (!isOwnBrand(asset.client.name)) {
+        return reply.status(403).send({ error: TORERONE_ONLY, reason: "torerone_only" });
+      }
+      const block = linkedinVideoBlock({ kind: asset.kind, durationSec: asset.durationSec });
+      if (block) return reply.status(400).send({ error: "does not fit LinkedIn", detail: block });
     }
 
     /*
@@ -388,7 +399,7 @@ export async function postRoutes(app: FastifyInstance): Promise<void> {
     const tagLine = hashtags.map((h) => `#${h.replace(/^#/, "")}`).join(" ");
     const photo = asset.kind === "carousel";
     for (const { platform } of accounts) {
-      if (platform !== "instagram" && platform !== "tiktok") continue;
+      if (platform !== "instagram" && platform !== "tiktok" && platform !== "linkedin") continue;
       const words = [withBlock(captionOverride || captionFor(platform, draft)), tagLine].filter(Boolean).join("\n\n");
       const problems = checkCaption(platform, words, { photo }).problems;
       if (problems.length) {

@@ -15,6 +15,7 @@
  */
 
 import {
+  isOwnBrand,
   buildProvenance,
   reportsSaves,
   reportsMetric,
@@ -113,6 +114,7 @@ const BRAND: Record<string, string> = {
   tiktok: "tiktok",
   facebook: "fb",
   snapchat: "snap",
+  linkedin: "li",
 };
 
 const PLATFORM_NAME: Record<string, string> = {
@@ -121,6 +123,7 @@ const PLATFORM_NAME: Record<string, string> = {
   tiktok: "TikTok",
   facebook: "Facebook",
   snapchat: "Snapchat",
+  linkedin: "LinkedIn",
 };
 
 /** Compact display number: 4.82M, 611.4K, 6,410. */
@@ -223,7 +226,19 @@ export interface BuildReportInput {
 }
 
 export function buildReportData(input: BuildReportInput): Record<string, unknown> {
-  const { clientName, businessName, accounts, posts, periodStart, periodEnd } = input;
+  const { clientName, businessName, periodStart, periodEnd } = input;
+  /*
+   * LinkedIn (J2) is Torerone's alone. Its account only ever exists on
+   * Torerone, and this keeps it that way on paper: any other brand's report
+   * drops a LinkedIn account and every LinkedIn number before anything is summed.
+   */
+  const own = isOwnBrand(clientName);
+  const accounts = own ? input.accounts : input.accounts.filter((a) => a.platform !== "linkedin");
+  const posts = own
+    ? input.posts
+    : input.posts
+        .filter((p) => !(p.platforms.length > 0 && p.platforms.every((pl) => pl === "linkedin")))
+        .map((p) => (p.platforms.includes("linkedin") ? { ...p, platforms: p.platforms.filter((pl) => pl !== "linkedin"), byPlatform: p.byPlatform.filter((x) => x.platform !== "linkedin") } : p));
   const generatedAt = input.generatedAt ?? new Date();
   const series = input.series ?? new Map<string, DayPoint[]>();
 

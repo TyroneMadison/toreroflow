@@ -4,6 +4,7 @@ export const PLATFORMS = [
   "youtube",
   "snapchat",
   "facebook",
+  "linkedin",
   "x",
 ] as const;
 export type Platform = (typeof PLATFORMS)[number];
@@ -14,6 +15,7 @@ export const PLATFORM_LABELS: Record<Platform, string> = {
   youtube: "YouTube",
   snapchat: "Snapchat",
   facebook: "Facebook",
+  linkedin: "LinkedIn",
   x: "X",
 };
 

@@ -224,6 +224,11 @@ export default function IconDefs() {
           fill="currentColor"
         />
       </symbol>
+      <symbol id="p-li" viewBox="0 0 24 24">
+        <rect x="3" y="3" width="18" height="18" rx="3.6" fill="currentColor" />
+        <circle cx="8.1" cy="7.9" r="1.35" fill="#0a0710" />
+        <path d="M6.9 10.2h2.4v7H6.9zM11 10.2h2.3v1c.4-.7 1.3-1.2 2.4-1.2 1.9 0 2.6 1.2 2.6 3.1v4.1h-2.4v-3.7c0-.9-.3-1.5-1.1-1.5s-1.4.6-1.4 1.5v3.7H11z" fill="#0a0710" />
+      </symbol>
       <symbol id="p-x" viewBox="0 0 24 24">
         <path d="M18.901 1.153h3.68l-8.04 9.19L24 22.846h-7.406l-5.8-7.584-6.638 7.584H.474l8.6-9.83L0 1.154h7.594l5.243 6.932ZM17.61 20.644h2.039L6.486 3.24H4.298Z" fill="currentColor" transform="translate(3 3) scale(.75)" />
       </symbol>

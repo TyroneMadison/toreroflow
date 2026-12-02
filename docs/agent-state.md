@@ -114,6 +114,10 @@ video card has the transcript check `landing.check.<assetId>` (`landing.check.fo
 `leads.filter.keyword`, `leads.export`, rows `leads.row.<leadId>`).
 `/create/workflows/automations?video=<postId>` opens a calendar video's entry.
 Settings > Connected Accounts, Torerone's card: `settings.sender-email`.
+LinkedIn (J2), Torerone only: the read-only row `settings.linkedin` (detail
+`settings.linkedin.detail`) on Torerone's card, and in the calendar post details
+`post-details.linkedin` (`post-details.linkedin.match`, `post-details.linkedin.linked`,
+`post-details.linkedin.add`). Other brands never render any of it.
 The Inbox area (`dm-inbox`, with `data-state` loading, error, empty or ready)
 lists Instagram and Messenger threads (`dm-thread-<threadId>`) and polls every
 4 seconds while the page is visible. The open conversation is `dm-thread`

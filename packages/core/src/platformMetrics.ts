@@ -35,7 +35,7 @@ export type PlatformName = string;
  * A field absent on every post while its neighbours arrive is not a quiet
  * month. Add a platform here the day a non-zero save turns up for it.
  */
-export const SAVES_REPORTED_BY: ReadonlySet<PlatformName> = new Set(["instagram"]);
+export const SAVES_REPORTED_BY: ReadonlySet<PlatformName> = new Set(["instagram", "linkedin"]);
 
 /** True when at least one of a post's platforms reports saves. */
 export function reportsSaves(platforms: readonly PlatformName[]): boolean {
@@ -108,31 +108,40 @@ export type MetricName =
   | "dms";
 
 const ALL = ["facebook", "instagram", "tiktok", "youtube"] as const;
+/*
+ * LinkedIn (J2, Torerone's personal profile, read per post through Zernio's
+ * linkedin-post-analytics): impressions, reach, likes (reactions), comments,
+ * shares, saves, clicks, and views "video posts only"
+ * (https://docs.zernio.com/analytics/get-linkedin-post-analytics). The live
+ * profile aggregate on 2026-12-02 carried real impressions, reach, reactions,
+ * comments and saves. No watch time on LinkedIn.
+ */
+const LI = "linkedin";
 
 export const METRIC_REPORTED_BY: Record<MetricName, ReadonlySet<PlatformName>> = {
   // fb 37/40, ig 275/279, tt 238/238, yt 242/243
-  views: new Set(ALL),
+  views: new Set([...ALL, LI]),
   // fb 39/40, ig 279/279, tt 237/238, yt 242/243
-  likes: new Set(ALL),
+  likes: new Set([...ALL, LI]),
   // fb 17/40, ig 155/279, tt 96/238, yt 154/243
-  comments: new Set(ALL),
+  comments: new Set([...ALL, LI]),
   // fb 18/40, ig 161/279, tt 57/238. YouTube is 0/243: the provider never
   // sends it, and YouTube's own share count needs the Analytics API.
-  shares: new Set(["facebook", "instagram", "tiktok"]),
+  shares: new Set(["facebook", "instagram", "tiktok", LI]),
   // ig 185/279 only. See SAVES_REPORTED_BY above for why TikTok is excluded
   // despite having the button.
   saves: SAVES_REPORTED_BY,
   // fb 40/40, ig 275/279. TikTok and YouTube send nothing.
-  reach: new Set(["facebook", "instagram"]),
+  reach: new Set(["facebook", "instagram", LI]),
   /*
    * Facebook only, deliberately, even though Instagram sends it on 275 of 279.
    * Meta deprecated impressions for Instagram media created after 2 July 2024
    * and the value now equals views, so surfacing it there would print the same
    * number twice under two names.
    */
-  impressions: new Set(["facebook"]),
+  impressions: new Set(["facebook", LI]),
   // fb 33/40. Instagram sends the field and it is 0 on all 279.
-  clicks: new Set(["facebook"]),
+  clicks: new Set(["facebook", LI]),
   // ig 274/279, from igReelsAvgWatchTime. Nothing else reports watch time.
   avgWatch: new Set(["instagram"]),
   // ig 274/279, from igReelsVideoViewTotalTime.

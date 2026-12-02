@@ -62,6 +62,7 @@ export * from "./pauseShift";
 export * from "./dm";
 export * from "./automations";
 export * from "./triggers";
+export * from "./linkedin";
 export * from "./dmAi";
 export * from "./dmMetrics";
 export * from "./ctaScan";

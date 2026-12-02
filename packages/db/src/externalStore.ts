@@ -115,7 +115,8 @@ export function mapProviderEntry(
   account: { socialAccountId: string; platform: Platform },
   entryCount = 1,
 ): ExternalVideoRow | null {
-  if (account.platform === "youtube") return null;
+  // LinkedIn (J2) is written only by the worker's per-post LinkedIn read, for the same reason.
+  if (account.platform === "youtube" || account.platform === "linkedin") return null;
 
   const platformVideoId =
     typeof entry.platformPostId === "string" && entry.platformPostId ? entry.platformPostId : null;

@@ -1,5 +1,6 @@
 import { hashtagCount, IG_CAPTION_MAX, IG_HASHTAG_MAX } from "./igLongform";
 import type { Platform } from "./types";
+import { LINKEDIN_CAPTION_MAX } from "./linkedin";
 
 /**
  * Caption limits per platform, and the one check the screens and the schedule
@@ -32,6 +33,8 @@ export function captionLimits(platform: Platform, opts: { photo?: boolean } = {}
     return { chars: opts.photo ? TIKTOK_PHOTO_DESCRIPTION_MAX : TIKTOK_VIDEO_CAPTION_MAX, hashtags: null, mentions: null };
   }
   if (platform === "youtube") return { chars: YOUTUBE_DESCRIPTION_MAX, hashtags: null, mentions: null };
+  // LinkedIn (J2): "Character limit | 3,000" (docs.zernio.com/platforms/linkedin); no hashtag or mention cap published.
+  if (platform === "linkedin") return { chars: LINKEDIN_CAPTION_MAX, hashtags: null, mentions: null };
   return null;
 }
 
@@ -55,6 +58,7 @@ const PLATFORM_NAME: Record<Platform, string> = {
   youtube: "YouTube",
   snapchat: "Snapchat",
   facebook: "Facebook",
+  linkedin: "LinkedIn",
   x: "X",
 };
 

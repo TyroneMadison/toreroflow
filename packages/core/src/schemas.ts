@@ -137,6 +137,8 @@ export const INSTAGRAM_VIDEO_MAX_SECONDS = 15 * 60;
  */
 export const PLATFORM_MAX_UPLOAD_BYTES: Partial<Record<Platform, number>> = {
   instagram: 300 * 1024 * 1024,
+  // "up to 5 GB" (docs.zernio.com/platforms/linkedin), J2.
+  linkedin: 5 * 1024 * 1024 * 1024,
 };
 
 /**

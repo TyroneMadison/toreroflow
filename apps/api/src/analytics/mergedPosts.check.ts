@@ -97,3 +97,9 @@ assert(garbage, "garbage-timestamp post must be found");
 assert.equal(garbage.metricsUpdatedAt, null, "garbage timestamp must yield null, not throw");
 
 console.log("mergedPosts.check: all checks passed");
+
+// LinkedIn (J2): the stored row is LinkedIn's own per-post read and wins over the provider copy.
+assert.equal(keepStoredRow("linkedin", true), true);
+assert.equal(keepStoredRow("linkedin", false), true);
+assert.equal(keepStoredRow("tiktok", true), false, "other platforms unchanged");
+console.log("mergedPosts.check: linkedin checks passed");

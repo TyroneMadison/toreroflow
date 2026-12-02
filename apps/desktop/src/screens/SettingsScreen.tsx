@@ -28,6 +28,8 @@ import { usePhoneBar } from "../lib/phoneBar";
 import { linkProps, navigate, SETTINGS_SECTIONS, useRoute } from "../lib/routes";
 import { PF_ID, PLATFORMS, PLATFORM_LABELS, type Platform } from "../lib/platforms";
 import { useAppState } from "../state/AppState";
+import { isOwnBrand, type LinkedInStatus } from "@toreroflow/core";
+import { linkedinGrants, linkedinManualLine, linkedinWhere } from "../lib/linkedin";
 import { Empty } from "../components/states";
 import SenderEmail from "../components/landing/SenderEmail";
 
@@ -164,6 +166,81 @@ function DirectConnection({
         <button className="dangerbtn" disabled={busy} onClick={() => void remove()}>
           {busy ? "…" : "Remove"}
         </button>
+      )}
+    </div>
+  );
+}
+
+/**
+ * LinkedIn (J2, Torerone only): one read-only row. Connected or not, the
+ * account type, the Zernio profile it sits in, and the two grants that matter
+ * (uploads, analytics). No connect, reconnect or disconnect here: the account
+ * is managed in Zernio, and disconnecting from this screen would remove it at
+ * Zernio too.
+ */
+function LinkedInRow({ clientId }: { clientId: string }) {
+  const isPhone = useIsPhone();
+  const [s, setS] = useState<LinkedInStatus | null | false>(null);
+  useEffect(() => {
+    let live = true;
+    void api.get<LinkedInStatus>(`/clients/${clientId}/linkedin/status`).then(
+      (r) => live && setS(r),
+      () => live && setS(false),
+    );
+    return () => {
+      live = false;
+    };
+  }, [clientId]);
+  const head = s === null ? "Checking" : s === false ? "Could not check" : s.connected ? (s.handle ?? "Connected") : "Not connected";
+  const on = !!s && s.connected;
+  const grants = s ? linkedinGrants(s).map((g) => `${g.label}: ${g.ok ? "allowed" : "not granted"}`).join(" · ") : null;
+  const manual = s ? linkedinManualLine(s) : null;
+  if (isPhone)
+    return (
+      <>
+        <div className="st-prow" data-testid="settings.linkedin">
+          <Pf p="li" size="lg" />
+          <span className="mb-lt">
+            <b>LinkedIn</b>
+            <small>
+              <i className={`st-live${on ? "" : " off"}`} />
+              <span>{head}</span>
+            </small>
+          </span>
+        </div>
+        {s && (
+          <div className="st-direct" data-testid="settings.linkedin.detail">
+            <b>{linkedinWhere(s)}</b>
+            <small>{grants}</small>
+            <small className="st-faint">{s.note}</small>
+            {manual && <small className="st-faint">{manual}</small>}
+          </div>
+        )}
+      </>
+    );
+  return (
+    <div data-testid="settings.linkedin">
+      <div className="connect-row">
+        <Pf p="li" />
+        <div className="cinfo">
+          <b>LinkedIn</b>
+          <span title={s ? s.note : undefined}>
+            <i className={`livedot ${on ? "on" : "off"}`} />
+            {head}
+          </span>
+        </div>
+      </div>
+      {s && (
+        <div className="connect-row pli-detail" style={{ paddingLeft: 34, opacity: 0.95 }} data-testid="settings.linkedin.detail">
+          <div className="cinfo">
+            <b style={{ fontSize: 11.5 }} title={linkedinWhere(s)}>
+              {linkedinWhere(s)}
+            </b>
+            <span title={grants ?? undefined}>{grants}</span>
+            <span title={s.note}>{s.note}</span>
+            {manual && <span title={manual}>{manual}</span>}
+          </div>
+        </div>
       )}
     </div>
   );
@@ -713,6 +790,7 @@ function ProfileCard({
                       </Fragment>
                     ));
                   })}
+                  {isOwnBrand(client.name) && <LinkedInRow clientId={client.id} />}
                 </div>
               </div>
 
@@ -1140,6 +1218,7 @@ function ProfileCard({
               );
             });
           })}
+          {isOwnBrand(client.name) && <LinkedInRow clientId={client.id} />}
 
           {/*
             The welcome link, where reconnecting starts. The same minted-once

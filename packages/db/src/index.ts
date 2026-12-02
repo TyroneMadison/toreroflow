@@ -18,3 +18,4 @@ export * from "./fileSigning";
 export * from "./rehome";
 export * from "./dmEvents";
 export * from "./triggerBind";
+export * from "./linkedinTag";
