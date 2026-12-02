@@ -32,6 +32,9 @@ const AREA_SUB: Partial<Record<string, (brand: string) => string>> = {
   "auto-post": () => "Videos that post on their own: Drive auto-post, plus the fan-out rules you have saved.",
 };
 
+/** Screens that set their desktop subtitle and controls through usePageHead. */
+const OWN_HEAD = new Set<ScreenId>(["workflows", "contracts"]);
+
 /** Phone titles that differ from the page label (mobile pass mockups). */
 const PHONE_TITLE: Partial<Record<ScreenId, string>> = {
   overview: "Accounts",
@@ -123,7 +126,7 @@ export default function PageHeader({
     );
   }
   const area = screen === "workflows" ? WORKFLOW_AREAS.find((a) => a.id === activeSection) : undefined;
-  const own = screen === "workflows" ? head : null;
+  const own = OWN_HEAD.has(screen) ? head : null;
   const crumbs = [...(area ? [section.label, page.label] : [section.label]), ...(own?.crumb ? [own.crumb] : [])];
   return (
     <header className="tf-head r2">

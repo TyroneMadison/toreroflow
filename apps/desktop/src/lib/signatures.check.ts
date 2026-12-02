@@ -3,6 +3,13 @@
 // clause, and nobody notices until it is signed.
 import {
   boxStyle,
+  brandMatches,
+  copyable,
+  isStuck,
+  matchesSearch,
+  requestActions,
+  rowDate,
+  whereItStands,
   clampBox,
   daysLeft,
   dropBox,
@@ -204,5 +211,58 @@ assert.equal(
   ),
   "Declined by A",
 );
+
+// Past its expiry it says so, rather than "expires today" forever.
+assert.equal(statusLine({ ...base, expiresAt: "2026-11-17T12:00:00Z" }, now), "Waiting on B, C · expired");
+
+/* ---- the Contracts page ---- */
+const signed = (id: string, order: number) => sig({ id, order, name: id.toUpperCase(), status: "signed" });
+const stuck: RequestView = { ...base, signers: [signed("a", 1), signed("b", 2)] };
+assert.ok(isStuck(stuck), "everyone signed, no signed copy");
+assert.ok(!isStuck({ ...stuck, signedUrl: "/s.pdf" }), "a signed copy means finished");
+assert.ok(!isStuck({ ...base, signers: [] }), "no signers is a draft, not stuck");
+
+assert.deepEqual(whereItStands(base, now), {
+  main: "Waiting on 2 people",
+  sub: "7 days left",
+  subBad: false,
+  tone: "info",
+  icon: "i-clock",
+  title: "Waiting on B, C",
+});
+assert.equal(whereItStands({ ...base, expiresAt: "2026-11-20T00:00:00Z" }, now).subBad, true, "under three days is bad news");
+assert.equal(whereItStands({ ...base, expiresAt: "2026-11-17T00:00:00Z" }, now).sub, "Expired, links no longer open");
+assert.equal(whereItStands(stuck, now).main, "Everyone has signed");
+assert.equal(whereItStands({ ...base, status: "draft", signers: [] }, now).sub, "No signers yet");
+assert.equal(
+  whereItStands({ ...base, status: "declined", signers: [sig({ name: "Pat", status: "declined", declineReason: "Rate" })] }, now).sub,
+  "Rate",
+);
+
+const dates = { createdAt: "2026-11-01T12:00:00Z", sentAt: "2026-11-02T12:00:00Z", completedAt: null, voidedAt: null };
+assert.equal(rowDate({ ...dates, status: "sent" }), "Sent Nov 2");
+assert.equal(rowDate({ ...dates, status: "draft" }), "Created Nov 1");
+assert.equal(rowDate({ ...dates, status: "completed" }), "Signed Nov 1", "a missing date falls back to created");
+
+const named: RequestView = { ...base, title: "Q1 retainer", signers: [sig({ id: "a", name: "Marco Ruiz", email: "marco@lumen.co" })] };
+assert.ok(matchesSearch(named, "Lumen Coffee", ""), "an empty search matches everything");
+assert.ok(matchesSearch(named, "Lumen Coffee", "retainer lumen"), "title and brand words together");
+assert.ok(matchesSearch(named, null, "MARCO@"), "signer email, any case");
+assert.ok(!matchesSearch(named, null, "retainer harbor"), "every word has to match");
+assert.ok(brandMatches("c1", "any") && brandMatches(null, "none") && brandMatches("c1", "c1"));
+assert.ok(!brandMatches("c1", "none") && !brandMatches(null, "c1"));
+
+const ids = (r: RequestView & { emailConnected?: boolean }) => requestActions(r, now).map((a) => `${a.id}:${a.kind}`);
+assert.deepEqual(ids(base), ["remind:pri", "original:ghost", "cancel:danger"]);
+assert.deepEqual(ids({ ...base, emailConnected: false }), ["original:ghost", "cancel:danger"], "no reminder without email");
+assert.deepEqual(ids({ ...base, expiresAt: "2026-11-17T00:00:00Z" }), ["original:ghost", "cancel:danger"], "no reminder once expired");
+assert.deepEqual(ids(stuck), ["finish:pri", "original:ghost", "cancel:danger"]);
+assert.deepEqual(ids({ ...base, status: "completed", signedUrl: "/s.pdf" }), ["signed:pri", "original:ghost"]);
+assert.deepEqual(ids({ ...base, status: "voided" }), ["original:ghost"]);
+
+const linked = { ...base, signers: [sig({ id: "a", order: 1, signingUrl: "https://x/s/1" }), sig({ id: "b", order: 2, signingUrl: "https://x/s/2" })] };
+assert.deepEqual(copyable(linked, now).map((s) => s.id), ["a"], "only whoever is up");
+assert.deepEqual(copyable({ ...linked, expiresAt: "2026-11-17T00:00:00Z" }, now), [], "never once expired");
+assert.deepEqual(copyable({ ...linked, status: "draft" }, now), [], "never on a draft");
 
 console.log("signatures.check: ok");

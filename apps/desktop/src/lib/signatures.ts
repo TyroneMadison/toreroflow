@@ -200,6 +200,103 @@ export function statusLine(r: RequestView, now = Date.now()): string {
   }
   const next = waitingOn(r.signers);
   const d = daysLeft(r.expiresAt, now);
-  const expiry = d === 0 ? "expires today" : `${d} day${d === 1 ? "" : "s"} left`;
+  const expiry = isExpired(r, now) ? "expired" : d === 0 ? "expires today" : `${d} day${d === 1 ? "" : "s"} left`;
   return next.length ? `Waiting on ${next.map((s) => s.name || s.email).join(", ")} · ${expiry}` : expiry;
+}
+
+/* ---------- the Contracts page ---------- */
+
+const who = (s: { name: string; email: string }) => s.name || s.email;
+
+/** Everyone signed and no signed copy: completion threw after the last signature. */
+export const isStuck = (r: Pick<RequestView, "signers" | "signedUrl">): boolean =>
+  r.signers.length > 0 && r.signers.every((s) => s.status === "signed") && !r.signedUrl;
+
+/** Past its expiry the links refuse to open, so nothing offers one. */
+export const isExpired = (r: Pick<RequestView, "expiresAt">, now = Date.now()): boolean => Date.parse(r.expiresAt) <= now;
+
+/** Signers whose link can be copied now: whoever is up, on a sent document that has not expired. */
+export const copyable = (r: RequestView, now = Date.now()): SignerView[] =>
+  r.status === "sent" && !isExpired(r, now) ? waitingOn(r.signers).filter((s) => s.signingUrl) : [];
+
+/** The list's "Where it stands" cell: the status line split in two, with its tone. */
+export interface Where {
+  main: string;
+  sub: string;
+  tone?: "info" | "warn" | "bad";
+  /** The second line is bad news (expired, or under three days left). */
+  subBad?: boolean;
+  icon?: "i-clock" | "i-alert";
+  /** Every name, when "Waiting on 2 people" hides them. */
+  title?: string;
+}
+
+export function whereItStands(r: RequestView, now = Date.now()): Where {
+  const n = r.signers.length;
+  if (r.status === "draft") return { main: "Draft, not sent", sub: n ? `${n} signer${n === 1 ? "" : "s"} added` : "No signers yet" };
+  if (r.status === "completed") return { main: "Signed by everyone", sub: r.signedUrl ? "Signed copy ready" : "" };
+  if (r.status === "voided") return { main: "Cancelled", sub: "Signing links no longer work" };
+  if (r.status === "declined") {
+    const d = r.signers.find((s) => s.status === "declined");
+    return { main: `Declined by ${d ? who(d) : "a signer"}`, sub: d?.declineReason ?? "", tone: "bad" };
+  }
+  if (isStuck(r)) return { main: "Everyone has signed", sub: "No signed copy yet", tone: "warn", icon: "i-alert" };
+  const d = daysLeft(r.expiresAt, now);
+  const exp = isExpired(r, now);
+  const expiry = exp ? "Expired, links no longer open" : d === 0 ? "Expires today" : `${d} day${d === 1 ? "" : "s"} left`;
+  const w = waitingOn(r.signers);
+  if (!w.length) return { main: expiry, sub: "", tone: exp || d < 3 ? "bad" : undefined };
+  return {
+    main: `Waiting on ${w.length === 1 ? who(w[0]!) : `${w.length} people`}`,
+    sub: expiry,
+    subBad: exp || d < 3,
+    tone: "info",
+    icon: "i-clock",
+    title: `Waiting on ${w.map(who).join(", ")}`,
+  };
+}
+
+/** The date that matters for a row: created, sent, signed or cancelled. */
+export function rowDate(
+  r: { status: RequestView["status"]; createdAt: string; sentAt: string | null; completedAt: string | null; voidedAt: string | null },
+): string {
+  const fmt = (iso: string | null) => new Date(iso ?? r.createdAt).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  if (r.status === "draft") return `Created ${fmt(r.createdAt)}`;
+  if (r.status === "completed") return `Signed ${fmt(r.completedAt)}`;
+  if (r.status === "voided") return `Cancelled ${fmt(r.voidedAt)}`;
+  return `Sent ${fmt(r.sentAt)}`;
+}
+
+/** Search over the title, the brand and every signer's name and email. Every word has to match. */
+export function matchesSearch(r: RequestView, brand: string | null, q: string): boolean {
+  const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const hay = [r.title, brand ?? "", ...r.signers.flatMap((s) => [s.name, s.email])].join(" ").toLowerCase();
+  return words.every((w) => hay.includes(w));
+}
+
+/** "any", "none" (not tied to a brand), or a client id. */
+export const brandMatches = (clientId: string | null, brand: string): boolean =>
+  brand === "any" || (brand === "none" ? !clientId : clientId === brand);
+
+export type ActionId = "finish" | "signed" | "remind" | "original" | "cancel";
+export interface RequestAction {
+  id: ActionId;
+  label: string;
+  icon: string;
+  kind: "pri" | "ghost" | "danger";
+}
+
+/** What one contract offers, under the detail view's rules, primary actions first. */
+export function requestActions(r: RequestView & { emailConnected?: boolean }, now = Date.now()): RequestAction[] {
+  const stuck = isStuck(r);
+  const out: RequestAction[] = [];
+  if (stuck) out.push({ id: "finish", label: "Finish it", icon: "i-check-circle", kind: "pri" });
+  if (r.signedUrl) out.push({ id: "signed", label: "Open signed copy", icon: "i-ext", kind: "pri" });
+  if (r.status === "sent" && !stuck && !isExpired(r, now) && r.emailConnected !== false) {
+    out.push({ id: "remind", label: "Send a reminder", icon: "i-send", kind: out.length ? "ghost" : "pri" });
+  }
+  out.push({ id: "original", label: "Open original", icon: "i-report", kind: "ghost" });
+  if (r.status !== "completed" && r.status !== "voided") out.push({ id: "cancel", label: "Cancel document", icon: "i-x-circle", kind: "danger" });
+  return out;
 }

@@ -30,7 +30,10 @@ export function useRequestActions(reload: () => Promise<void> | void) {
     async (path: string, ok: string, fail: string) => {
       try {
         const r = await api.post<SignatureRequest>(path);
-        setOpen(r);
+        // Only the document on screen takes the answer: a row menu on the
+        // Contracts page acts on a contract without opening it, and must not
+        // swap out a different one that is open beside it.
+        setOpen((cur) => (cur?.id === r.id ? r : cur));
         // Said here rather than in the detail view because a reminder that sent
         // nothing is the one case where the cheerful toast would be a lie.
         if (r.emailed === false) toast.success(`${ok}, but no email went out. Copy the links and send them yourself`);
@@ -48,7 +51,7 @@ export function useRequestActions(reload: () => Promise<void> | void) {
       try {
         await api.post<SignatureRequest>(`/signature-requests/${id}/void`, { reason: "" });
         toast.success("Cancelled. The signing links no longer work.");
-        setOpen(null);
+        setOpen((cur) => (cur?.id === id ? null : cur));
         await reload();
       } catch (err) {
         toast.fail("Could not cancel it", err);
