@@ -453,6 +453,53 @@ export async function mediaRoutes(app: FastifyInstance): Promise<void> {
     return { transcript: asset.transcript ?? null };
   });
 
+  /**
+   * Transcribe a video through the local whisper container and keep the
+   * segments on the asset. Null when there is nothing to transcribe (file
+   * cleared, a carousel, no speech) or the captions service is down; callers
+   * say which in their own words.
+   */
+  const transcribeNow = async (asset: { id: string; storageKey: string; sourceDeletedAt: Date | null; kind: string }): Promise<unknown[] | null> => {
+    if (asset.sourceDeletedAt || asset.kind === "carousel") return null;
+    try {
+      const res = await fetch(`${env.CAPTIONS_URL}/transcribe`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: path.join(env.STORAGE_DIR, asset.storageKey) }),
+      });
+      if (!res.ok) return null;
+      const data = (await res.json()) as { segments?: unknown };
+      if (!Array.isArray(data.segments) || !data.segments.length) return null;
+      await prisma.mediaAsset.update({ where: { id: asset.id }, data: { transcript: data.segments as Prisma.InputJsonValue } });
+      return data.segments;
+    } catch {
+      return null;
+    }
+  };
+
+  /**
+   * Transcribe only (K1's upload transcript check): the words, no caption, no
+   * AI spend. The stored transcript when there is one.
+   */
+  app.post<{ Params: { id: string } }>("/media/:id/transcribe", async (request, reply) => {
+    const asset = await prisma.mediaAsset.findFirst({
+      where: { id: request.params.id, client: { agencyId: request.user.agencyId } },
+      select: { id: true, storageKey: true, sourceDeletedAt: true, kind: true, transcript: true },
+    });
+    if (!asset) return reply.status(404).send({ error: "asset not found" });
+    if (Array.isArray(asset.transcript) && asset.transcript.length) return { transcript: asset.transcript };
+    const segments = await transcribeNow(asset);
+    if (!segments) {
+      return reply.status(400).send({
+        error: "nothing to transcribe",
+        detail: asset.sourceDeletedAt
+          ? "This video's file was cleared after it posted, so it cannot be transcribed. Paste the transcript instead."
+          : "No speech came back. The transcription service may be busy; try again, or paste the transcript.",
+      });
+    }
+    return { transcript: segments };
+  });
+
   app.patch<{ Params: { id: string } }>("/media/:id/draft", async (request, reply) => {
     const body = draftSchema.parse(request.body);
     const asset = await prisma.mediaAsset.findFirst({
@@ -524,29 +571,7 @@ export async function mediaRoutes(app: FastifyInstance): Promise<void> {
      * it inline costs seconds rather than money. A 60 second clip is a few
      * seconds of CPU.
      */
-    if (!transcriptText && !asset.sourceDeletedAt && asset.kind !== "carousel") {
-      try {
-        const res = await fetch(`${env.CAPTIONS_URL}/transcribe`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ path: path.join(env.STORAGE_DIR, asset.storageKey) }),
-        });
-        if (res.ok) {
-          const data = (await res.json()) as { segments?: unknown };
-          if (Array.isArray(data.segments) && data.segments.length) {
-            await prisma.mediaAsset.update({
-              where: { id: asset.id },
-              data: { transcript: data.segments as Prisma.InputJsonValue },
-            });
-            transcriptText = textOf(data.segments);
-          }
-        }
-      } catch {
-        // The captions service being down falls through to the plain error
-        // below, which is accurate either way: there are no words to write
-        // from.
-      }
-    }
+    if (!transcriptText) transcriptText = textOf(await transcribeNow(asset));
 
     if (!transcriptText) {
       return reply.status(400).send({

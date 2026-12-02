@@ -105,11 +105,12 @@ await resolveBind(prisma, zernio, "r-ig");
 assert.equal(rules[0]!.bindStatus, null);
 assert.equal(rules[0]!.boundPostId, null);
 
-// 8. The form link adapter: no landing page model in this build, so no link.
-assert.equal(await landingSlugFor(prisma, "p-next"), null);
-assert.equal(await formLinkFor(prisma, { linkedPostId: "p-next", platform: "tiktok", delivery: "reply" }, "GUIDE"), null);
+// 8. The form link adapter: no enabled landing page for the video, so no link.
+const noPages = { ...(prisma as object), landingPage: { findFirst: async () => null } } as never;
+assert.equal(await landingSlugFor(noPages, "p-next"), null);
+assert.equal(await formLinkFor(noPages, { linkedPostId: "p-next", platform: "tiktok", delivery: "reply" }, "GUIDE"), null);
 const withPages = { ...(prisma as object), landingPage: { findFirst: async ({ where }: Row) => (where.calendarPostId === "p-next" && where.enabled ? { slug: "new-guide" } : null) } } as never;
-assert.equal(await landingSlugFor(withPages, "p-next"), "new-guide", "lights up once K1's landing pages exist");
+assert.equal(await landingSlugFor(withPages, "p-next"), "new-guide", "the enabled landing page's slug");
 assert.equal(await formLinkFor(withPages, { linkedPostId: "p-next", platform: "tiktok", delivery: "reply" }, "GUIDE"), "https://torerone.com/v/new-guide?kw=GUIDE&utm_source=tiktok&utm_medium=comment&utm_campaign=new-guide");
 
 console.log("triggerBind.check ok");

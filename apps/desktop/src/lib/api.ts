@@ -160,6 +160,35 @@ export const api = {
       if (!res.ok) throw new ApiError(res.status, data);
       return data as T;
     }),
+  /** Multipart PUT, for a resource that holds one file (a landing page's download). */
+  putForm: <T>(path: string, form: FormData): Promise<T> =>
+    tracked(path, async () => {
+      const headers: Record<string, string> = {};
+      const token = getToken();
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch(`${API_URL}${path}`, { method: "PUT", headers, body: form });
+      const data: unknown = await res.json();
+      if (!res.ok) throw new ApiError(res.status, data);
+      return data as T;
+    }),
+  /** A file the API builds (a CSV export), saved under its own name. */
+  download: (path: string, fallbackName: string): Promise<void> =>
+    tracked(path, async () => {
+      const headers: Record<string, string> = {};
+      const token = getToken();
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch(`${API_URL}${path}`, { headers });
+      if (!res.ok) throw new ApiError(res.status, await res.json().catch(() => null));
+      const name = /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") ?? "")?.[1] ?? fallbackName;
+      const url = URL.createObjectURL(await res.blob());
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    }),
 };
 
 /* ---- API response shapes ---- */

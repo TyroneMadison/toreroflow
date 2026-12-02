@@ -99,6 +99,8 @@ fake("post", {
   findMany: async ({ where }: Row) => POSTS.filter((p) => p.clientId === where.clientId && !p.deletedAt).map((p) => postView(p)),
 });
 fake("postTarget", { update: async ({ where, data }: Row) => apply(TARGETS.find((t) => t.id === where.id)!, data) });
+// K1's landing pages: none for these videos (the form link stays empty).
+fake("landingPage", { findFirst: async () => null });
 
 // ---- Zernio, faked ----
 const zcalls: Row[] = [];

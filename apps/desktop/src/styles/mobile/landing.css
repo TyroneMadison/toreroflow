@@ -1,0 +1,60 @@
+/* Phone: landing pages (K1, Torerone only): the upload Transcript check and
+   its after-schedule card, Workflows' landing pages card and the Leads page.
+   44px targets, 16px inputs, nothing wider than the screen at 360. */
+@media (max-width:768px){
+  .lp-tc.ph{padding:14px;gap:12px}
+  .lp-tc.ph .lp-tools{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .lp-tc.ph .lp-tools .btn{min-height:44px;width:100%;font-size:14px;padding:0 10px;white-space:normal;line-height:1.2}
+  .lp-tc.ph .lp-text textarea{font-size:16px;min-height:120px}
+  .lp-tc.ph .lp-chip{min-height:44px;padding:0 16px;font-size:14px}
+  .lp-tc.ph .lp-kw{flex-direction:column;align-items:stretch;gap:6px;font-size:13px}
+  .lp-tc.ph .lp-kw .field-in{max-width:none;width:100%;min-height:44px;font-size:16px}
+  .lp-tc.ph .lp-manual{min-height:44px;font-size:14px;width:auto}
+  .lp-tc.ph .lp-manual input{width:22px;height:22px;flex:none}
+  .lp-tc.ph .lp-go{flex-direction:column;align-items:stretch;gap:8px}
+  .lp-tc.ph .lp-oneclick{min-height:48px;width:100%;font-size:15px;white-space:normal}
+  .lp-tc.ph .lp-why{flex:none;font-size:13px}
+  .lp-tc.ph .lp-snip{font-size:14px}
+
+  .lp-done.ph{padding:14px;gap:12px}
+  .lp-done.ph .lp-x{min-height:44px;min-width:44px}
+  .lp-done.ph .lp-linkrow{flex-wrap:wrap}
+  .lp-done.ph .lp-linkrow input{flex:1 1 100%;min-height:44px;font-size:16px}
+  .lp-done.ph .lp-linkrow .lp-copy{flex:1 1 100%;min-height:44px}
+  .lp-done.ph .lp-oneclick{min-height:48px;width:100%}
+  .lp-done.ph .lp-tools{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .lp-done.ph .lp-tools .btn{min-height:44px;width:100%;justify-content:center}
+  .lp-done.ph .lp-rules li .au-lnk{min-height:44px;display:inline-flex;align-items:center}
+
+  .lp-pages.ph{padding:14px;gap:12px}
+  .lp-pages.ph .lp-leadslink{min-height:44px;padding:0 4px;font-size:14px}
+  .lp-pages.ph .lp-prow{background:var(--mb-raised,#161616);box-shadow:inset 0 0 0 1px var(--mb-hair,rgba(255,255,255,.1))}
+  .lp-pages.ph .lp-pt b{font-size:15px}
+  .lp-pages.ph .lp-pt small{font-size:13px}
+  .lp-pages.ph .lp-pt small a{min-height:44px;min-width:44px;padding:0 6px;display:inline-flex;align-items:center;justify-content:center}
+  .lp-pages.ph .au-swbtn{min-width:44px;min-height:44px}
+  .lp-pages.ph .lp-linkrow{flex-wrap:wrap}
+  .lp-pages.ph .lp-link{flex:1 1 100%;min-height:44px;font-size:16px;padding:0 12px}
+  .lp-pages.ph .lp-linkrow .ibx-btn{flex:1 1 0;min-height:44px;font-size:15px}
+  .lp-pages.ph .lp-facts .ibx-btn{flex:1 1 0;min-height:44px;font-size:15px}
+  .lp-pages.ph .lp-fname{font-size:14px}
+
+  .lp-leads.ph{gap:12px}
+  .lp-filters.ph{display:grid;grid-template-columns:1fr;gap:10px;align-items:stretch}
+  .lp-filters.ph .lp-sel select{max-width:none;width:100%;min-height:44px;font-size:16px}
+  .lp-filters.ph .mb-btn{width:100%}
+  .lp-lcards{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}
+  .lp-lcard{padding:14px;display:flex;flex-direction:column;gap:8px;min-width:0}
+  .lp-lch{display:flex;align-items:center;justify-content:space-between;gap:10px;min-width:0}
+  .lp-lch b{font-size:16px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .lp-mail{font-size:14px;color:var(--mb-muted,#aaa);overflow-wrap:anywhere;min-height:44px;display:flex;align-items:center}
+  .lp-lcard dl{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;margin:0;font-size:14px}
+  .lp-lcard dt{color:var(--mb-muted,#999)}
+  .lp-lcard dd{margin:0;min-width:0;overflow-wrap:anywhere}
+
+  .lp-done.ph .lp-calcard{max-width:none}
+  .lp-extras.ph .lp-leadscount{min-height:44px;display:inline-flex;align-items:center;font-size:14px}
+  .lp-extras.ph .lp-facts .ibx-btn,.lp-extras.ph .mb-btn{flex:1 1 0;min-height:44px;font-size:15px}
+  .lp-extras.ph .lp-fname{font-size:14px}
+  .mb-field .mb-hint{display:block;margin-top:6px;font-size:13px;color:var(--mb-muted,#999)}
+}

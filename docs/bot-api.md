@@ -47,6 +47,36 @@ in `apps/api/src/auth/botAccess.ts`; anything not on it answers 403.
   (`apps/api/src/dm/ai.check.ts` walks every write route). No bot can turn the
   AI on: it is off for every account until a person does.
 
+## Landing pages and keyword rules (K1, Torerone only)
+
+Polly (full access) may run the upload flow's one-click, the single bounded
+exception to "DMs are read-only for bots": it makes a video's torerone.com
+landing page and its calendar-linked keyword rules, and nothing else. Every
+route below answers `403 {"reason":"torerone_only"}` on any brand but
+Torerone, for every token (Polly included), and `403 {"reason":"viewer_read_only"}`
+for viewers on writes. Other bots are not on the whitelist (403).
+
+```bash
+# After step 4b (the video is on the calendar). The server re-reads the
+# video's transcript and refuses (400 no_cta) unless it asks people to
+# comment a keyword ("comment GUIDE below"), or the keyword is given with
+# "manualKeyword": true. Idempotent: a second call returns the same page and rules.
+curl -s -X POST "https://api.torerone.com/clients/<toreroneId>/landing-pages/one-click" \
+  -H "Authorization: Bearer $BOT" -H "Content-Type: application/json" \
+  -d '{"assetId":"<assetId>"}'
+# -> 201 { "page": { "slug": "...", "formLink": "https://torerone.com/v/<slug>", ... },
+#          "keyword": "GUIDE", "detected": true, "rules": [ { "platform": "instagram", "status": "live", "bindStatus": "waiting", ... } ] }
+```
+
+Optional body fields: `postId` (instead of `assetId`), `keyword`,
+`manualKeyword`, `transcript` (text to scan instead of the stored one),
+`dmText` (must keep `{form_link}`), `title`. Also open to Polly on Torerone:
+`GET /clients/:id/landing-pages`, `PATCH .../landing-pages/:pid`,
+`PUT|DELETE .../landing-pages/:pid/file`, `GET .../landing-pages/leads`
+(and `leads.csv`), `POST .../landing-pages/scan`, `GET|PUT /clients/:id/sender-email`.
+`apps/api/src/routes/landingPages.check.ts` drives each one with Dud Rents and
+Caleb as owner and as Polly (all 403) and with a viewer (writes 403).
+
 Mint one (as the operator, with your normal app login token; viewers are
 refused):
 

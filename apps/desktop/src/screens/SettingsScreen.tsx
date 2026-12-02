@@ -29,6 +29,7 @@ import { linkProps, navigate, SETTINGS_SECTIONS, useRoute } from "../lib/routes"
 import { PF_ID, PLATFORMS, PLATFORM_LABELS, type Platform } from "../lib/platforms";
 import { useAppState } from "../state/AppState";
 import { Empty } from "../components/states";
+import SenderEmail from "../components/landing/SenderEmail";
 
 interface SettingsScreenProps {
   onOpenConnect(): void;
@@ -639,6 +640,7 @@ function ProfileCard({
               <div className="st-blk">
                 <span className="mb-lab">Billing</span>
                 <BillingFields client={client} onSaved={onContactSaved} />
+                <SenderEmail client={client} />
               </div>
 
               <div className="st-blk">
@@ -1032,6 +1034,7 @@ function ProfileCard({
 
           <ContactFields client={client} onSaved={onContactSaved} />
           <BillingFields client={client} onSaved={onContactSaved} />
+          <SenderEmail client={client} />
 
           <div className="flabel" style={{ display: "flex", gap: 12, alignItems: "center", marginTop: 14 }}>
             Platforms

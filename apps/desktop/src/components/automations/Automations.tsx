@@ -33,7 +33,11 @@ import {
 } from "../../lib/automations";
 import { useAppState } from "../../state/AppState";
 import AutomationEditor from "./AutomationEditor";
-import VideoTriggers from "./VideoTriggers";
+import VideoTriggers, { type VideoTriggerExtrasContext } from "./VideoTriggers";
+import LandingExtras from "../landing/LandingExtras";
+import LandingPages from "../landing/LandingPages";
+import LandingLeads from "../landing/Leads";
+import { showLanding } from "../../lib/landing";
 import { Acct, ConnectLine, CouldNotLoad, Dialog, Dot, I, RunRow, Skeleton, Spark, Switch } from "./parts";
 
 /**
@@ -48,7 +52,7 @@ const TEMPLATE_ORDER: DmTemplate[] = ["comment_link", "comment_followers", "dm_k
 const n0 = (n: number) => n.toLocaleString("en-US");
 
 export default function Automations({ client }: { client: ClientSummary }) {
-  const { item } = useRoute();
+  const { item, video: videoParam } = useRoute();
   const isPhone = useIsPhone();
   const toast = useToast();
   const { user } = useAppState();
@@ -72,7 +76,11 @@ export default function Automations({ client }: { client: ClientSummary }) {
   // Torerone only (J1): video keyword triggers and the TikTok, YouTube and X rules beside the Instagram ones.
   const own = isOwnBrand(client.name);
   const [trig, setTrig] = useState<{ rules: TriggerView[]; links: Record<string, TriggerLinkView> } | null>(null);
-  const [videoSel, setVideoSel] = useState<string | null>(null);
+  // ?video=<postId> opens that calendar video's entry (K1's one-click links here).
+  const [videoSel, setVideoSel] = useState<string | null>(videoParam);
+  useEffect(() => {
+    if (videoParam) setVideoSel(videoParam);
+  }, [videoParam]);
   const vtRef = useRef<HTMLDivElement>(null);
   const hideKey = `tf-au-zernio-notice:${client.id}`;
   const [hideZernio, setHideZernio] = useState(() => sessionStorage.getItem(hideKey) === "1");
@@ -166,8 +174,12 @@ export default function Automations({ client }: { client: ClientSummary }) {
       : null,
   );
 
+  // Landing page leads (K1, Torerone only): a deeper page of this area, like the editor.
+  if (item === "leads" && showLanding(client)) return <LandingLeads client={client} phone={isPhone} />;
   if (item) return <AutomationEditor client={client} id={item} />;
 
+  // K1: the per-video file row, leads count and Create landing page, inside J1's entry.
+  const landingExtras = (ctx: VideoTriggerExtrasContext) => <LandingExtras client={client} ctx={ctx} phone={isPhone} viewer={viewer} />;
   const isTrigger = (r: AutoRow) => r.source === "native" && isNewTriggerPlatform(r.platform);
   const showVideo = (postId: string | null) => {
     setVideoSel(postId);
@@ -591,7 +603,7 @@ export default function Automations({ client }: { client: ClientSummary }) {
         {notices}
         {own && !trash && (
           <div ref={vtRef}>
-            <VideoTriggers client={client} selected={videoSel} onSelect={setVideoSel} />
+            <VideoTriggers client={client} selected={videoSel} onSelect={setVideoSel} extras={landingExtras} />
           </div>
         )}
         {empty ? (
@@ -691,6 +703,7 @@ export default function Automations({ client }: { client: ClientSummary }) {
                 <I name="i-chev-r" />
               </button>
             </section>
+            <LandingPages client={client} phone viewer={viewer} />
           </>
         )}
 
@@ -748,11 +761,14 @@ export default function Automations({ client }: { client: ClientSummary }) {
       {notices}
       {own && !trash && (
           <div ref={vtRef}>
-            <VideoTriggers client={client} selected={videoSel} onSelect={setVideoSel} />
+            <VideoTriggers client={client} selected={videoSel} onSelect={setVideoSel} extras={landingExtras} />
           </div>
         )}
       {empty ? (
-        emptyState
+        <>
+          {emptyState}
+          <LandingPages client={client} phone={false} viewer={viewer} />
+        </>
       ) : (
         <div className="au-grid">
           <section className="au-card p0" aria-label="Automations">
@@ -885,6 +901,7 @@ export default function Automations({ client }: { client: ClientSummary }) {
                 </button>
               ))}
             </section>
+            <LandingPages client={client} phone={false} viewer={viewer} />
           </aside>
         </div>
       )}

@@ -37,6 +37,8 @@ const inc = (row: Row, data: Row) => {
 
 const prisma = getPrisma() as unknown as Record<string, unknown>;
 const fake = (name: string, value: object) => Object.defineProperty(prisma, name, { value, configurable: true });
+// K1's landing pages: none for these videos (the form link stays empty).
+fake("landingPage", { findFirst: async () => null });
 fake("dmAutomation", {
   findMany: async ({ where }: Row) =>
     rules

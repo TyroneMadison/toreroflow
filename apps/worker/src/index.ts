@@ -47,6 +47,7 @@ import { drainAutomations } from "./automations";
 import { pollCommentTriggers } from "./commentTriggers";
 import { rebindWaiting } from "@toreroflow/db";
 import { aiTick, draftThread } from "./aiReplies";
+import { landingEmailTick } from "./landingEmail";
 import { sweepYouTubeEnrichment } from "./youtubeEnrich";
 import { sweepThumbnailTests } from "./abThumbs";
 import { confirmPublishing } from "./confirmPublish";
@@ -1293,6 +1294,19 @@ setInterval(() => {
       aiBusy = false;
     });
 }, 15_000).unref();
+
+// Landing page emails (K1): a torerone.com form saves the lead as queued and
+// answers at once; this sends the video's file every 10 seconds, one pass at a time.
+let landingBusy = false;
+setInterval(() => {
+  if (landingBusy) return;
+  landingBusy = true;
+  void landingEmailTick()
+    .catch((e: unknown) => console.error("[landing-email] tick", e instanceof Error ? e.message : e))
+    .finally(() => {
+      landingBusy = false;
+    });
+}, 10_000).unref();
 
 void work<{ analysisId: string }>("analyze", { concurrency: 1 }, async ({ analysisId }) => {
   await runAnalysis(analysisId);
