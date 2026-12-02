@@ -158,7 +158,7 @@ assert.equal(sim.video!.bound, true);
 assert.equal(simulateTrigger(cfg(), { platform: "tiktok", link: { bindStatus: "bound", boundPostId: "7" }, video }, { text: "guide", postId: "8" }, fillText).reason, "a comment on another video");
 assert.equal(simulateTrigger(cfg(), { platform: "tiktok", link: { bindStatus: "waiting", boundPostId: null }, video }, { text: "guide", postId: null }, fillText).reason, "the linked video is not published yet");
 const xs = simulateTrigger(cfg({ steps: [{ type: "message", text: "Hi {first_name}, here: {form_link}", button: null }] }, "x"), { platform: "x", link: null, video: null, formLink: L }, { text: "GUIDE" }, fillText);
-assert.equal(xs.wouldSend!.text, `Hi Maya, here: ${L}`, "X DMs fill names and the form link");
+assert.equal(xs.wouldSend!.text, `Hi Jordan, here: ${L}`, "X DMs fill names and the form link");
 assert.ok(xs.wouldSend!.fallback, "X shows the public reply it falls back to");
 assert.equal(simulateTrigger(cfg(), { platform: "youtube", link: null, video: null }, { text: "hello" }, fillText).matched, false);
 

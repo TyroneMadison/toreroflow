@@ -260,7 +260,10 @@ export function videoIssue(
     if (!last || (last.status !== "failed" && last.status !== "needs_approval")) continue;
     const kind = (last.status === "needs_approval" ? "held" : (FAIL_KINDS as readonly string[]).includes(last.failKind ?? "") ? last.failKind : "unknown") as FailKind;
     if (!order.includes(kind)) continue;
-    if (!best || order.indexOf(kind) < order.indexOf(best.kind as FailKind)) best = { kind, label: FAIL_INFO[kind].label, reason: last.reason ?? FAIL_INFO[kind].label, fix: FAIL_INFO[kind].fix, platform: r.platform };
+    const label = FAIL_INFO[kind].label;
+    // Failed runs store "<label>: <why>"; the card shows the label once, as its pill.
+    const why = (last.reason ?? "").replace(new RegExp(`^${label}: `), "").trim() || label;
+    if (!best || order.indexOf(kind) < order.indexOf(best.kind as FailKind)) best = { kind, label, reason: why, fix: FAIL_INFO[kind].fix, platform: r.platform };
   }
   return best;
 }

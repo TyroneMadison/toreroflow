@@ -73,7 +73,7 @@ export interface PipelineView {
   quota: { repliesLeft: number; wouldQueue: boolean; resetsAt: string; line: string } | null;
   posted: false;
 }
-export function pipelineLines(r: { variant: { index: number; of: number } | null; pipeline?: PipelineView }): string[] {
+export function pipelineLines(r: { variant: { index: number; of: number } | null; pipeline?: PipelineView; wouldSend?: { text: string } | null }): string[] {
   const out: string[] = [];
   if (r.variant && r.variant.of > 1) out.push(`Variant ${r.variant.index + 1} of ${r.variant.of}`);
   const p = r.pipeline;
@@ -81,7 +81,7 @@ export function pipelineLines(r: { variant: { index: number; of: number } | null
   if (p.delaySec !== null) out.push(`Waits ${p.delaySec} s first`);
   if (p.hourly) out.push(p.hourly.wouldQueue ? `This hour's cap is full (${p.hourly.cap}): it would wait in the queue` : `This hour: ${p.hourly.used} of ${p.hourly.cap} replies`);
   if (p.quota) out.push(p.quota.wouldQueue ? "Over today's YouTube quota: it would wait for midnight Pacific" : `YouTube quota: ${p.quota.line}`);
-  if (p.link) out.push(`Link: ${p.link}`);
+  if (p.link && !r.wouldSend?.text.includes(p.link)) out.push(`Link: ${p.link}`);
   return out;
 }
 

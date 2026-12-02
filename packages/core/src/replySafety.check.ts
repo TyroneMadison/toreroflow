@@ -133,6 +133,7 @@ const rules = [{ id: "a", platform: "youtube", autoPausedAt: null, pauseReason: 
 const run = (status: string, failKind: string | null, min: number) => ({ automationId: "a", status, failKind, reason: `r-${status}`, at: ago(min) });
 assert.equal(videoIssue(rules, [run("replied", null, 1), run("failed", "token", 5)]), null, "a later success clears it");
 assert.equal(videoIssue(rules, [run("failed", "token", 1), run("replied", null, 5)])!.fix, "reconnect");
+assert.equal(videoIssue(rules, [{ automationId: "a", status: "failed", failKind: "token", reason: "Reconnect needed: invalid_grant", at: ago(1) }])!.reason, "invalid_grant", "the label is not repeated in the reason");
 assert.equal(videoIssue(rules, [run("needs_approval", "held", 1)])!.fix, "studio");
 assert.equal(videoIssue(rules, [run("failed", "comment_deleted", 1)]), null, "a deleted comment is not a problem");
 assert.equal(videoIssue([{ ...rules[0]!, autoPausedAt: new Date(), pauseReason: "Paused after 5" }], [])!.fix, "resume");

@@ -5,6 +5,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Every change ships to both surfaces: the web app at app.torerone.com and the
 desktop app (a `v*` tag publishes it through auto-update).
 
+## [0.3.84] - 2026-12-02
+
+### Added - Keyword reply safety and lead upgrades (L1, improvements 1 to 10, Torerone only)
+
+- **Rotating reply variants** (1): each video's keyword trigger holds a list of public replies (add, remove, reorder, up to 20; a hint asks for at least 5 so YouTube does not see the same reply). YouTube and TikTok post one at random, never the one used last on the same video. Instagram and X keep their DM; X falls back to the variants
+- **YouTube quota meter** (2): every YouTube Data API call the app makes counts at its documented cost and every keyword reply at 50 units, per Pacific day (default budget 10,000, `YOUTUBE_QUOTA_DAILY_UNITS`). Workflows shows "N replies left today, resets at midnight Pacific". A reply that would go over, or that YouTube refuses with quotaExceeded, waits (Queued) and goes out one minute after midnight Pacific
+- **Held for review** (3): a YouTube reply with a link is looked at again a few minutes later; held, hidden or missing turns it into **Needs approval** with the way to approve it in YouTube Studio
+- **Matching** (4): case, accents, punctuation, emoji and spaces no longer matter (link, LINK, link! and "Link." all match; linkedin does not). Extra keywords and exclude words per video. One reply per commenter per video, and never to the channel's own comments or the app's own replies
+- **Random delay and hourly cap** (5): a random 20 to 90 second wait before each reply and at most 30 replies an hour per channel, both editable in the entry's Reply safety section; the rest wait in the queue
+- **Failure states and auto-pause** (6): failures are sorted into comment deleted, reconnect needed, needs approval, quota, rate limited and unknown, and shown on the video's card with a Fix (Reconnect, Open YouTube Studio, Resume). After 5 failures in a row a rule pauses itself, with a Paused banner and **Resume**
+- **Live preview and test reply** (7): the preview shows a chosen variant with {commenter_name}, {keyword}, {slug} and {form_link} filled; **Send me a test reply** runs matching, the variant, the tracked link, the delay, the hourly cap and the quota and shows the exact text, posting nothing
+- **Conversion badges** (8): each video card shows replies sent, clicks (landing page views), leads and leads per click
+- **No DM box on YouTube** (9): a video answered on YouTube or TikTok shows only the public reply variants; Instagram and X keep the DM
+- **Leads** (10): Source and How they heard filters (a sheet on phones), a **Contacted** toggle per lead, and the CSV export gains first and last touch and Contacted
+- Every new or changed route answers 403 for any other brand, viewers read but cannot change anything, and the worker never reads or sends for another brand
+
 ## [0.3.82] - 2026-12-02
 
 ### Added - Sender deliverability and lead form upgrades (L2, improvements 11 to 20, Torerone only)

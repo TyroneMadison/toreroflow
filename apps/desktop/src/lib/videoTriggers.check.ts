@@ -99,6 +99,7 @@ assert.deepEqual(
 );
 assert.equal(/midnight Pacific/.test(pipelineLines({ variant: null, pipeline: { link: null, delaySec: null, hourly: null, quota: { repliesLeft: 0, wouldQueue: true, resetsAt: "", line: "" }, posted: false } })[0]!), true);
 // Items 2, 5, 8: the quota bar, the safety summary, the card's badges (compact, no rate without clicks).
+assert.equal(pipelineLines({ variant: null, wouldSend: { text: "Here https://torerone.com/v/x?a=1" }, pipeline: { link: "https://torerone.com/v/x?a=1", delaySec: 5, hourly: null, quota: null, posted: false } }).join("|"), "Waits 5 s first", "the link is not repeated when the text shows it");
 assert.equal(quotaPct({ units: 2500, budget: 10000 }), 25);
 assert.equal(quotaPct({ units: 12000, budget: 10000 }), 100);
 assert.equal(safetySummary(S, 30), "Waits 20 to 90 s, 30 replies an hour, pauses after 5 failures");

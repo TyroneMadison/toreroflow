@@ -255,7 +255,7 @@ const xpub = await call("POST", `/clients/c-tor/triggers/${xr.automation.id}/pub
 assert.equal(xpub.statusCode, 200, xpub.body);
 assert.equal(zcalls.length, 0, "publishing creates nothing at Zernio");
 const xt = (await call("POST", `/clients/c-tor/triggers/${xr.automation.id}/test`, OWNER, { text: "GUIDE" })).json();
-assert.equal(xt.wouldSend.text, "Hi Maya");
+assert.equal(xt.wouldSend.text, "Hi Jordan");
 assert.ok(xt.wouldSend.fallback);
 
 // Incomplete rules do not publish.

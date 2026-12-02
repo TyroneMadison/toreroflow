@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { DM_TEMPLATES, dmAutomationConfigSchema, keywordHit, linkAllows, type DmAutomationConfig, type DmAutomationView } from "./automations";
-import { AUTO_PAUSE_DEFAULT, DELAY_DEFAULT, DELAY_MAX_SEC, entryFields, fillKeywordSlug, isReplyOnly, MAX_VARIANTS, pickRotating, replyPool, type QuotaState, type VideoIssue, type VideoStats } from "./replySafety";
+import { SAMPLE_MERGE, AUTO_PAUSE_DEFAULT, DELAY_DEFAULT, DELAY_MAX_SEC, entryFields, fillKeywordSlug, isReplyOnly, MAX_VARIANTS, pickRotating, replyPool, type QuotaState, type VideoIssue, type VideoStats } from "./replySafety";
 import { PLATFORM_LABELS } from "./types";
 
 /**
@@ -280,7 +280,7 @@ export function simulateTrigger(
   }
   const k = keywordHit(c, sample.text);
   if (k === null) return { ...base, matched: false, keyword: null, reason: "no keyword", wouldSend: null };
-  const who = sample.who ?? { name: "Maya Rivera", username: "maya.sample" };
+  const who = sample.who ?? { name: SAMPLE_MERGE.name, username: SAMPLE_MERGE.username };
   const f = (t: string) => fillFormLink(fillVideo(fillKeywordSlug(fill(t, who), { keyword: k || c.keywords[0] || "", slug: ctx.slug ?? null }), ctx.video), ctx.formLink ?? null, c.appendFormLink);
   // L1: public replies rotate through the variants; the dry run shows the one it would pick.
   const pool = replyPool(c);
