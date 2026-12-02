@@ -30,6 +30,7 @@ import { dmCampaignRoutes } from "./routes/dmCampaigns";
 import { dmRoutes, publicDmRoutes } from "./routes/dm";
 import { dmAutomationRoutes, publicAutomationRoutes } from "./routes/dmAutomations";
 import { triggerRoutes } from "./routes/triggers";
+import { linkedinRoutes } from "./routes/linkedin";
 import { dmAiRoutes } from "./routes/dmAi";
 import { metaWebhookRoutes } from "./routes/metaWebhook";
 import { dmLiveRoutes } from "./dm/live";
@@ -189,6 +190,7 @@ export async function buildServer(
   await app.register(dmAutomationRoutes);
   // Keyword triggers on TikTok, YouTube and X, and calendar links (J1). Torerone only.
   await app.register(triggerRoutes);
+  await app.register(linkedinRoutes);
 await app.register(dmAiRoutes);
   await app.register(dmLiveRoutes);
   await app.register(publicDmRoutes);

@@ -71,7 +71,7 @@ export function since(isoTime: string, now = Date.now()): string {
 
 /** Unique connected platforms of a brand, in the app's usual order. */
 export function brandPlatforms(c: ClientSummary) {
-  const order = ["instagram", "tiktok", "youtube", "facebook", "snapchat"];
+  const order = ["instagram", "tiktok", "youtube", "facebook", "linkedin", "snapchat"];
   return [...new Set(c.accounts.filter((a) => a.status === "connected").map((a) => a.platform))].sort(
     (a, b) => order.indexOf(a) - order.indexOf(b),
   );

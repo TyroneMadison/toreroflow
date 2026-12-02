@@ -18,6 +18,7 @@ import {
   type YouTubePlaylistInfo,
 } from "../lib/api";
 import { PF_ID, SURFACE_LABEL, type Platform } from "../lib/platforms";
+import { tickedByDefault, uploadAccounts } from "../lib/linkedin";
 import { useAppState } from "../state/AppState";
 import { captionFor, composeCaption, instagramVideoError, scheduleTimeError, youtubeTitleFor } from "@toreroflow/core";
 import { schedulePlatformBlock } from "../lib/shortsSchedule";
@@ -96,13 +97,14 @@ export default function ScheduleModal({
   // A carousel or image post can only go where images go: Instagram takes up
   // to 10 as a media list, TikTok takes them as a photo post. The rest are
   // shown switched off with the reason, never silently missing.
-  const allConnected = (selectedClient?.accounts ?? []).filter((a) => a.status === "connected");
+  // Never X; LinkedIn on Torerone only (J2).
+  const allConnected = uploadAccounts(selectedClient);
   const blockedWhy = (platform: Platform): string | null => schedulePlatformBlock(platform, asset);
   const shortsMessage = !isCarousel ? blockedWhy("youtube") : null;
   const connected = allConnected.filter((a) => !blockedWhy(a.platform));
   // The exact accounts ticked. Platform alone stopped being an address the
   // day a client got a second page on the same platform.
-  const [accountIds, setAccountIds] = useState<string[]>(connected.map((a) => a.id));
+  const [accountIds, setAccountIds] = useState<string[]>(connected.filter(tickedByDefault).map((a) => a.id));
   const platforms = [
     ...new Set(
       connected.filter((a) => accountIds.includes(a.id)).map((a) => a.platform),

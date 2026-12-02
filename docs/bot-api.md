@@ -94,6 +94,16 @@ past times are refused, Instagram reel/feed length logic runs, TikTok's
 shared quota defers instead of failing, and confirmPublishing watches every
 publish. A bot cannot schedule something the app itself would refuse.
 
+## LinkedIn (J2, Torerone only)
+
+Read-only for bots: `GET /clients/:id/linkedin/status` (the Connected Accounts
+row) and `GET /clients/:id/linkedin/matches?postId=` (a calendar video's LinkedIn
+post and any match waiting for a confirm). Confirming, rejecting, adding a
+LinkedIn link and removing one are operator only (bots and viewers 403), and
+every route is 403 `torerone_only` for any other brand. Scheduling a video to
+LinkedIn goes through the normal schedule route with the LinkedIn account id.
+See docs/linkedin-uploads.md.
+
 ## Way 1: the API (recommended)
 
 The whole workflow is four calls. `BOT` is the bot token.

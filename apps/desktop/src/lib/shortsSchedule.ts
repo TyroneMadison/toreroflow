@@ -1,6 +1,7 @@
 import { exceedsYoutubeShortsLimit, youtubeShortsBlockMessage } from "@toreroflow/core";
 import type { Platform } from "./platforms";
 import { imagePostBlocked } from "./postDetails";
+import { linkedinBlock } from "./linkedin";
 
 /**
  * Why this platform cannot be ticked on the short-form schedule screen, or
@@ -15,6 +16,8 @@ export function schedulePlatformBlock(
   asset: { kind: string; format: string | null; durationSec: number | null },
 ): string | null {
   if (asset.kind === "carousel") return imagePostBlocked(platform);
+  // LinkedIn (J2): one video, 3 seconds to 10 minutes on a personal profile.
+  if (platform === "linkedin") return linkedinBlock(asset);
   if (
     platform === "youtube" &&
     asset.format !== "long_form" &&

@@ -15,7 +15,7 @@ export interface PostGroup {
 }
 
 /** Icon order on a card and row order in the details panel. */
-const PLATFORM_ORDER = ["tiktok", "instagram", "youtube", "facebook", "snapchat"];
+const PLATFORM_ORDER = ["tiktok", "instagram", "youtube", "facebook", "linkedin", "snapchat"];
 
 const time = (t: PostTargetInfo) => (t.scheduledAt ? new Date(t.scheduledAt).getTime() : Infinity);
 

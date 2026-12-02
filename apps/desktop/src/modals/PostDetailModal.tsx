@@ -9,7 +9,9 @@ import { api, fileUrl, uploadAbThumb, type MediaAssetInfo, type PostTargetInfo }
 import { PF_ID, PLATFORM_LABELS } from "../lib/platforms";
 import { canMove, POST_STATUS } from "../lib/postStatus";
 import { applyBulk, bulkPlan, localValue, skippedText, withSaved, type BulkPlan, type BulkResult } from "../lib/bulkReschedule";
-import { captionLimits, explainPublishFailure, scheduleTimeError } from "@toreroflow/core";
+import { captionLimits, explainPublishFailure, isOwnBrand, scheduleTimeError } from "@toreroflow/core";
+import LinkedInItem from "../components/LinkedInItem";
+import { useAppState } from "../state/AppState";
 import { useIsPhone } from "../lib/phone";
 import { navigate } from "../lib/routes";
 import DateTimeSheet, { toLocalValue } from "../components/mobile/DateTimeSheet";
@@ -400,6 +402,12 @@ export default function PostDetailModal({
       Cancel
     </button>
   );
+  // LinkedIn (J2, Torerone only): Confirm match, its LinkedIn post, or add one posted by hand.
+  const { selectedClient } = useAppState();
+  const linkedInItem =
+    selectedClient && isOwnBrand(selectedClient.name) ? (
+      <LinkedInItem clientId={selectedClient.id} postId={target.postId} onChanged={onChanged} />
+    ) : null;
   const bulkBlock = canBulk && (
     <div className={isPhone ? "mb-bulk" : "pdbulk"} data-testid="post-details.bulk">
       {bulkOpen ? (
@@ -903,6 +911,7 @@ export default function PostDetailModal({
               </button>
             )}
             {bulkBlock}
+            {linkedInItem}
             {platforms.some((t) => !canMove(t.status)) && movable.length > 0 && <p className="mb-p muted small">Only scheduled posts can be moved.</p>}
 
             {target.youtube && target.youtube.studioTasks.length > 0 && (
@@ -1318,6 +1327,7 @@ export default function PostDetailModal({
           </p>
         )}
         {bulkBlock}
+        {linkedInItem}
 
         {target.youtube && (target.youtube.studioTasks.length > 0 || target.youtube.enrich) && (
           <div className="pdtasks">

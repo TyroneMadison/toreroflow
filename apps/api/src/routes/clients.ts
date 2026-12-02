@@ -341,7 +341,7 @@ export async function clientRoutes(app: FastifyInstance): Promise<void> {
         },
       });
       if (!client) return reply.status(404).send(NOT_FOUND);
-      // X (keyword triggers, J1) connects on Torerone only.
+      // X (keyword triggers, J1) and LinkedIn (video posts, J2) connect on Torerone only.
       if (TORERONE_PLATFORMS.has(platform) && !isOwnBrand(client.name)) {
         return reply.status(403).send({ error: TORERONE_ONLY, reason: "torerone_only" });
       }

@@ -82,9 +82,21 @@ for (const m of sheets.get(CAL)!.matchAll(/([^{}]+)\{([^}]*)\}/g))
   for (const sel of m[1]!.split(",").map((s) => s.trim()))
     if (/\s|>/.test(sel) && /\.mb-btn$/.test(sel) && /(^|;)\s*background\s*:/.test(m[2]!))
       throw new Error(`${CAL} ${sel} paints every button under it, the coral Apply too: add :not(.pri)`);
+// LinkedIn in the post details (J2): 44px targets, a 16px input, wrapping actions, and
+// no rule that paints every button (Confirm match stays coral).
+const LI = "src/styles/mobile/linkedin.css";
+atLeast(LI, ".mb-li-acts>.mb-btn", "min-height", 44);
+atLeast(LI, ".mb-li-add", "min-height", 44);
+atLeast(LI, ".mb-li .mb-input", "font-size", 16);
+atLeast(LI, ".mb-li .mb-input", "min-height", 44);
+if (decl(LI, ".mb-li-acts", "flex-wrap") !== "wrap") throw new Error(`${LI} the LinkedIn actions must wrap at 360px`);
+for (const m of sheets.get(LI)!.matchAll(/([^{}]+){([^}]*)}/g))
+  for (const sel of m[1]!.split(",").map((s) => s.trim()))
+    if (/s|>/.test(sel) && /.mb-btn$/.test(sel) && /(^|;)s*backgrounds*:/.test(m[2]!))
+      throw new Error(`${LI} ${sel} paints every button under it, the coral Confirm match too`);
 // Phone-only classes never style the desktop card.
 const desktopCss = read(`${process.cwd()}/src/styles.css`);
-for (const cls of [".mb-bulk", ".mb-dtday", ".mb-wheel", ".mb-dtgrid"])
+for (const cls of [".mb-bulk", ".mb-dtday", ".mb-wheel", ".mb-dtgrid", ".mb-li"])
   if (desktopCss.includes(cls)) throw new Error(`styles.css styles ${cls}, a phone-only class: keep it inside the phone query`);
 // Phone avatars show at most two initials, so the text fits the circle.
 for (const [name, want] of [["Northwind Studio", "NS"], ["acme", "A"], ["Lumen Fitness Club", "LF"], ["  ", "?"]] as const)

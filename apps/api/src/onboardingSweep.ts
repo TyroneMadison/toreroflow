@@ -1,7 +1,8 @@
 import type { FastifyBaseLogger } from "fastify";
 import { PLATFORMS, type Platform, fieldsToUpdate, isOwnBrand, mergeHandles, readWelcomeReply, type WelcomeReply } from "@toreroflow/core";
 import { getPrisma, enqueue, rehomeTargets } from "@toreroflow/db";
-import { fromZernioPlatform, ZernioProvider } from "@toreroflow/publishers";
+import { fromZernioPlatform, zernioProfileId, zernioScopes, ZernioProvider, type ZernioAccount } from "@toreroflow/publishers";
+import { TORERONE_PLATFORMS } from "./triggers/gate";
 import { NetlifyPublisher } from "./reports/netlify";
 import { env } from "./env";
 
@@ -33,15 +34,19 @@ export async function importProviderAccounts(
   client: { id: string; providerProfileId: string; name?: string | null },
 ): Promise<{ seen: number; created: number }> {
   const prisma = getPrisma();
-  const remote = await zernio.accountsForProfile(client.providerProfileId);
   /*
-   * X ("twitter" at Zernio) came in with keyword triggers (J1) and is
-   * Torerone only: on any other brand it is skipped, exactly as before.
+   * X ("twitter" at Zernio, keyword triggers, J1) and LinkedIn (video posts,
+   * J2) are Torerone only: on any other brand they are skipped, exactly as
+   * before. Torerone also takes its LinkedIn from a Zernio profile no other
+   * brand owns (Tyrone's personal profile sits in "Default"); see
+   * linkedInElsewhere.
    */
   const own = isOwnBrand(client.name);
+  const remote = await zernio.accountsForProfile(client.providerProfileId);
+  if (own) remote.push(...(await linkedInElsewhere(zernio, client.id, client.providerProfileId, remote)));
   const valid = remote.filter((a) => {
     const p = fromZernioPlatform(a.platform);
-    return (PLATFORMS as readonly string[]).includes(p) && (own || p !== "x");
+    return (PLATFORMS as readonly string[]).includes(p) && (own || !TORERONE_PLATFORMS.has(p));
   });
   let created = 0;
   for (const a of valid) {
@@ -83,6 +88,8 @@ export async function importProviderAccounts(
             avatarUrl,
             displayName,
             connectedAt: new Date(),
+            // LinkedIn keeps what it was granted, for Connected Accounts (J2).
+            ...(platform === "linkedin" ? { scopes: zernioScopes(a) } : {}),
           },
         })
       : await prisma.socialAccount.create({
@@ -96,6 +103,7 @@ export async function importProviderAccounts(
             displayName,
             // Tokens stay with the provider; this marks custody, not a secret.
             tokensEncrypted: "provider:zernio",
+            ...(platform === "linkedin" ? { scopes: zernioScopes(a) } : {}),
           },
         });
     if (!existing) created += 1;
@@ -126,6 +134,35 @@ export async function importProviderAccounts(
   // was waiting on the old one moves to it, and the calendar shows it now.
   await rehomeTargets(prisma, client.id);
   return { seen: valid.length, created };
+}
+
+/**
+ * Torerone's LinkedIn when it sits in another Zernio profile (J2).
+ *
+ * Tyrone connected his personal LinkedIn profile at Zernio under the profile
+ * "Default" rather than Torerone's. The API key is account-wide (it lists and
+ * posts for every profile it owns), so the account works from there as is.
+ * Only LinkedIn, and only from a profile no other brand is backed by, so a
+ * client's LinkedIn can never land on Torerone. Moving it into Torerone's
+ * profile later changes nothing: accountsForProfile finds it then.
+ */
+export async function linkedInElsewhere(
+  zernio: Pick<ZernioProvider, "listAccounts">,
+  clientId: string,
+  profileId: string,
+  already: ZernioAccount[],
+): Promise<ZernioAccount[]> {
+  const all = await zernio.listAccounts();
+  const owned = await getPrisma().client.findMany({
+    where: { id: { not: clientId }, providerProfileId: { not: null } },
+    select: { providerProfileId: true },
+  });
+  const taken = new Set(owned.map((c) => c.providerProfileId));
+  const have = new Set(already.map((a) => a._id));
+  return all.filter((a) => {
+    const p = zernioProfileId(a);
+    return a.platform === "linkedin" && !have.has(a._id) && p !== profileId && !taken.has(p);
+  });
 }
 
 export interface WelcomeApplyResult {

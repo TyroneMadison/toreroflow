@@ -45,6 +45,7 @@ import { syncDmStats } from "./dmStats";
 import { runDmJob, syncAll as syncDms, type DmJob } from "./dm";
 import { drainAutomations } from "./automations";
 import { pollCommentTriggers } from "./commentTriggers";
+import { detectLinkedInUploads, syncLinkedInAnalytics } from "./linkedin";
 import { rebindWaiting } from "@toreroflow/db";
 import { aiTick, draftThread } from "./aiReplies";
 import { landingEmailTick } from "./landingEmail";
@@ -1025,7 +1026,8 @@ async function ingestAnalytics(): Promise<void> {
    */
   const entryByKey = new Map(postEntries.map((e) => [`${e.accountId}|${e.postId}`, e]));
   const published = await prisma.postTarget.findMany({
-    where: { status: "posted", remotePostId: { not: null } },
+    // LinkedIn's per-post numbers come from syncLinkedInAnalytics (J2), not this pull.
+    where: { status: "posted", remotePostId: { not: null }, platform: { not: "linkedin" } },
     select: {
       id: true,
       remotePostId: true,
@@ -1281,6 +1283,14 @@ setInterval(() => {
     });
 }, 2 * 60_000).unref();
 
+// LinkedIn videos posted by hand (J2, Torerone only): matched to calendar
+// videos when Zernio lists them (Zernio refreshes posts made outside it about
+// every 90 minutes), hourly and once soon after boot.
+const linkedInPass = () =>
+  void detectLinkedInUploads(zernio).catch((e: unknown) => console.error("[linkedin] detect", e instanceof Error ? e.message : e));
+setTimeout(linkedInPass, 3 * 60_000).unref();
+setInterval(linkedInPass, 60 * 60_000).unref();
+
 // AI replies (F5): autopilot sends that are due, then drafts for chats that
 // went quiet, every 15 seconds, one beat at a time. Nothing runs for an
 // account until a person turns AI replies on.
@@ -1325,6 +1335,8 @@ void work(
   { concurrency: 1 },
   async () => {
     await ingestAnalytics();
+    // LinkedIn's per-video numbers (J2, Torerone only), read per post after the general pull.
+    await syncLinkedInAnalytics(zernio).catch((e: unknown) => console.error("[linkedin] sync", e instanceof Error ? e.message : e));
     // Lifetime view counts keep climbing, so refresh them on the same beat.
     await refreshYouTubeCatalogues();
     // Strictly after the catalogue refresh, which is what creates a video's row.
@@ -1356,6 +1368,7 @@ void work(
 void scheduleCron("analytics", "0 4 * * *");
 void (async () => {
   await ingestAnalytics();
+  await syncLinkedInAnalytics(zernio).catch((e: unknown) => console.error("[linkedin] sync", e instanceof Error ? e.message : e));
   await refreshYouTubeCatalogues();
   await syncYouTubeAnalytics();
   await syncDmStats();

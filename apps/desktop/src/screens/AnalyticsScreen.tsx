@@ -41,6 +41,7 @@ const PLATFORM_COLOR: Record<Platform, string> = {
   youtube: "#ff4237",
   snapchat: "#ffe600",
   facebook: "#1877f2",
+  linkedin: "#0a66c2",
   x: "#e7e9ea",
 };
 

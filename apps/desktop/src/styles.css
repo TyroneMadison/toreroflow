@@ -619,6 +619,8 @@
 
 /* ---- facebook tile ---- */
 .pf.fb{color:#1877f2}
+.pf.li{color:#0a66c2}
+.pf.li::before{background:radial-gradient(circle at 50% 45%,rgba(10,102,194,.45),transparent 62%)}
 .pf.x{color:#e7e9ea}
 [data-theme="light"] .pf.x{color:#0f1419}
 .pf.fb::before{background:radial-gradient(circle at 50% 45%,rgba(24,119,242,.45),transparent 62%)}
@@ -1900,6 +1902,16 @@
   color:var(--txt-3);margin-bottom:6px}
 .pdtasks ul{margin:0;padding-left:18px}
 .pdtasks li{font-size:12.5px;line-height:1.55;margin-top:3px}
+/* ---- LinkedIn in post details (J2, Torerone only) ---- */
+/* The LinkedIn row in Connected Accounts reads in full (J2): its lines wrap instead of truncating. */
+.pli-detail .cinfo span,.pli-detail .cinfo b{white-space:normal;overflow:visible;line-height:1.45}
+.pdli-h{display:flex;align-items:center;gap:6px}
+.pdli-blk+.pdli-blk{margin-top:10px;padding-top:10px;border-top:1px solid var(--brd-soft)}
+.pdli-p{font-size:12.5px;line-height:1.5;margin:0}
+.pdli-quote{font-size:12px;line-height:1.45;color:var(--txt-3);margin:6px 0 0;padding-left:8px;border-left:2px solid var(--brd-soft);overflow-wrap:anywhere}
+.pdli-acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.pdli .field-in{width:100%;margin-top:4px}
+.pdli-add{background:none;border:0;padding:0;font:inherit;font-size:12.5px;color:var(--txt-2);text-decoration:underline;cursor:pointer}
 .pdenrich{font-size:12px;line-height:1.5;padding:8px 10px;border-radius:10px;margin-bottom:10px}
 .pdenrich.applied{color:#7ddb8a;background:rgba(125,219,138,.09)}
 .pdenrich.pending{color:var(--txt-3);background:var(--glass-2)}

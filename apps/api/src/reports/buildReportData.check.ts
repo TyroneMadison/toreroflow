@@ -334,3 +334,41 @@ const dmVideos = (over: Record<string, unknown>) =>
 }
 
 console.log("buildReportData.check: dm-per-video checks passed");
+
+/* ---- LinkedIn (J2): on Torerone's report alongside the others, on nobody else's ---- */
+{
+  const liPost = post({
+    title: "Free starter guide",
+    views: 650,
+    likes: 40,
+    comments: 6,
+    shares: 2,
+    saves: 3,
+    reach: 800,
+    platforms: ["linkedin"],
+    byPlatform: [entry("linkedin", { views: 650, likes: 40, comments: 6, shares: 2, saves: 3, reach: 800, impressions: 1200, clicks: 9 })],
+  });
+  const igPost = post({ title: "Reel", platforms: ["instagram"], byPlatform: [entry("instagram", { views: 1000 })] });
+  const accounts = [
+    { id: "sa-li", platform: "linkedin", handle: "Tyrone Madison", displayName: "Tyrone Madison", followers: 831 },
+    { id: "sa-ig", platform: "instagram", handle: "tore.rone", displayName: null, followers: 100 },
+  ];
+  const range = { periodStart: new Date("2026-08-01T00:00:00.000Z"), periodEnd: new Date("2026-08-31T23:59:59.000Z") };
+  const own = buildReportData({ clientName: "Torerone", businessName: "Torerone", accounts, posts: [liPost, igPost], ...range });
+  const cards = own.platforms as Array<Record<string, unknown>>;
+  const liCard = cards.find((c) => c.brand === "li")!;
+  assert.ok(liCard, "Torerone's report has a LinkedIn card");
+  assert.equal(liCard.name, "LinkedIn");
+  const ownVideos = own.videos as Array<Record<string, unknown>>;
+  const liVideo = ownVideos.find((v) => v.title === "Free starter guide")!;
+  assert.ok(liVideo, "and the LinkedIn video");
+  assert.equal(liVideo.saves, "3", "LinkedIn reports saves");
+  assert.equal(liVideo.reach, "800");
+  assert.equal(liVideo.impressions, "1,200");
+  assert.equal(liVideo.clicks, "9");
+  const other = buildReportData({ clientName: "Dud Rents", businessName: "Torerone", accounts, posts: [liPost, igPost], ...range });
+  assert.equal((other.platforms as Array<Record<string, unknown>>).some((c) => c.brand === "li"), false, "no LinkedIn card for another brand");
+  assert.equal((other.videos as Array<Record<string, unknown>>).some((v) => v.title === "Free starter guide"), false, "no LinkedIn video either");
+  assert.equal(JSON.stringify(other).includes("LinkedIn"), false, "LinkedIn appears nowhere on another brand's report");
+  console.log("buildReportData.check: linkedin checks passed");
+}

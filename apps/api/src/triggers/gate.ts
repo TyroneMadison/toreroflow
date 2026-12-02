@@ -30,5 +30,9 @@ export async function toreroneOnly(request: FastifyRequest, reply: FastifyReply)
   if (!isOwnBrand(client.name)) await reply.status(403).send({ error: TORERONE_ONLY, reason: "torerone_only" });
 }
 
-/** For routes outside the triggers plugin that gate one platform (connecting X). */
-export const TORERONE_PLATFORMS = new Set(["x"]);
+/**
+ * Platforms only Torerone may use, for routes outside a gated plugin: X
+ * (keyword triggers, J1) and LinkedIn (video posts, J2). Connecting one, and
+ * scheduling a calendar post to LinkedIn, is 403 torerone_only on any other brand.
+ */
+export const TORERONE_PLATFORMS = new Set(["x", "linkedin"]);

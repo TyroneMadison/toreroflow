@@ -5,6 +5,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Every change ships to both surfaces: the web app at app.torerone.com and the
 desktop app (a `v*` tag publishes it through auto-update).
 
+## [0.3.81] - 2026-12-02
+
+### Added - LinkedIn video posts, posts made by hand, per-video LinkedIn numbers, report and Connected Accounts (J2, Torerone only)
+
+- **Upload & Schedule**: Tyrone's personal LinkedIn is one more account in the schedule picker, off until ticked (he also posts there by hand). One video of 3 seconds to 10 minutes, up to 5 GB, caption up to 3,000 characters; anything else is refused with the reason. It publishes through Zernio like every other platform, and the calendar shows it on the post with its LinkedIn icon. The publish confirmation stores LinkedIn's post id and link
+- **Posts made by hand**: in the calendar post details, **Posted this to LinkedIn by hand? Add the link** ties that LinkedIn post to the video (Zernio cannot list a personal profile's posts, so the link is how one made outside Toreroflow gets its numbers). When Zernio does list one, the worker matches it to its calendar video: a sure match is tagged, a close call waits in the post details with **Confirm match** and **Not this video**, nothing near is left alone, and each LinkedIn post is handled once. **Wrong video? Remove** undoes a tie
+- **Measure and the monthly report**: each LinkedIn post on a calendar video is read once a day with the analytics job (video views, reactions, comments, reposts, saves, reach, impressions, link clicks) and shows in Measure as a LinkedIn row; Torerone's monthly report has a LinkedIn card and its videos. No watch time: LinkedIn does not report it
+- **Settings > Connected Accounts**, Torerone's card: a read-only LinkedIn row with connected or not, account type (personal profile), the Zernio profile it sits in ("Default" works as is, nothing to move) and the two grants that matter: uploads and analytics
+- Every new route answers 403 for any other brand (Polly included), viewers and bots can read but not change anything, the worker never touches another brand, and no other brand sees LinkedIn anywhere. Existing screens look and behave as before. No LinkedIn keyword replies, comment replies or DMs; X uploads stay off. Notes: docs/linkedin-uploads.md
+
 ## [0.3.79] - 2026-12-02
 
 ### Added - Upload CTA check, per-video landing pages, leads and the one-click keyword rule (K1, Torerone only)
