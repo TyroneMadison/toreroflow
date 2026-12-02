@@ -12,6 +12,12 @@ declare const process: { cwd(): string };
 import { existsSync, readFileSync } from "node:fs";
 import type { DmMessageView } from "@toreroflow/core";
 import {
+  accountName,
+  channelName,
+  isDmChannel,
+  tiktokCompose,
+  tiktokFoot,
+  tiktokPhotoProblem,
   agoWords,
   contactQuery,
   convoState,
@@ -213,5 +219,48 @@ if (/POLL_MS = 4000/.test(inbox)) throw new Error("the fixed 4 second poll is re
 // (position:absolute, top right, styles.css) and the dot lands in the corner of the screen.
 if (/[" ]dot["`]/.test(inbox.slice(inbox.indexOf("const liveTag"), inbox.indexOf("const liveTag") + 600))) throw new Error("the live dot must not use the global .dot class");
 if (!/.ibx-live.ibx-live-dot{/.test(read("src/components/inbox/inbox.css"))) throw new Error("inbox.css lacks the live dot rule");
+
+// ---- TikTok (TT1) ----
+eq(isDmChannel("tiktok"), true, "TikTok is an Inbox channel");
+eq(isDmChannel("youtube"), false, "YouTube is not");
+eq(channelName("tiktok"), "TikTok", "channel name");
+eq(channelName("facebook"), "Messenger", "Messenger keeps its name");
+eq(accountName({ platform: "tiktok", handle: "@king.sample" }), "@king.sample", "TikTok accounts by handle");
+eq(accountName({ platform: "facebook", handle: "samplepage" }), "Messenger", "Messenger by name, as before");
+{
+  const tt = (windowEndsAt: string | null, repliesLeft?: number | null) => ({ source: "zernio" as const, platform: "tiktok" as const, canReply: true, windowEndsAt, repliesLeft });
+  eq(replyState(tt("2026-11-29T00:00:00Z", 3), false, now), { kind: "open", left: "36h 0m", replies: 3 }, "TikTok open: time and replies left");
+  eq(replyState(tt("2026-11-29T00:00:00Z"), false, now), { kind: "open", left: "36h 0m", replies: null }, "TikTok list row: replies unknown until opened");
+  eq(replyState(tt("2026-11-29T00:00:00Z", 0), false, now), { kind: "cap" }, "TikTok at 10 of 10");
+  eq(replyState(tt("2026-11-27T00:00:00Z", 5), false, now), { kind: "closed", closedAgo: "12 hours ago" }, "TikTok window closed");
+  eq(replyState(tt(null), false, now), { kind: "closed", closedAgo: null }, "TikTok, never messaged");
+  eq(replyState(tt("2026-11-29T00:00:00Z", 3), true, now), { kind: "viewer" }, "viewers never get a TikTok composer either");
+  eq(replyState({ ...tt("2026-11-29T00:00:00Z", 3), canReply: false }, false, now), { kind: "reconnect" }, "no Zernio conversation id");
+  eq(tiktokFoot({ kind: "open", left: "36h 0m", replies: 3 }), "36h 0m left in the reply window \u00b7 3 of 10 replies left", "TikTok composer line");
+  eq(tiktokFoot({ kind: "open", left: "36h 0m", replies: null }), "36h 0m left in the reply window", "no count before the thread is read");
+  eq(tiktokFoot({ kind: "open", left: "36h 0m", replies: 3 }, true), "36h 0m left · 3 of 10 replies left", "the phone line is shorter");
+  // Zernio Instagram and Messenger read as before.
+  eq(replyState({ source: "zernio", platform: "facebook", canReply: true, windowEndsAt: null }, false, now), { kind: "open", left: null }, "Messenger through Zernio unchanged");
+}
+eq(tiktokCompose("", false), { canAttach: true, canType: true, hint: null }, "empty: text or a photo");
+eq(tiktokCompose("hello", false).canAttach, false, "text typed: no photo with it");
+eq(tiktokCompose("hello", false).canType, true, "text typed: keep typing");
+eq(tiktokCompose("", true).canType, false, "photo attached: no text with it");
+eq(tiktokCompose("", true).canAttach, false, "one photo only");
+eq(/not both/.test(tiktokCompose("hi", false).hint ?? ""), true, "the hint says why");
+eq(tiktokCompose("   ", false).canAttach, true, "spaces are not text");
+eq(tiktokPhotoProblem({ type: "image/jpeg", size: 3 * 1024 * 1024 }), null, "3 MB JPG goes");
+eq(tiktokPhotoProblem({ type: "image/png", size: 1000 }), null, "PNG goes");
+eq(/3 MB/.test(tiktokPhotoProblem({ type: "image/png", size: 3 * 1024 * 1024 + 1 }) ?? ""), true, "over 3 MB refused");
+eq(/JPG or PNG/.test(tiktokPhotoProblem({ type: "image/gif", size: 1000 }) ?? ""), true, "GIF refused on TikTok");
+{
+  // The TikTok surfaces carry no em dash.
+  const dash = String.fromCharCode(0x2014);
+  for (const f of ["src/components/inbox/Inbox.tsx", "src/components/inbox/Contacts.tsx", "src/components/ai/AiReplies.tsx", "src/screens/WorkflowsScreen.tsx", "src/lib/inbox.ts"]) {
+    if (read(f).includes(dash)) throw new Error(`${f} has an em dash`);
+  }
+  if (!/data-testid="dm-tiktok-hint"/.test(read("src/components/inbox/Inbox.tsx"))) throw new Error("the TikTok text or photo hint is missing");
+  if (!/"dm-reply-cap"/.test(read("src/components/inbox/Inbox.tsx"))) throw new Error("the 10 of 10 state is missing");
+}
 
 console.log("inbox: all checks passed");

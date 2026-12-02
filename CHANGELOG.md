@@ -5,6 +5,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Every change ships to both surfaces: the web app at app.torerone.com and the
 desktop app (a `v*` tag publishes it through auto-update).
 
+## [0.3.87] - 2026-12-02
+
+### Added - TikTok DMs in the Workflows Inbox and AI replies (TT1, every brand with TikTok at Zernio)
+
+- **TikTok in the Inbox**: every brand's connected TikTok account (Dud Rents, Torerone, Caleb) now brings its DMs into Workflows, Inbox through Zernio, beside Instagram and Messenger, with the same per-brand access. A TikTok badge on each row, a TikTok channel in the filter, its account chip, and the sidebar's "accounts connected" line names it. Contacts shows the badge and the channel filter too
+- **Reply only, inside TikTok's rules**: a business cannot start a TikTok chat, so there is no new message entry point. The composer shows the time left of the 48 hour window and "N of 10 replies left"; at 10 of 10 or after 48 hours it locks and says why. A message is text up to 6,000 characters or one JPG or PNG up to 3 MB, never both: with text typed the photo button explains, with a photo attached the text box steps aside
+- **Checked on the server before Zernio is asked**: the window and the 10 replies are read fresh from the chat's newest messages (replies sent in the TikTok app count too); text plus an image, past 6,000 characters, a non JPG/PNG, over 3 MB, a closed window or 10 of 10 each answer 400 with a code and a plain sentence. Zernio's refusals (PLATFORM_LIMITATION: not a Business Account, or the window) come back in plain English, never raw. Viewers read TikTok chats but cannot send (403)
+- **Kept in sync**: the worker reads every brand's TikTok chats through Zernio once a minute (Zernio has no push to us), so new chats show up and AI replies see them with no Inbox open. Re-reads and the Inbox's own poll never make a second chat or contact
+- **AI replies on TikTok**: TikTok accounts sit beside Instagram and Messenger in AI replies, OFF by default. Turned on, the AI drafts (or, on "Send it on its own", sends through Zernio) only for messages that came after it was turned on, never the history the first sync brought in, and only inside 48 hours and 10 replies, re-checked against TikTok's chat right before each send. Every bubble carries an Idempotency-Key, so a retry is never a second message. Handoff rules, live sources, the disclosure line and the kill switch work as on Instagram
+- Instagram and Messenger look and behave exactly as before (before and after screenshots match pixel for pixel)
+
 ## [0.3.85] - 2026-12-02
 
 ### Added - LinkedIn history, Measure's lead funnel and the monthly report leads (L3, improvements 21 to 26, Torerone only)

@@ -10,11 +10,13 @@ import {
   dmAiBrandOf,
   dmAiBrandPatchSchema,
   dmAiBrandViewOf,
+  dmAiChannelOf,
   dmAiSettingsOf,
   dmAiSettingsPatchSchema,
   dmAiTranscript,
   dmAiTurn,
   dmMetricsWindow,
+  dmPlatformOf,
   driveRunState,
   fetchDmKnowledge,
   readDriveSource,
@@ -28,7 +30,7 @@ import {
 import { decryptSecret, encryptSecret, enqueue, getPrisma, Prisma, type DmAiDraft } from "@toreroflow/db";
 import { actingUserId } from "../auth/actingUser";
 import { dmWriteGuard } from "../dm/guard";
-import { dmSocialAccounts, ownedClient, threadInclude, threadView, transportOf, type DmSocial } from "../dm/service";
+import { dmSocialAccounts, INBOX_PLATFORMS, ownedClient, threadInclude, threadView, transportOf, zernio, type DmSocial } from "../dm/service";
 import { env } from "../env";
 import { requireAuth } from "../plugins/requireAuth";
 
@@ -101,7 +103,11 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
   const countOf = (d: unknown): number | null =>
     Array.isArray(d) ? d.length : d && typeof d === "object" ? ((Object.values(d).find(Array.isArray) as unknown[] | undefined)?.length ?? null) : null;
 
-  const canAutopilot = (s: DmSocial) => s.platform === "instagram" && transportOf(s) === "native" && s.dmAccount?.status === "active";
+  /** Where the AI can send on its own: Instagram through our Meta app, or TikTok through Zernio (TT1). */
+  const canAutopilot = (s: DmSocial) =>
+    s.platform === "tiktok"
+      ? s.status === "connected" && !!s.providerAccountId && zernio() !== null
+      : s.platform === "instagram" && transportOf(s) === "native" && s.dmAccount?.status === "active";
 
   async function accountViews(socials: DmSocial[], now: Date): Promise<DmAiAccountView[]> {
     const ids = socials.map((s) => s.dmAccount?.id).filter((x): x is string => !!x);
@@ -113,7 +119,7 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
       const row = rows.find((r) => r.dmAccountId === s.dmAccount?.id) ?? null;
       return {
         accountId: s.id,
-        platform: s.platform === "facebook" ? "facebook" : "instagram",
+        platform: dmPlatformOf(s.platform),
         handle: s.handle,
         transport: transportOf(s),
         canAutopilot: canAutopilot(s),
@@ -132,7 +138,7 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
     const client = await ownedClient(request.params.id, request.user.agencyId);
     if (!client) return reply.status(404).send({ error: "client not found" });
     const now = new Date();
-    const socials = await dmSocialAccounts(client.id);
+    const socials = await dmSocialAccounts(client.id, INBOX_PLATFORMS);
     const accounts = await accountViews(socials, now);
     const days = request.query.range === "today" ? 1 : request.query.range === "30" ? 30 : 7;
     const from = new Date(now.getTime() - days * DAY);
@@ -220,7 +226,7 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
             threadId: t.id,
             name: t.contact.displayName ?? t.contact.handle ?? "Someone",
             handle: t.contact.handle,
-            platform: (t.dmAccount.platform === "facebook" ? "facebook" : "instagram") as "instagram" | "facebook",
+            platform: dmPlatformOf(t.dmAccount.platform),
             note: t.contact.notes,
             tags: t.contact.tags.map((x) => x.tag.name),
             via: "off" as const,
@@ -230,7 +236,7 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
             threadId: c.threads[0]?.id ?? null,
             name: c.displayName ?? c.handle ?? "Someone",
             handle: c.handle,
-            platform: (c.dmAccount.platform === "facebook" ? "facebook" : "instagram") as "instagram" | "facebook",
+            platform: dmPlatformOf(c.dmAccount.platform),
             note: c.notes,
             tags: c.tags.map((x) => x.tag.name),
             via: "friend" as const,
@@ -272,12 +278,12 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
     return { results: k.results.map((r) => ({ kind: r.kind, label: r.label, url: r.url, ok: r.ok, error: r.error, count: r.ok ? countOf(r.data) : null })) };
   });
 
-  /** One account's settings. Autopilot only where the AI can actually send: Instagram through our Meta app. */
+  /** One account's settings. Autopilot only where the AI can actually send: Instagram through our Meta app, or TikTok. */
   app.put<{ Params: { id: string; accountId: string } }>("/clients/:id/dm/ai/:accountId", async (request, reply) => {
     const patch = dmAiSettingsPatchSchema.parse(request.body ?? {});
     const client = await ownedClient(request.params.id, request.user.agencyId);
     if (!client) return reply.status(404).send({ error: "client not found" });
-    const socials = await dmSocialAccounts(client.id);
+    const socials = await dmSocialAccounts(client.id, INBOX_PLATFORMS);
     const s = socials.find((x) => x.id === request.params.accountId);
     if (!s) return reply.status(404).send({ error: "account not found" });
     if (patch.mode === "autopilot" && !canAutopilot(s)) {
@@ -289,7 +295,7 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
         reason: "autopilot_needs_native",
       });
     }
-    // Messenger and Zernio Instagram get a DM row the first time anything hangs off them.
+    // Messenger, TikTok and Zernio Instagram get a DM row the first time anything hangs off them.
     const dm =
       s.dmAccount ??
       (await prisma.dmAccount.upsert({
@@ -304,6 +310,8 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
     const userId = await actingUserId(request);
     const data = {
       ...patch,
+      // Turned on now (TT1): TikTok answers only messages after this, never the history.
+      ...(patch.enabled === true && !current.enabled ? { enabledAt: new Date() } : {}),
       ...(patch.links ? { links: patch.links as unknown as Prisma.InputJsonValue } : {}),
       ...(patch.lessons ? { lessons: patch.lessons as unknown as Prisma.InputJsonValue } : {}),
       updatedById: userId,
@@ -313,7 +321,7 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
     if (patch.enabled === false || patch.mode === "drafts") {
       await prisma.dmAiDraft.updateMany({ where: { dmAccountId: dm.id, status: "queued" }, data: { status: "draft", sendAt: null, reason: "Autopilot was turned off: left as a draft" } });
     }
-    const fresh = await dmSocialAccounts(client.id);
+    const fresh = await dmSocialAccounts(client.id, INBOX_PLATFORMS);
     return { account: (await accountViews(fresh.filter((x) => x.id === s.id), new Date()))[0] };
   });
 
@@ -340,7 +348,7 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
     const body = testSchema.parse(request.body ?? {});
     const client = await ownedClient(request.params.id, request.user.agencyId);
     if (!client) return reply.status(404).send({ error: "client not found" });
-    const s = (await dmSocialAccounts(client.id)).find((x) => x.id === body.accountId);
+    const s = (await dmSocialAccounts(client.id, INBOX_PLATFORMS)).find((x) => x.id === body.accountId);
     if (!s) return reply.status(404).send({ error: "account not found" });
     const brand = dmAiBrandOf(await brandRow(client.id), decryptSecret);
     if (!env.ANTHROPIC_API_KEY && !brand.anthropicKey) return reply.status(503).send({ error: "The server has no ANTHROPIC_API_KEY, so the AI cannot write.", reason: "ai_not_configured" });
@@ -352,7 +360,7 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
         clientId: client.id,
         brandName: name?.name ?? "this brand",
         handle: s.handle,
-        channel: s.platform === "facebook" ? "Messenger" : "Instagram",
+        channel: dmAiChannelOf(dmPlatformOf(s.platform)),
         settings,
         brand,
         text: body.text,
@@ -426,7 +434,7 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
     if (!client) return reply.status(404).send({ error: "client not found" });
     const now = new Date();
     const range: DmMetricRange = (DM_METRIC_RANGES as readonly string[]).includes(request.query.range ?? "") ? (request.query.range as DmMetricRange) : "7";
-    const socials = await dmSocialAccounts(client.id);
+    const socials = await dmSocialAccounts(client.id, INBOX_PLATFORMS);
     const pick = (request.query.accounts ?? "").split(",").filter(Boolean);
     const chosen = pick.length ? socials.filter((s) => pick.includes(s.id)) : socials;
     const dmIds = chosen.map((s) => s.dmAccount?.id).filter((x): x is string => !!x);
@@ -471,7 +479,7 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
       runs: runs.map((r) => ({ at: r.createdAt, sentAt: r.sentAt, status: r.status, trigger: r.trigger, automationId: r.automationId, contact: r.contactExternalId, clicks: r.clicks, reason: r.reason })),
       threads: threads.map((t) => ({
         createdAt: t.createdAt,
-        platform: t.dmAccount.platform === "facebook" ? "facebook" : "instagram",
+        platform: dmPlatformOf(t.dmAccount.platform),
         contact: t.contact.externalId,
         firstKind: (firstIn.get(t.id) ?? null) as "story_reply" | "story_mention" | "dm" | null,
       })),
@@ -480,7 +488,7 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
     });
     return {
       ...view,
-      accounts: socials.map((s) => ({ accountId: s.id, platform: s.platform === "facebook" ? "facebook" : "instagram", handle: s.handle, transport: transportOf(s), chosen: chosen.includes(s) })),
+      accounts: socials.map((s) => ({ accountId: s.id, platform: dmPlatformOf(s.platform), handle: s.handle, transport: transportOf(s), chosen: chosen.includes(s) })),
       partial: chosen.some((s) => transportOf(s) === "zernio"),
     };
   });

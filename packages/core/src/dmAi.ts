@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { DM_STAGES, DM_STAGE_LABEL, type DmContactView, type DmStage } from "./dm";
+import { DM_STAGES, DM_STAGE_LABEL, TIKTOK_DM, type DmContactView, type DmPlatform, type DmStage } from "./dm";
 import type { DmAiBrandView } from "./dmAiKnowledge";
 
 /**
@@ -252,15 +252,25 @@ export function inQuietHours(now: Date, start: number | null, end: number | null
 export const dmAiDelayMs = (s: Pick<DmAiSettings, "replyDelayMinSec" | "replyDelayMaxSec">, rand: () => number = Math.random): number =>
   Math.round((s.replyDelayMinSec + rand() * Math.max(0, s.replyDelayMaxSec - s.replyDelayMinSec)) * 1000);
 
+/** The channel's name in the prompt. */
+export type DmAiChannel = "Instagram" | "Messenger" | "TikTok";
+export const dmAiChannelOf = (p: DmPlatform): DmAiChannel => (p === "facebook" ? "Messenger" : p === "tiktok" ? "TikTok" : "Instagram");
+
 /** What the worker knows about a chat when it decides. */
 export interface DmAiContext {
   now: Date;
   settings: DmAiSettings;
   /** The agency's kill switch for AI sending. */
   killed: boolean;
-  platform: "instagram" | "facebook";
+  platform: DmPlatform;
   /** Instagram through our own Meta app, with a working token. */
   native: boolean;
+  /** TikTok (TT1): Zernio can read and send for this account. */
+  zernio?: boolean;
+  /** TikTok: replies left of 10 since their last message. */
+  repliesLeft?: number;
+  /** TikTok: when AI replies were last turned on. Older messages (history from the first sync) are never answered. */
+  enabledAt?: Date | null;
   thread: {
     status: string;
     pausedAt: Date | null;
@@ -281,15 +291,24 @@ export interface DmAiContext {
   timezone: string;
 }
 
+/** The AI may write and send on its own here: Instagram through our Meta app, or TikTok through Zernio (TT1). */
+const answersOnItsOwn = (c: Pick<DmAiContext, "platform" | "native" | "zernio">): boolean =>
+  c.platform === "tiktok" ? !!c.zernio : c.platform === "instagram" && c.native;
+/** The reply window's name in a reason. */
+export const dmWindowName = (p: DmPlatform): string => (p === "tiktok" ? "48 hour TikTok" : "24 hour");
+
 /**
  * Why the AI must not write on its own for this chat now, or null when it may.
- * Only native Instagram chats are drafted unprompted: Messenger is reply only
- * through Zernio, so its drafts come only when a person asks.
+ * Native Instagram and TikTok chats are drafted unprompted: Messenger is reply
+ * only through Zernio, so its drafts come only when a person asks. On TikTok
+ * only messages that came after AI replies were turned on are answered.
  */
 export function dmAiNoDraft(c: DmAiContext): string | null {
   const t = c.thread;
   if (!c.settings.enabled) return "AI replies are off for this account";
-  if (c.platform !== "instagram" || !c.native) return "Only Instagram connected through Torerone's Meta app is answered on its own";
+  if (!answersOnItsOwn(c)) {
+    return c.platform === "tiktok" ? "Zernio cannot reach this TikTok account" : "Only Instagram connected through Torerone's Meta app is answered on its own";
+  }
   if (t.status === "done") return "Marked done";
   if (t.pausedAt) return "Auto replies are paused in this chat";
   if (t.aiOff) return "AI replies are off in this chat";
@@ -298,7 +317,11 @@ export function dmAiNoDraft(c: DmAiContext): string | null {
   if (c.friend) return "Tagged friend: the AI never replies to friends";
   if (t.lastDirection !== "in" || !t.lastInboundAt) return "They have not written since the last reply";
   if (c.now.getTime() - t.lastInboundAt.getTime() < DM_AI_QUIET_MS) return "Waiting for them to finish typing";
-  if (!t.windowEndsAt || t.windowEndsAt <= c.now) return "The 24 hour reply window closed";
+  if (!t.windowEndsAt || t.windowEndsAt <= c.now) return `The ${dmWindowName(c.platform)} reply window closed`;
+  if (c.platform === "tiktok") {
+    if (!c.enabledAt || t.lastInboundAt <= c.enabledAt) return "Sent before AI replies were turned on";
+    if ((c.repliesLeft ?? TIKTOK_DM.maxReplies) <= 0) return "TikTok's 10 replies are used until they write again";
+  }
   if (c.automationAnswered) return "An automation answered this message";
   return null;
 }
@@ -311,7 +334,7 @@ export function dmAiNoDraft(c: DmAiContext): string | null {
 export function dmAiNoSend(c: DmAiContext): { keep: "draft" | "skip"; reason: string } | null {
   const t = c.thread;
   if (!c.settings.enabled) return { keep: "skip", reason: "AI replies were turned off" };
-  if (c.platform !== "instagram" || !c.native) return { keep: "draft", reason: "Sent only by a person on this account" };
+  if (!answersOnItsOwn(c)) return { keep: "draft", reason: "Sent only by a person on this account" };
   if (t.pausedAt) return { keep: "skip", reason: "Auto replies are paused in this chat" };
   if (t.aiOff) return { keep: "skip", reason: "AI replies are off in this chat" };
   if (t.aiHandoffAt) return { keep: "skip", reason: "Handed to the team" };
@@ -319,7 +342,8 @@ export function dmAiNoSend(c: DmAiContext): { keep: "draft" | "skip"; reason: st
   if (c.friend) return { keep: "skip", reason: "Tagged friend" };
   if (t.status === "done") return { keep: "skip", reason: "Marked done" };
   if (t.lastDirection !== "in") return { keep: "skip", reason: "Someone already replied" };
-  if (!t.windowEndsAt || t.windowEndsAt.getTime() - DM_AI_WINDOW_MARGIN_MS <= c.now.getTime()) return { keep: "skip", reason: "The 24 hour reply window is closing" };
+  if (!t.windowEndsAt || t.windowEndsAt.getTime() - DM_AI_WINDOW_MARGIN_MS <= c.now.getTime()) return { keep: "skip", reason: `The ${dmWindowName(c.platform)} reply window is closing` };
+  if (c.platform === "tiktok" && (c.repliesLeft ?? 0) <= 0) return { keep: "skip", reason: "TikTok's 10 replies are used until they write again" };
   if (c.killed) return { keep: "draft", reason: "AI sending is stopped for every account" };
   if (c.settings.mode !== "autopilot") return { keep: "draft", reason: "Drafts only: a person sends it" };
   if (inQuietHours(c.now, c.settings.quietStartHour, c.settings.quietEndHour, c.timezone)) return { keep: "draft", reason: "Quiet hours: left as a draft" };
@@ -443,7 +467,7 @@ function knowledgeLines(brand: string, k: DmAiPromptKnowledge): string[] {
  * sources) it also gets today's date, the live sources and their rules;
  * without k it is exactly what it always was.
  */
-export function dmAiSystemPrompt(brand: string, handle: string, s: DmAiSettings, channel: "Instagram" | "Messenger", k?: DmAiPromptKnowledge): string {
+export function dmAiSystemPrompt(brand: string, handle: string, s: DmAiSettings, channel: DmAiChannel, k?: DmAiPromptKnowledge): string {
   // With live sources, listed prices are answered from them; custom deals still hand off (the custom topic and the rules below).
   const topics = (k?.block ? s.handoffTopics.filter((t) => t !== "price") : s.handoffTopics).map((t) => DM_AI_TOPIC_INFO[t].label.toLowerCase());
   const links = [...s.links.map((l) => `${l.label}: ${l.url}`), ...(k?.links ?? [])];
@@ -490,10 +514,10 @@ export function dmAiTranscript(name: string | null, lines: DmAiLine[]): string {
 
 export interface DmAiAccountView {
   accountId: string;
-  platform: "instagram" | "facebook";
+  platform: DmPlatform;
   handle: string;
   transport: "native" | "zernio";
-  /** Instagram through our Meta app: the only place autopilot can send. */
+  /** Instagram through our Meta app, or TikTok through Zernio (TT1): where autopilot can send. */
   canAutopilot: boolean;
   settings: DmAiSettings;
   updatedAt: string | null;
@@ -503,7 +527,7 @@ export interface DmAiAccountView {
 export interface DmAiQueueRow {
   threadId: string;
   accountId: string;
-  platform: "instagram" | "facebook";
+  platform: DmPlatform;
   contact: DmContactView;
   /** waiting: nobody answered for 30 minutes. handoff: the AI passed it on. */
   why: "waiting" | "handoff";
@@ -542,7 +566,7 @@ export interface DmAiOverview {
   monthCostCents: number;
   stages: Record<DmStage, number>;
   never: {
-    list: Array<{ contactId: string; threadId: string | null; name: string; handle: string | null; platform: "instagram" | "facebook"; note: string | null; tags: string[]; via: "friend" | "off" }>;
+    list: Array<{ contactId: string; threadId: string | null; name: string; handle: string | null; platform: DmPlatform; note: string | null; tags: string[]; via: "friend" | "off" }>;
     friends: number;
     off: number;
   };

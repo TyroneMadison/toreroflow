@@ -12,6 +12,7 @@ import { I } from "../components/automations/parts";
 import { Empty } from "../components/states";
 import { useIsPhone } from "../lib/phone";
 import { kpiText } from "../lib/aiMetrics";
+import { accountName, isDmChannel } from "../lib/inbox";
 import { usePageHead } from "../lib/pageHead";
 import { linkProps, navigate, useRoute, WORKFLOW_AREAS, type WorkflowArea } from "../lib/routes";
 import type { ClientSummary } from "../lib/api";
@@ -49,8 +50,9 @@ function tailOf(id: WorkflowArea, s: Summary | null): { text: string; cls?: stri
 }
 
 function WorkflowRail({ area, client, inboxNew, summary, mini = false }: { area: WorkflowArea | null; client: ClientSummary | null; inboxNew: number | null; summary: Summary | null; mini?: boolean }) {
-  const dm = (client?.accounts ?? []).filter((a) => a.status === "connected" && (a.platform === "instagram" || a.platform === "facebook"));
-  const names = dm.map((a) => (a.platform === "instagram" ? `@${a.handle.replace(/^@/, "")}` : "Messenger"));
+  const dm = (client?.accounts ?? []).filter((a) => a.status === "connected" && isDmChannel(a.platform));
+  // TikTok (TT1) is named as such: the same handle is often on Instagram too.
+  const names = dm.map((a) => (a.platform === "tiktok" ? `TikTok ${accountName(a)}` : accountName(a)));
   const list = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : names[0];
   const rows: Array<{ id: WorkflowArea | null; label: string }> = [{ id: null, label: "Overview" }, ...WORKFLOW_AREAS];
   return (
@@ -84,7 +86,7 @@ function WorkflowRail({ area, client, inboxNew, summary, mini = false }: { area:
         );
       })}
       <div className="wfr-foot">
-        {dm.length ? `${dm.length} ${dm.length === 1 ? "account" : "accounts"} connected: ${list}` : "No Instagram or Facebook account connected yet"}
+        {dm.length ? `${dm.length} ${dm.length === 1 ? "account" : "accounts"} connected: ${list}` : "No Instagram, Facebook or TikTok account connected yet"}
       </div>
     </nav>
   );
@@ -109,7 +111,7 @@ function Overview({ client, summary, inboxNew, phone }: { client: ClientSummary;
   }, [client.id]);
   const s = summary;
   const cards: Array<{ id: WorkflowArea; icon: string; title: string; line: string; nums?: Array<[string, string]>; pill?: { cls: string; label: string } }> = [
-    { id: "inbox", icon: "i-inbox", title: "Inbox", line: `Instagram and Messenger conversations for ${client.name}, in one list.`, nums: [["Unread", String(inboxNew ?? s?.unread ?? 0)], ["Contacts", (s?.contacts ?? 0).toLocaleString("en-US")]] },
+    { id: "inbox", icon: "i-inbox", title: "Inbox", line: `${client.accounts.some((a) => a.platform === "tiktok" && a.status === "connected") ? "Instagram, Messenger and TikTok" : "Instagram and Messenger"} conversations for ${client.name}, in one list.`, nums: [["Unread", String(inboxNew ?? s?.unread ?? 0)], ["Contacts", (s?.contacts ?? 0).toLocaleString("en-US")]] },
     { id: "automations", icon: "i-bolt", title: "Automations", line: "Comment-to-DM, DM keywords, story replies and welcome messages.", pill: s?.liveAutomations ? { cls: "ok", label: `${s.liveAutomations} live` } : { cls: "", label: "None live" } },
     {
       id: "ai-replies",

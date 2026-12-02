@@ -11,6 +11,7 @@ import {
   DM_AI_DEFAULTS,
   DM_AI_DELAY_CAP_SEC,
   DM_AI_QUIET_MS,
+  dmAiChannelOf,
   dmAiDelayMs,
   dmAiHandoffMatch,
   dmAiNoDraft,
@@ -234,5 +235,30 @@ assert.doesNotMatch(withK, new RegExp(`[${String.fromCharCode(0x2013, 0x2014, 0x
 const noEmail = dmAiSystemPrompt("Dud Rents", "", fixed, "Instagram", { now: new Date(), timeZone: "Nowhere/Bogus", block: "", failed: [], contactEmail: null, links: [] });
 assert.match(noEmail, /You have no email address to share/);
 assert.doesNotMatch(noEmail, /could not be read just now/, "no failed line when every source was read");
+
+// ---- TikTok gates (TT1) ----
+const tt = (patch: Partial<DmAiContext> = {}, t: Partial<DmAiContext["thread"]> = {}, s: Record<string, unknown> = {}) =>
+  ctx({ platform: "tiktok", native: false, zernio: true, enabledAt: new Date(now.getTime() - 3600_000), repliesLeft: 10, ...patch }, { windowEndsAt: new Date(now.getTime() + 40 * 3600_000), ...t }, s);
+assert.equal(dmAiNoDraft(tt()), null, "TikTok through Zernio is drafted on its own");
+assert.equal(dmAiNoSend(tt()), null, "and sent on autopilot");
+assert.match(dmAiNoDraft(tt({ zernio: false }))!, /Zernio cannot reach/, "no Zernio, no unprompted TikTok draft");
+assert.equal(dmAiNoSend(tt({ zernio: false }))?.keep, "draft");
+assert.match(dmAiNoDraft(tt({ enabledAt: null }))!, /before AI replies were turned on/, "no turned-on time: nothing is answered");
+assert.match(dmAiNoDraft(tt({ enabledAt: new Date(now.getTime() - 30_000) }))!, /before AI replies were turned on/, "history from before the toggle is never answered");
+assert.match(dmAiNoDraft(tt({ repliesLeft: 0 }))!, /10 replies/, "10 of 10 used: no draft");
+assert.equal(dmAiNoSend(tt({ repliesLeft: 0 }))?.keep, "skip", "10 of 10 used: no send");
+assert.match(dmAiNoDraft(tt({}, { windowEndsAt: new Date(now.getTime() - 1) }))!, /48 hour TikTok reply window closed/);
+assert.match(dmAiNoSend(tt({}, { windowEndsAt: new Date(now.getTime() + 60_000) }))!.reason, /48 hour TikTok reply window is closing/);
+assert.equal(dmAiNoSend(tt({}, {}, { mode: "drafts" }))?.keep, "draft", "drafts only on TikTok too");
+assert.equal(dmAiNoSend(tt({ killed: true }))?.keep, "draft", "the kill switch holds TikTok sends");
+assert.equal(dmAiNoSend(tt({ friend: true }))?.keep, "skip");
+// Instagram and Messenger read exactly as before.
+assert.match(dmAiNoDraft(ctx({ platform: "facebook", native: false }))!, /^Only Instagram connected through Torerone's Meta app is answered on its own$/);
+assert.match(dmAiNoDraft(ctx({}, { windowEndsAt: new Date(now.getTime() - 1) }))!, /^The 24 hour reply window closed$/);
+assert.equal(dmAiNoDraft(ctx({ enabledAt: null })), null, "the turned-on rule is TikTok's only");
+assert.equal(dmAiChannelOf("tiktok"), "TikTok");
+assert.equal(dmAiChannelOf("facebook"), "Messenger");
+assert.equal(dmAiChannelOf("instagram"), "Instagram");
+assert.match(dmAiSystemPrompt("Sample", "sample.tiktok", dmAiSettingsOf({ enabled: true }), "TikTok"), /You answer TikTok direct messages for Sample/);
 
 console.log("dmAi.check: ok");

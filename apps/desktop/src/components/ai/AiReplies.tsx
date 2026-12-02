@@ -11,6 +11,7 @@ import {
   DM_STAGES,
   dmAiDisclosureText,
   type DmAiAccountView,
+  type DmPlatform,
   dmAiBrandPatchSchema,
   type DmAiBrandPatch,
   type DmAiBrandView,
@@ -27,6 +28,11 @@ import { api, type ClientSummary } from "../../lib/api";
 import { useIsPhone } from "../../lib/phone";
 import { usePageHead } from "../../lib/pageHead";
 import { PF_ID } from "../../lib/platforms";
+import { channelName } from "../../lib/inbox";
+
+/** An account in a select, where no icon can show: TikTok (TT1) says so, the same handle is often on Instagram too. */
+const selectLabel = (a: { platform: string; handle: string }): string =>
+  a.platform === "facebook" ? "Messenger" : a.platform === "tiktok" ? `@${a.handle} (TikTok)` : `@${a.handle}`;
 import { tone, who } from "../../lib/inbox";
 import { aiBand, delayChip, delayPreset, delaySummary, handoffSummary, knowsSummary, neverSummary, queueNote, resumeLabel, sourcesSummary, waitText } from "../../lib/aiMetrics";
 import { useAppState } from "../../state/AppState";
@@ -201,7 +207,7 @@ export default function AiReplies({ client, onOpenThread }: { client: ClientSumm
             <I name="i-spark" />
           </span>
           <h3>Connect Instagram first</h3>
-          <p>AI replies answer {client.name}'s Instagram DMs and write drafts for Messenger. Connect an account in Connected Accounts to start.</p>
+          <p>AI replies answer {client.name}'s Instagram and TikTok DMs and write drafts for Messenger. Connect an account in Connected Accounts to start.</p>
         </section>
       </div>
     );
@@ -484,7 +490,7 @@ export default function AiReplies({ client, onOpenThread }: { client: ClientSumm
               <span className="who">
                 <b>
                   <span>{who(r.contact)}</span>
-                  <Channel platform={r.platform} label={r.platform === "facebook" ? "Messenger" : "IG"} />
+                  <Channel platform={r.platform} label={r.platform === "facebook" ? "Messenger" : r.platform === "tiktok" ? "TikTok" : "IG"} />
                   {r.paused && <span className="ibx-sc paused">Paused</span>}
                 </b>
                 <small>{queueNote(r, accounts)}</small>
@@ -538,7 +544,7 @@ export default function AiReplies({ client, onOpenThread }: { client: ClientSumm
                   <select aria-label="Account" value={acct.accountId} onChange={(e) => setAcctId(e.target.value)}>
                     {accounts.map((a) => (
                       <option key={a.accountId} value={a.accountId}>
-                        {label(a)}
+                        {selectLabel(a)}
                       </option>
                     ))}
                   </select>
@@ -633,7 +639,7 @@ function QueueMenu({ row, phone, viewer, onClose, onOpen, onAction }: { row: DmA
     <Dialog
       phone={phone}
       title={name}
-      sub={row.why === "waiting" ? `${waitText(row.since)} on ${row.platform === "facebook" ? "Messenger" : "Instagram"}` : `Handed off: ${row.reason}`}
+      sub={row.why === "waiting" ? `${waitText(row.since)} on ${channelName(row.platform)}` : `Handed off: ${row.reason}`}
       onClose={onClose}
       foot={<button type="button" className="mb-btn block" onClick={onClose}>Cancel</button>}
       testId="ai.queue.menu"
@@ -727,7 +733,7 @@ function EditorDialog({
           <select value={account.accountId} onChange={(e) => onPick(e.target.value)} aria-label="Account">
             {accounts.map((a) => (
               <option key={a.accountId} value={a.accountId}>
-                {a.platform === "facebook" ? "Messenger" : `@${a.handle}`}
+                {selectLabel(a)}
               </option>
             ))}
           </select>
@@ -777,7 +783,9 @@ function EditorDialog({
               </button>
             </div>,
             account.canAutopilot
-              ? "Drafts wait in the Inbox for a person to send. On its own, it answers inside the 24 hour window, never in paused or handed-off chats."
+              ? account.platform === "tiktok"
+                ? "Drafts wait in the Inbox for a person to send. On its own, it answers new TikTok messages inside the 48 hour window and TikTok's 10 replies, never in paused or handed-off chats."
+                : "Drafts wait in the Inbox for a person to send. On its own, it answers inside the 24 hour window, never in paused or handed-off chats."
               : account.platform === "facebook"
                 ? "Messenger is reply only, so the AI only writes drafts there."
                 : "Sending on its own needs this account connected through Torerone's Meta app. Until then it writes drafts.",
@@ -953,7 +961,7 @@ function EditorDialog({
 function NeverDialog({ phone, clientId, overview, viewer, onClose, onChanged }: { phone: boolean; clientId: string; overview: DmAiOverview; viewer: boolean; onClose(): void; onChanged(): void }) {
   const toast = useToast();
   const [q, setQ] = useState("");
-  const [found, setFound] = useState<Array<{ id: string; displayName: string | null; handle: string | null; tags: string[]; platform: "instagram" | "facebook" }>>([]);
+  const [found, setFound] = useState<Array<{ id: string; displayName: string | null; handle: string | null; tags: string[]; platform: DmPlatform }>>([]);
   useEffect(() => {
     if (!q.trim()) return setFound([]);
     let live = true;
@@ -987,7 +995,7 @@ function NeverDialog({ phone, clientId, overview, viewer, onClose, onChanged }: 
               <span className={`ibx-av s32 ${tone(p.contactId)}`}>{p.name.slice(0, 1).toUpperCase()}</span>
               <span className="grow">
                 <b>{p.name}</b>
-                <small>{[p.platform === "facebook" ? "Messenger" : p.handle ? `@${p.handle}` : "Instagram", p.note].filter(Boolean).join(", ")}</small>
+                <small>{[p.platform === "facebook" ? "Messenger" : p.handle ? `@${p.handle}` : channelName(p.platform), p.note].filter(Boolean).join(", ")}</small>
               </span>
               <span className="wa-tag">{p.via === "friend" ? "friend" : "AI off"}</span>
               {!viewer && (
@@ -1027,7 +1035,7 @@ function NeverDialog({ phone, clientId, overview, viewer, onClose, onChanged }: 
                 <Pf p={PF_ID[c.platform]} size="xs" />
                 <span className="lt">
                   <b>{who(c)}</b>
-                  <small>{c.handle ? `@${c.handle}` : "Messenger"}</small>
+                  <small>{c.handle ? `@${c.handle}` : channelName(c.platform)}</small>
                 </span>
               </button>
             ))}
@@ -1308,7 +1316,7 @@ function TestDialog({ phone, clientId, account, accounts, onPick, onClose, toast
             <select value={account.accountId} onChange={(e) => onPick(e.target.value)} aria-label="Account">
               {accounts.map((a) => (
                 <option key={a.accountId} value={a.accountId}>
-                  {a.platform === "facebook" ? "Messenger" : `@${a.handle}`}
+                  {selectLabel(a)}
                 </option>
               ))}
             </select>

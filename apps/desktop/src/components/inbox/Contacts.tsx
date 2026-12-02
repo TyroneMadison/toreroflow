@@ -2,6 +2,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { DM_STAGE_LABEL, type DmContactRow, type DmStage } from "@toreroflow/core";
 import { api, type ClientSummary } from "../../lib/api";
 import {
+  accountName,
+  channelName,
+  isDmChannel,
   ago,
   atHandle,
   CONTACT_SORTS,
@@ -57,7 +60,7 @@ export default function Contacts({ client, onOpenThread }: { client: ClientSumma
   const [tagSheet, setTagSheet] = useState<TagSheet>(null);
   const [stageSheet, setStageSheet] = useState<string[] | null>(null);
   const [busy, setBusy] = useState(false);
-  const accounts = client.accounts.filter((a) => a.status === "connected" && (a.platform === "instagram" || a.platform === "facebook"));
+  const accounts = client.accounts.filter((a) => a.status === "connected" && isDmChannel(a.platform));
 
   useEffect(() => {
     const t = window.setTimeout(() => setFilters((f) => (f.search === searchText ? f : { ...f, search: searchText })), 300);
@@ -144,7 +147,7 @@ export default function Contacts({ client, onOpenThread }: { client: ClientSumma
         ...all.map((c) => [
           who(c),
           c.handle ?? "",
-          c.platform === "facebook" ? "Messenger" : "Instagram",
+          channelName(c.platform),
           c.accountHandle,
           DM_STAGE_LABEL[c.stage],
           c.tags.join("; "),
@@ -209,7 +212,7 @@ export default function Contacts({ client, onOpenThread }: { client: ClientSumma
             <span className="t">
               <b>{who(actionsFor)}</b>
               <small>
-                {atHandle(actionsFor) ?? "Messenger"} on {actionsFor.platform === "facebook" ? "Messenger" : "Instagram"}, first seen {shortDate(actionsFor.firstSeenAt)}
+                {atHandle(actionsFor) ?? (actionsFor.platform === "facebook" ? "Messenger" : `@${actionsFor.accountHandle.replace(/^@/, "")}`)} on {channelName(actionsFor.platform)}, first seen {shortDate(actionsFor.firstSeenAt)}
               </small>
             </span>
           </div>
@@ -315,7 +318,7 @@ export default function Contacts({ client, onOpenThread }: { client: ClientSumma
           </span>
           <h3>No contacts yet</h3>
           <p>
-            Everyone who messages {client.name} on Instagram or Messenger shows up here, with their stage and tags. Open the Inbox to see
+            Everyone who messages {client.name} on Instagram, Messenger or TikTok shows up here, with their stage and tags. Open the Inbox to see
             conversations as they come in.
           </p>
         </section>
@@ -400,7 +403,7 @@ export default function Contacts({ client, onOpenThread }: { client: ClientSumma
             <option value="">All accounts</option>
             {accounts.map((a) => (
               <option key={a.id} value={a.id}>
-                {a.platform === "facebook" ? "Messenger" : `@${a.handle.replace(/^@/, "")}`}
+                {a.platform === "tiktok" ? `${accountName(a)} (TikTok)` : accountName(a)}
               </option>
             ))}
           </select>
@@ -460,6 +463,7 @@ export default function Contacts({ client, onOpenThread }: { client: ClientSumma
                   <option value="">Channel: all</option>
                   <option value="instagram">Channel: Instagram</option>
                   <option value="facebook">Channel: Messenger</option>
+                  <option value="tiktok">Channel: TikTok</option>
                 </select>
                 <I name="i-chev" />
               </label>
@@ -572,7 +576,11 @@ export default function Contacts({ client, onOpenThread }: { client: ClientSumma
               <b>{who(person)}</b>
               <small>
                 <Channel platform={person.platform} label="" />
-                {person.platform === "facebook" ? `Messenger, via ${person.accountHandle}` : `${atHandle(person) ?? "Instagram user"} on Instagram`}
+                {person.platform === "facebook"
+                  ? `Messenger, via ${person.accountHandle}`
+                  : person.platform === "tiktok"
+                    ? `TikTok, via @${person.accountHandle.replace(/^@/, "")}`
+                    : `${atHandle(person) ?? "Instagram user"} on Instagram`}
               </small>
             </div>
             <div className="grp">
@@ -724,7 +732,7 @@ function ContactRowPhone({ c, selMode, picked, onTap, onHold }: { c: DmContactRo
       <span className="grow">
         <span className="l1">
           <span className="who">{who(c)}</span>
-          <Channel platform={c.platform} label={c.platform === "facebook" ? "Msgr" : "IG"} />
+          <Channel platform={c.platform} label={c.platform === "facebook" ? "Msgr" : c.platform === "tiktok" ? "TikTok" : "IG"} />
           <span className="when">{ago(c.lastMessageAt)}</span>
         </span>
         <span className="l2">
@@ -772,9 +780,9 @@ function ContactFilterSheet({ filters, onApply, onClose }: { filters: ContactFil
       <div className="ibx-field">
         <span className="ibx-flab">Channel</span>
         <div className="ibx-seg ph" role="radiogroup" aria-label="Channel">
-          {([null, "instagram", "facebook"] as const).map((p) => (
+          {([null, "instagram", "facebook", "tiktok"] as const).map((p) => (
             <button key={p ?? "all"} type="button" role="radio" aria-checked={f.platform === p} className={f.platform === p ? "on" : undefined} onClick={() => setF({ ...f, platform: p })}>
-              {p === null ? "All" : p === "instagram" ? "Instagram" : "Messenger"}
+              {p === null ? "All" : channelName(p)}
             </button>
           ))}
         </div>

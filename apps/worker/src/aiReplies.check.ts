@@ -7,7 +7,11 @@
 // one draft per inbound message, the daily cap, a model failure. Per brand:
 // live sources in the prompt and their links allowed, a source that is down
 // hands off what depends on it, opt-out, the automated-assistant line, the
-// brand's own Claude key and the agency-name guard.
+// brand's own Claude key and the agency-name guard. TikTok through Zernio
+// (TT1): answered on its own, only messages after AI replies were turned on,
+// inside 48 hours and 10 replies (read fresh before each send), an
+// Idempotency-Key per bubble, never a double send, Zernio refusals in plain
+// English.
 import assert from "node:assert/strict";
 
 process.env.TOKEN_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString("base64");
@@ -49,9 +53,34 @@ fake("dmThread", {
     const t = db.threads.find((x) => x.id === where.id);
     return t ? compose(t) : null;
   },
-  // The quiet-thread query: the conditions that matter here, applied as Postgres would.
+  // The quiet-thread queries: the conditions that matter here, applied as Postgres would.
   findMany: async ({ where }: Row) => {
     const now = where.windowEndsAt.gt as Date;
+    if (where.source === "zernio") {
+      // TikTok (TT1): Zernio threads of TikTok accounts with AI on and a turned-on time.
+      return db.threads
+        .filter((t) => {
+          const a = db.accounts.find((x) => x.id === t.dmAccountId)!;
+          const s = db.settings.find((x) => x.dmAccountId === a.id);
+          return (
+            t.source === "zernio" &&
+            !!t.externalId &&
+            t.lastDirection === "in" &&
+            t.status !== "done" &&
+            !t.pausedAt &&
+            !t.aiOff &&
+            !t.aiHandoffAt &&
+            t.lastInboundAt <= where.lastInboundAt.lte &&
+            t.lastInboundAt > where.lastInboundAt.gt &&
+            t.windowEndsAt > now &&
+            (!t.aiPausedUntil || t.aiPausedUntil <= now) &&
+            a.platform === "tiktok" &&
+            s?.enabled === true &&
+            !!s.enabledAt
+          );
+        })
+        .map((t) => ({ id: t.id, lastInboundAt: t.lastInboundAt, dmAccount: { aiSettings: db.settings.find((x) => x.dmAccountId === t.dmAccountId) ?? null } }));
+    }
     return db.threads
       .filter((t) => {
         const a = db.accounts.find((x) => x.id === t.dmAccountId)!;
@@ -485,5 +514,161 @@ assert.equal(dag.status, "handoff");
 assert.equal(dag.reason, "The reply named the agency");
 assert.deepEqual(dag.bubbles, []);
 assert.equal(tag.aiHandoffReason, "The reply named the agency");
+
+// ---------------------------------------------------------------------------
+// 20. TikTok through Zernio (TT1). Nothing here reaches a real Zernio: the
+// provider is a fake that records every send.
+// ---------------------------------------------------------------------------
+type TtSend = { conversationId: string; input: Row; key: string | undefined };
+const ttSends: TtSend[] = [];
+let ttMessages: Row[] = [];
+let ttFail: Error | null = null;
+const { ZernioError } = await import("@toreroflow/publishers");
+setAiZernio({
+  conversationMessages: async () => ttMessages,
+  sendMessage: async (conversationId: string, input: Row, opts: Row = {}) => {
+    if (ttFail) throw ttFail;
+    // Zernio replays a key it has seen (Idempotency-Key): the check counts distinct keys as sends.
+    if (!ttSends.some((x) => x.key === opts.idempotencyKey)) ttSends.push({ conversationId, input, key: opts.idempotencyKey });
+    return { messageId: `tt-out-${ttSends.length}` };
+  },
+} as never);
+db.accounts.push({ id: "tt", socialAccountId: "sa-tt", platform: "tiktok", transport: "zernio", status: "active", accessTokenEnc: null, username: "sample.tiktok", providerAccountId: "z-tt", clientId: "c1" });
+const ttChat = (inboundAt: Date, patch: Row = {}) =>
+  chat("Is the Urus free this weekend?", { lastInboundAt: inboundAt, windowEndsAt: new Date(inboundAt.getTime() + 48 * 3600_000), ...patch }, "tt");
+const ttIn = (idv: string, when: Date, text = "Is the Urus free this weekend?") => ({ id: idv, message: text, direction: "incoming", createdAt: when.toISOString(), attachments: [] });
+const ttOut = (idv: string, when: Date) => ({ id: idv, message: "ok", direction: "outgoing", createdAt: when.toISOString(), attachments: [] });
+const ttSettings = (patch: Row) => {
+  db.settings = db.settings.filter((x) => x.dmAccountId !== "tt");
+  db.settings.push({ dmAccountId: "tt", enabled: true, mode: "autopilot", replyDelayMinSec: 0, replyDelayMaxSec: 0, typing: false, dailyCap: 50, ...patch });
+};
+const ttReset = () => {
+  reset();
+  ttSends.length = 0;
+  ttMessages = [];
+  ttFail = null;
+};
+
+// 20a. History from the first sync is never answered: the message came before AI replies were turned on.
+ttReset();
+ttSettings({ enabledAt: at(-60) });
+ttChat(at(-120));
+ttMessages = [ttIn("tm-old", at(-120))];
+await aiTick(T0);
+await aiTick(at(600));
+assert.equal(db.drafts.length, 0, "a TikTok message from before the toggle gets no draft");
+assert.equal(writes.length + ttSends.length, 0, "no model call and no TikTok send for history");
+// Off: nothing, even for a fresh message.
+ttReset();
+ttSettings({ enabled: false, enabledAt: at(-3600) });
+ttChat(at(-120));
+ttMessages = [ttIn("tm-1", at(-120))];
+await aiTick(T0);
+assert.equal(db.drafts.length + writes.length + ttSends.length, 0, "TikTok AI is off until a person turns it on");
+
+// 20b. A message after the toggle, past 24 hours but inside TikTok's 48: drafted, sent once with its key, the chat updated.
+ttReset();
+ttSettings({ enabledAt: at(-40 * 3600) });
+const tt1 = ttChat(at(-30 * 3600));
+ttMessages = [ttIn("tm-1", at(-30 * 3600))];
+await aiTick(T0);
+assert.equal(db.drafts.length, 1);
+assert.equal(db.drafts[0]!.status, "queued", "autopilot queues a TikTok reply");
+assert.equal(db.drafts[0]!.forExternalId, "tm-1");
+assert.match(writes[0]!.system, /You answer TikTok direct messages/);
+await aiTick(at(5));
+assert.equal(ttSends.length, 1, "one TikTok send");
+assert.equal(ttSends[0]!.conversationId, "conv-1");
+assert.deepEqual(ttSends[0]!.input, { accountId: "z-tt", message: "Hi! We are open 7 AM to 8 PM." });
+assert.equal(ttSends[0]!.key, `tf-ai-${db.drafts[0]!.id}-0`, "an Idempotency-Key per draft and bubble");
+assert.equal(db.drafts[0]!.status, "sent");
+assert.equal(db.drafts[0]!.sentHow, "auto");
+assert.equal(tt1.lastDirection, "out");
+// Never twice: more ticks, and a second pass over the same draft, send nothing more.
+ttMessages = [ttIn("tm-1", at(-30 * 3600)), ttOut("tt-out-1", at(5))];
+await aiTick(at(60));
+await sendDueDrafts(at(120));
+assert.equal(ttSends.length, 1, "no double send");
+assert.equal(db.drafts.length, 1, "no second draft for the same message");
+
+// 20c. A draft left mid-send ("sending", a crash) is never picked up again; a re-run of a queued one replays its keys.
+ttReset();
+ttSettings({ enabledAt: at(-3600) });
+const tt2 = ttChat(at(-600));
+ttMessages = [ttIn("tm-2", at(-600))];
+db.drafts.push({ id: "dcrash", dmAccountId: "tt", threadId: tt2.id, forExternalId: "tm-2", status: "sending", origin: "auto", bubbles: ["Hi"], sendAt: at(-5), createdAt: at(-10), updatedAt: at(-10), costCents: 0 });
+await sendDueDrafts(T0);
+assert.equal(ttSends.length, 0, "a draft caught mid-send is not sent again");
+
+// 20d. 10 replies used since their last message: no draft at all, and a queued one is not sent.
+ttReset();
+ttSettings({ enabledAt: at(-3600) });
+ttChat(at(-600));
+ttMessages = [ttIn("tm-3", at(-600)), ...Array.from({ length: 10 }, (_, i) => ttOut(`o${i}`, at(-500 + i)))];
+await aiTick(T0);
+assert.equal(db.drafts.length + writes.length, 0, "at 10 of 10 the AI does not write");
+ttReset();
+ttSettings({ enabledAt: at(-3600) });
+const tt4 = ttChat(at(-600));
+ttMessages = [ttIn("tm-4", at(-600))];
+answer = { action: "reply", bubbles: ["First part.", "Second part."], stage: "engaged", note: "", reason: "fleet" };
+await aiTick(T0);
+assert.equal(db.drafts[0]!.status, "queued");
+// Nine replies went out from the TikTok app meanwhile (read fresh from Zernio): someone answered, nothing is sent.
+ttMessages = [ttIn("tm-4", at(-600)), ...Array.from({ length: 9 }, (_, i) => ttOut(`p${i}`, at(-500 + i)))];
+await aiTick(at(5));
+assert.equal(ttSends.length, 0, "never sends past TikTok's 10, nor over a reply made in the app");
+assert.equal(db.drafts[0]!.status, "skipped");
+assert.match(db.drafts[0]!.reason, /Someone already replied/);
+assert.equal(tt4.lastDirection, "in");
+
+// 20e. The 48 hour window closing before the send: skipped, nothing sent.
+ttReset();
+ttSettings({ enabledAt: at(-50 * 3600) });
+ttChat(at(-47.9 * 3600));
+ttMessages = [ttIn("tm-5", at(-47.9 * 3600))];
+await aiTick(T0);
+assert.equal(db.drafts[0]!.status, "queued");
+await aiTick(at(3600));
+assert.equal(ttSends.length, 0, "no send once the 48 hour window closed");
+assert.equal(db.drafts[0]!.status, "skipped");
+assert.match(db.drafts[0]!.reason, /48 hour TikTok reply window/);
+
+// 20f. They wrote again while it waited: stale, discarded; the next tick writes for the new message.
+ttReset();
+ttSettings({ enabledAt: at(-3600) });
+ttChat(at(-600));
+ttMessages = [ttIn("tm-6", at(-600))];
+await aiTick(T0);
+ttMessages = [ttIn("tm-6", at(-600)), ttIn("tm-7", at(2), "Also what about Sunday?")];
+await sendDueDrafts(at(5));
+assert.equal(ttSends.length, 0);
+assert.equal(db.drafts[0]!.status, "discarded");
+
+// 20g. Zernio refuses (PLATFORM_LIMITATION): failed, a plain English reason, never Zernio's raw words.
+ttReset();
+ttSettings({ enabledAt: at(-3600) });
+ttChat(at(-600));
+ttMessages = [ttIn("tm-8", at(-600))];
+await aiTick(T0);
+ttFail = new ZernioError(400, "RAW platform text: developer app scope missing", "PLATFORM_LIMITATION");
+await aiTick(at(5));
+assert.equal(db.drafts[0]!.status, "failed");
+assert.match(db.drafts[0]!.reason, /TikTok Business Account/);
+assert.doesNotMatch(db.drafts[0]!.reason, /RAW platform text/);
+
+// 20h. Drafts mode on TikTok: written, never sent; a person's request is answered inside the window only.
+ttReset();
+ttSettings({ enabledAt: at(-3600), mode: "drafts" });
+const tt9 = ttChat(at(-600));
+ttMessages = [ttIn("tm-9", at(-600))];
+await aiTick(T0);
+await aiTick(at(3600));
+assert.equal(db.drafts[0]!.status, "draft");
+assert.equal(ttSends.length, 0, "drafts mode never sends on TikTok");
+ttMessages = [ttIn("tm-10", at(-49 * 3600))];
+const late = await draftThread(tt9.id, "request", T0, "u1");
+assert.equal(late!.status, "failed");
+assert.match(late!.reason!, /48 hour TikTok reply window closed/);
 
 console.log("aiReplies.check: ok");

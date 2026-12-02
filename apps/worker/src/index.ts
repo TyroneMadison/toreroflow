@@ -42,7 +42,7 @@ import { checkFilingReminders } from "./filing";
 import { sendReminder } from "./reminder";
 import { syncYouTubeAnalytics } from "./youtubeAnalytics";
 import { syncDmStats } from "./dmStats";
-import { runDmJob, syncAll as syncDms, type DmJob } from "./dm";
+import { runDmJob, syncAll as syncDms, syncZernioTikTok, type DmJob } from "./dm";
 import { drainAutomations } from "./automations";
 import { drainCommentReplies, pollCommentTriggers } from "./commentTriggers";
 import { detectLinkedInUploads, snapshotLinkedInMetrics, syncLinkedInAnalytics, uploadIds } from "./linkedin";
@@ -1347,6 +1347,23 @@ void work<{ kind?: string }>("linkedin", { concurrency: 1 }, async () => {
 });
 void scheduleCron("linkedin", "0 5 * * 1", { kind: "snapshot" });
 setTimeout(() => void linkedInSnapshot(), 5 * 60_000).unref();
+
+// TikTok DMs (TT1): every brand's TikTok chats through Zernio into the Inbox
+// mirror once a minute (Zernio has no push to us), one pass at a time, so AI
+// replies see new TikTok messages with no Inbox open. Reads only.
+let tiktokSyncing = false;
+const tiktokDmTick = () => {
+  if (tiktokSyncing) return;
+  tiktokSyncing = true;
+  void syncZernioTikTok(zernio)
+    .then((w) => w.length && console.warn("[dm] tiktok", w.join(" | ").slice(0, 500)))
+    .catch((e: unknown) => console.error("[dm] tiktok sync", e instanceof Error ? e.message : e))
+    .finally(() => {
+      tiktokSyncing = false;
+    });
+};
+setTimeout(tiktokDmTick, 45_000).unref();
+setInterval(tiktokDmTick, 60_000).unref();
 
 // AI replies (F5): autopilot sends that are due, then drafts for chats that
 // went quiet, every 15 seconds, one beat at a time. Nothing runs for an

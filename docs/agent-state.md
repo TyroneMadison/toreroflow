@@ -46,7 +46,8 @@ band (phone: `ai.accounts` opens `ai.accounts-sheet`), Needs you rows
 test message, `ai.test-dialog`, `ai.test.ask`) and the kill switch `ai.kill`.
 AI replies are OFF for every account until a person turns one on, and drafts
 only until someone picks "Send it on its own" in Reply timing (Instagram
-through Torerone's Meta app only). In the Inbox an AI draft shows above the
+through Torerone's Meta app, or TikTok through Zernio; TikTok answers only
+messages that came after its switch was turned on, inside 48 hours and 10 replies). In the Inbox an AI draft shows above the
 composer (`dm-ai-draft`, `dm-ai-use`, `dm-ai-send`), "Draft with AI" is
 `dm-ai-ask`, and Details has the per-chat switch `dm-ai-toggle` or
 `dm-ai-resume` after a handoff (row `dm-ai-row`).
@@ -125,11 +126,16 @@ Upload & Schedule with LinkedIn ticked: `schedule-linkedin` (`schedule-linkedin-
 `schedule-linkedin-count`, `schedule-linkedin-link`, `schedule-linkedin-preview`,
 `schedule-linkedin-preflight`).
 The Inbox area (`dm-inbox`, with `data-state` loading, error, empty or ready)
-lists Instagram and Messenger threads (`dm-thread-<threadId>`) and polls every
+lists Instagram, Messenger and TikTok threads (`dm-thread-<threadId>`) and polls every
 4 seconds while the page is visible. The open conversation is `dm-thread`
 (messages `dm-message`, composer `dm-composer`, send `dm-send`, photo
 `dm-attach`); a closed 24 hour window shows `dm-window-closed` and a viewer
-sees `dm-readonly` instead of the composer. Details are `dm-details` (on the
+sees `dm-readonly` instead of the composer. TikTok (TT1, every brand with a
+TikTok account at Zernio, reply only): the line under the composer is
+`dm-tiktok-foot` (time left of 48 hours and N of 10 replies left), all 10 used
+shows `dm-reply-cap`, and text or one photo (never both) is explained by
+`dm-tiktok-hint`; the phone filter sheet's channel options are
+`dm-channel-<all|instagram|facebook|tiktok>`. Details are `dm-details` (on the
 phone in the sheet `dm-details-sheet`). Filters: `dm-tab-<all|active|paused|flagged|done>`,
 `dm-search`, `dm-account-<accountId>`, `dm-unread`, `dm-mark-all-read` (Mark all
 as read, the whole brand; on the phone in the count row while anything is

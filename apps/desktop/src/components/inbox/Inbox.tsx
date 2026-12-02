@@ -3,12 +3,15 @@ import { createPortal } from "react-dom";
 import { DM_STAGE_LABEL, type DmAiDraftView, type DmMessageView, type DmStage, type DmThreadActivity, type DmThreadView } from "@toreroflow/core";
 import { api, ApiError, type ClientSummary, type DmStatus } from "../../lib/api";
 import {
+  accountName,
   atHandle,
+  channelName,
   clock,
   convoState,
   CONVO_LABEL,
   CONVO_STATES,
   LIST_TABS,
+  isDmChannel,
   isPinned,
   keptScrollTop,
   liveRefresh,
@@ -26,6 +29,9 @@ import {
   STAGE_OPTIONS,
   threadItems,
   threadQuery,
+  tiktokCompose,
+  tiktokFoot,
+  tiktokPhotoProblem,
   who,
   windowOpen,
   ago,
@@ -131,7 +137,7 @@ export default function Inbox({
   const [filterOpen, setFilterOpen] = useState(false);
   const [knownTags, setKnownTags] = useState<string[]>([]);
 
-  const accounts = client.accounts.filter((a) => a.status === "connected" && (a.platform === "instagram" || a.platform === "facebook"));
+  const accounts = client.accounts.filter((a) => a.status === "connected" && isDmChannel(a.platform));
 
   // Which accounts are native, Zernio, revoked: the Connect card and the reconnect banner.
   useEffect(() => {
@@ -685,8 +691,8 @@ function ThreadList({
           onClick={() => setFilters({ ...filters, accountId: a.id })}
           data-testid={`dm-account-${a.id}`}
         >
-          <Channel platform={a.platform === "facebook" ? "facebook" : "instagram"} label="" />
-          {a.platform === "facebook" ? "Messenger" : `@${a.handle.replace(/^@/, "")}`}
+          <Channel platform={isDmChannel(a.platform) ? a.platform : "instagram"} label="" />
+          {accountName(a)}
         </button>
       ))}
     </nav>
@@ -892,9 +898,9 @@ function FilterSheet({ filters, knownTags, onApply, onClose }: { filters: InboxF
       <div className="ibx-field">
         <span className="ibx-flab">Channel</span>
         <div className="ibx-seg ph" role="radiogroup" aria-label="Channel">
-          {([null, "instagram", "facebook"] as const).map((p) => (
-            <button key={p ?? "all"} type="button" role="radio" aria-checked={f.platform === p} className={f.platform === p ? "on" : undefined} onClick={() => setF({ ...f, platform: p })}>
-              {p === null ? "All" : p === "instagram" ? "Instagram" : "Messenger"}
+          {([null, "instagram", "facebook", "tiktok"] as const).map((p) => (
+            <button key={p ?? "all"} type="button" role="radio" aria-checked={f.platform === p} className={f.platform === p ? "on" : undefined} onClick={() => setF({ ...f, platform: p })} data-testid={`dm-channel-${p ?? "all"}`}>
+              {p === null ? "All" : channelName(p)}
             </button>
           ))}
         </div>
@@ -1061,7 +1067,7 @@ function Conversation({
         <b>{name}</b>
         <small>
           {handle ?? (thread.platform === "facebook" ? "Messenger" : "")}
-          <Channel platform={thread.platform} label={phone ? undefined : thread.platform === "facebook" ? "Messenger" : "Instagram"} />
+          <Channel platform={thread.platform} label={phone ? undefined : channelName(thread.platform)} />
         </small>
       </div>
       {phone ? (
@@ -1253,6 +1259,9 @@ function Conversation({
 
 const WHY_CLOSED_1 = "Instagram allows replies within 24 hours of the person's last message. After that the composer locks, and automations skip this person too.";
 const WHY_CLOSED_2 = "Their next message opens a new 24 hour window, shown as a green dot on their picture.";
+/** TikTok's (TT1): 10 replies within 48 hours of their last message. */
+const WHY_CLOSED_TT_1 = "TikTok allows up to 10 replies within 48 hours of the person's last message. After that the composer locks, and the AI waits too.";
+const WHY_CLOSED_TT_2 = "Their next message opens a new 48 hour window with 10 more replies, shown as a green dot on their picture.";
 
 /** Text, a photo, the reply window under it, or the notice that says why it is locked. */
 function Composer({
@@ -1289,6 +1298,11 @@ function Composer({
   const name = who(thread.contact);
   const native = thread.source === "native";
   const messenger = thread.platform === "facebook";
+  // TikTok (TT1): text or one JPG/PNG up to 3 MB, never both; 6,000 characters.
+  const tiktok = thread.platform === "tiktok";
+  const rule = tiktok ? tiktokCompose(text, !!photo) : null;
+  const [hint, setHint] = useState<string | null>(null);
+  const canPhoto = native || tiktok;
 
   useEffect(() => {
     if (replyTo) box.current?.focus();
@@ -1388,8 +1402,10 @@ function Composer({
   );
 
   const attach = async (f: File) => {
-    if (!/^image\/(jpeg|png|gif)$/.test(f.type)) return toast.error("Instagram takes a JPG, PNG or GIF in a DM.");
-    if (f.size > 8 * 1024 * 1024) return toast.error("Instagram takes images up to 8 MB in a DM.");
+    const tooBig = tiktok ? tiktokPhotoProblem(f) : null;
+    if (tooBig) return toast.error(tooBig);
+    if (!tiktok && !/^image\/(jpeg|png|gif)$/.test(f.type)) return toast.error("Instagram takes a JPG, PNG or GIF in a DM.");
+    if (!tiktok && f.size > 8 * 1024 * 1024) return toast.error("Instagram takes images up to 8 MB in a DM.");
     const form = new FormData();
     form.append("file", f);
     setBusy(true);
@@ -1430,12 +1446,13 @@ function Composer({
       </div>
     );
   }
-  if (state.kind === "closed") {
+  if (state.kind === "closed" || state.kind === "cap") {
+    const cap = state.kind === "cap";
     return (
-      <div className={phone ? "ibx-pcomp" : "ibx-comp"} data-testid="dm-window-closed">
+      <div className={phone ? "ibx-pcomp" : "ibx-comp"} data-testid={cap ? "dm-reply-cap" : "dm-window-closed"}>
         <div className="ibx-closed">
           <I name="i-lock" />
-          Reply window closed
+          {cap ? "All 10 replies used" : "Reply window closed"}
           <span className="send off" aria-hidden="true">
             <I name="i-send" />
             {!phone && "Send"}
@@ -1443,17 +1460,28 @@ function Composer({
         </div>
         <div className="ibx-wfoot">
           <I name="i-clock" />
-          {state.closedAgo
-            ? `Closed ${state.closedAgo}. It opens again when ${name.split(" ")[0]} sends a message.`
-            : `${name} has not messaged this account yet, so Instagram does not allow a reply.`}
+          {state.kind === "cap"
+            ? `TikTok allows 10 replies after each message. It opens again when ${name.split(" ")[0]} writes.`
+            : state.closedAgo
+              ? `Closed ${state.closedAgo}. It opens again when ${name.split(" ")[0]} sends a message.`
+              : `${name} has not messaged this account yet, so ${tiktok ? "TikTok" : "Instagram"} does not allow a reply.`}
         </div>
         {phone && (
           <div className="ibx-banner info ph">
             <I name="i-info" />
             <div className="bt">
               <b>Why you cannot reply</b>
-              Instagram allows replies within 24 hours of the person's last message. When {name} writes again, the window opens for
-              another 24 hours.
+              {tiktok ? (
+                <>
+                  TikTok allows up to 10 replies within 48 hours of the person's last message. When {name} writes again, the window opens for
+                  another 48 hours.
+                </>
+              ) : (
+                <>
+                  Instagram allows replies within 24 hours of the person's last message. When {name} writes again, the window opens for
+                  another 24 hours.
+                </>
+              )}
             </div>
           </div>
         )}
@@ -1463,9 +1491,13 @@ function Composer({
 
   const foot = messenger
     ? "Messenger is reply only: answer people who wrote first. New conversations start on Messenger."
-    : state.left
-      ? `${state.left} left in the reply window`
-      : "Through Zernio. Instagram takes a reply within 24 hours of their last message.";
+    : tiktok
+      ? tiktokFoot(state, phone)
+      : state.left
+        ? `${state.left} left in the reply window`
+        : "Through Zernio. Instagram takes a reply within 24 hours of their last message.";
+  // The text-or-photo hint: always while a photo waits (typing is off), after a try while there is text.
+  const ttHint = rule ? (photo ? rule.hint : hint && text.trim() ? hint : null) : null;
 
   return (
     <div className={phone ? "ibx-pcomp" : "ibx-comp"}>
@@ -1514,10 +1546,11 @@ function Composer({
         <button
           type="button"
           className="ibx-ib"
-          aria-label={native ? "Attach a photo" : "Photos need the Instagram connection through Torerone's Meta app"}
-          title={native ? "Attach a photo" : "Photos need the Instagram connection through Torerone's Meta app"}
-          disabled={!native || busy}
-          onClick={() => file.current?.click()}
+          aria-label={rule && !rule.canAttach ? (rule.hint ?? "Attach a photo") : canPhoto ? "Attach a photo" : "Photos need the Instagram connection through Torerone's Meta app"}
+          title={rule && !rule.canAttach ? (rule.hint ?? "Attach a photo") : canPhoto ? "Attach a photo" : "Photos need the Instagram connection through Torerone's Meta app"}
+          disabled={!canPhoto || busy || (!!rule && !!photo)}
+          aria-disabled={rule && !rule.canAttach ? true : undefined}
+          onClick={() => (rule && !rule.canAttach ? setHint(rule.hint) : file.current?.click())}
           data-testid="dm-attach"
         >
           <I name="i-image" />
@@ -1527,14 +1560,15 @@ function Composer({
             <I name="i-spark" />
           </button>
         )}
-        <input ref={file} type="file" accept="image/jpeg,image/png,image/gif" hidden onChange={(e) => (e.target.files?.[0] && void attach(e.target.files[0]), (e.target.value = ""))} />
+        <input ref={file} type="file" accept={tiktok ? "image/jpeg,image/png" : "image/jpeg,image/png,image/gif"} hidden onChange={(e) => (e.target.files?.[0] && void attach(e.target.files[0]), (e.target.value = ""))} />
         <textarea
           ref={box}
           className="tx"
           rows={1}
           value={text}
-          maxLength={1000}
-          placeholder={`Message ${name}`}
+          maxLength={tiktok ? 6000 : 1000}
+          disabled={!!rule && !rule.canType}
+          placeholder={rule && !rule.canType ? "The photo goes alone" : `Message ${name}`}
           aria-label={`Message ${name}`}
           enterKeyHint="send"
           onChange={(e) => (setText(e.target.value), !e.target.value && setFromDraft(null), grow())}
@@ -1554,7 +1588,7 @@ function Composer({
       </div>
       <div className="ibx-wfoot">
         <I name={messenger ? "i-info" : "i-clock"} />
-        <span className={state.left ? undefined : "plain"}>{foot}</span>
+        <span className={state.left ? undefined : "plain"} data-testid={tiktok ? "dm-tiktok-foot" : undefined}>{foot}</span>
         {!phone && (
           <>
             <span className="grow" />
@@ -1562,6 +1596,12 @@ function Composer({
           </>
         )}
       </div>
+      {ttHint && (
+        <div className="ibx-wfoot" role="status" data-testid="dm-tiktok-hint">
+          <I name="i-info" />
+          <span className="plain">{ttHint}</span>
+        </div>
+      )}
     </div>
   );
 }
@@ -1614,7 +1654,17 @@ function Details({
   useEffect(() => setNotes(c.notes ?? ""), [c.id, c.notes]);
   const handle = atHandle(c);
   const rs = replyState(thread, false);
-  const win = rs.kind === "open" ? (rs.left ? `${rs.left} left` : "Applied by Zernio") : rs.kind === "closed" ? "Closed" : "Reconnect first";
+  const win =
+    rs.kind === "open"
+      ? rs.left
+        ? `${rs.left} left${rs.replies !== null && rs.replies !== undefined ? ` · ${rs.replies} of 10 replies` : ""}`
+        : "Applied by Zernio"
+      : rs.kind === "closed"
+        ? "Closed"
+        : rs.kind === "cap"
+          ? "10 of 10 replies used"
+          : "Reconnect first";
+  const tiktok = thread.platform === "tiktok";
   const state = convoState(thread);
 
   const addTag = () => {
@@ -1650,16 +1700,16 @@ function Details({
         )}
         <span className="ibx-ch wide">
           <Channel platform={thread.platform} label="" />
-          {thread.platform === "facebook" ? "Messenger" : "Instagram"}
+          {channelName(thread.platform)}
           {phone ? `, messaged @${thread.accountHandle.replace(/^@/, "")}` : ` · @${thread.accountHandle.replace(/^@/, "")}`}
         </span>
       </div>
 
-      {rs.kind === "closed" && !phone && (
+      {(rs.kind === "closed" || rs.kind === "cap") && !phone && (
         <div className="isec ibx-expl">
           <b>Why you cannot reply</b>
-          <p>{WHY_CLOSED_1}</p>
-          <p>{WHY_CLOSED_2}</p>
+          <p>{tiktok ? WHY_CLOSED_TT_1 : WHY_CLOSED_1}</p>
+          <p>{tiktok ? WHY_CLOSED_TT_2 : WHY_CLOSED_2}</p>
         </div>
       )}
 
@@ -1754,12 +1804,12 @@ function Details({
             {phone ? (
               <span className="lt">
                 <b>Reply window</b>
-                <small>Instagram allows replies for 24 hours after their last message</small>
+                <small>{tiktok ? "TikTok allows 10 replies within 48 hours of their last message" : "Instagram allows replies for 24 hours after their last message"}</small>
               </span>
             ) : (
               <span>Reply window</span>
             )}
-            <b className={rs.kind === "open" && rs.left ? "okc" : rs.kind === "closed" ? "badc" : undefined}>{win}</b>
+            <b className={rs.kind === "open" && rs.left ? "okc" : rs.kind === "closed" || rs.kind === "cap" ? "badc" : undefined}>{win}</b>
           </div>
           {ai && (
             <div className={phone ? "ibx-optrow" : "kv"} data-testid="dm-ai-row">
@@ -1919,7 +1969,7 @@ function CouldNotLoad({ phone, lastLoaded, onRetry }: { phone: boolean; lastLoad
         <I name="i-wifi-off" />
       </span>
       <h3>Could not load the Inbox</h3>
-      <p>Toreroflow could not reach its server. Messages are safe on Instagram and Messenger, and will show here once it is back.</p>
+      <p>Toreroflow could not reach its server. Messages are safe on Instagram, Messenger and TikTok, and will show here once it is back.</p>
       <div className="acts">
         <button type="button" className={phone ? "mb-btn block" : "btn"} onClick={onRetry} data-testid="dm-retry">
           <I name="i-refresh" />

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { DM_STAGE_LABEL, type DmAttachmentView, type DmContactView, type DmMessageView, type DmStage, type DmThreadView } from "@toreroflow/core";
+import { DM_STAGE_LABEL, type DmAttachmentView, type DmContactView, type DmMessageView, type DmPlatform, type DmStage, type DmThreadView } from "@toreroflow/core";
 import Pf from "../Pf";
 import { openExternal } from "../../lib/external";
 import { convoState, CONVO_LABEL, PART_LABEL, tone, who } from "../../lib/inbox";
@@ -32,11 +32,11 @@ export function Avatar({ contact, size, win = false }: { contact: Pick<DmContact
 }
 
 /** The channel badge every row and header carries: IG or Messenger. */
-export function Channel({ platform, label }: { platform: "instagram" | "facebook"; label?: string }) {
+export function Channel({ platform, label }: { platform: DmPlatform; label?: string }) {
   return (
     <span className="ibx-ch">
-      <Pf p={platform === "facebook" ? "fb" : "ig"} size="xs" />
-      {label ?? (platform === "facebook" ? "Messenger" : "IG")}
+      <Pf p={platform === "facebook" ? "fb" : platform === "tiktok" ? "tt" : "ig"} size="xs" />
+      {label ?? (platform === "facebook" ? "Messenger" : platform === "tiktok" ? "TikTok" : "IG")}
     </span>
   );
 }

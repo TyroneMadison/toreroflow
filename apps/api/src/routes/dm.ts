@@ -4,7 +4,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply } from "fastify";
 import {
   dmContactBulkSchema,
   dmContactPatchSchema,
@@ -12,11 +12,17 @@ import {
   dmThreadPatchSchema,
   DM_STAGES,
   DM_STATUSES,
+  DM_TEXT_MAX,
   dmAiSettingsOf,
+  dmPlatformOf,
   replyWindow,
+  TIKTOK_DM,
+  tiktokReplyProblem,
+  tiktokSendError,
+  tiktokWindow,
   type DmContactRow,
 } from "@toreroflow/core";
-import { encryptSecret, enqueue, getPrisma, Prisma, publishDmEvent, verifyFileLink } from "@toreroflow/db";
+import { encryptSecret, enqueue, getPrisma, Prisma, publishDmEvent, tiktokThreadData, tiktokThreadState, verifyFileLink } from "@toreroflow/db";
 import {
   igAuthUrl,
   igExchangeCode,
@@ -40,6 +46,7 @@ import {
   byTime,
   contactView,
   dmSocialAccounts,
+  INBOX_PLATFORMS,
   mediaLink,
   nativeConfigured,
   nativeMessageView,
@@ -119,7 +126,7 @@ export async function dmRoutes(app: FastifyInstance): Promise<void> {
     if (request.query.clientId) {
       const client = await ownedClient(request.query.clientId, request.user.agencyId);
       if (!client) return reply.status(404).send({ error: "client not found" });
-      accounts = (await dmSocialAccounts(client.id)).map((s) => {
+      accounts = (await dmSocialAccounts(client.id, INBOX_PLATFORMS)).map((s) => {
         const transport = transportOf(s);
         const dm = s.dmAccount;
         return {
@@ -137,9 +144,9 @@ export async function dmRoutes(app: FastifyInstance): Promise<void> {
           error: dm?.error ?? null,
           tokenExpiresAt: dm?.tokenExpiresAt?.toISOString() ?? null,
           lastSyncAt: dm?.lastSyncAt?.toISOString() ?? null,
-          /** Instagram can move to our own Meta app; Messenger stays on Zernio, reply only. */
+          /** Instagram can move to our own Meta app; Messenger and TikTok stay on Zernio, reply only. */
           canConnect: s.platform === "instagram" && missing.length === 0,
-          replyOnly: s.platform === "facebook",
+          replyOnly: s.platform !== "instagram",
         };
       });
     }
@@ -191,7 +198,7 @@ export async function dmRoutes(app: FastifyInstance): Promise<void> {
       tag?: string;
       search?: string;
       accountId?: string;
-      /** instagram | facebook: the channel, across all of that platform's accounts. */
+      /** instagram | facebook | tiktok: the channel, across all of that platform's accounts. */
       platform?: string;
       /** 1: only paused threads; 0: only threads automations may answer. */
       paused?: string;
@@ -204,7 +211,7 @@ export async function dmRoutes(app: FastifyInstance): Promise<void> {
     const client = await ownedClient(request.params.id, request.user.agencyId);
     if (!client) return reply.status(404).send({ error: "client not found" });
     const q = request.query;
-    const socials = (await dmSocialAccounts(client.id)).filter(
+    const socials = (await dmSocialAccounts(client.id, INBOX_PLATFORMS)).filter(
       (s) => (!q.accountId || s.id === q.accountId) && (!q.platform || s.platform === q.platform),
     );
     if (q.accountId && !socials.length) return reply.status(404).send({ error: "account not found" });
@@ -401,6 +408,16 @@ export async function dmRoutes(app: FastifyInstance): Promise<void> {
           await prisma.dmThread.update({ where: { id: t.id }, data: { lastDirection: last.direction } });
           view = { ...view, lastDirection: last.direction };
         }
+        // TikTok (TT1): the 48 hour window and the 10 replies, from the newest page; kept on the row for the list and the AI.
+        if (!before && t.dmAccount.platform === "tiktok") {
+          const state = tiktokThreadState(page.messages);
+          const w = tiktokWindow(state.lastInboundAt ?? t.lastInboundAt, state.outSince, new Date());
+          const tt = tiktokThreadData(state, t);
+          if (tt.lastInboundAt && tt.lastInboundAt.getTime() !== t.lastInboundAt?.getTime()) {
+            await prisma.dmThread.update({ where: { id: t.id }, data: { lastInboundAt: tt.lastInboundAt, windowEndsAt: tt.windowEndsAt } });
+          }
+          view = { ...view, windowEndsAt: w.endsAt?.toISOString() ?? null, repliesLeft: w.left };
+        }
         return {
           thread: view,
           messages,
@@ -417,16 +434,106 @@ export async function dmRoutes(app: FastifyInstance): Promise<void> {
   );
 
   /**
+   * An image for TikTok must be one this server stored (POST /dm/upload): a
+   * signed link Zernio can fetch, a JPG or PNG, 3 MB at most. Anything else
+   * is refused before Zernio sees it. The reason, or null when it is fine.
+   */
+  async function tiktokImageProblem(url: string): Promise<string | null> {
+    let u: URL;
+    try {
+      u = new URL(url);
+    } catch {
+      return "That image link is not valid.";
+    }
+    const key = u.pathname.startsWith("/files/") ? decodeURIComponent(u.pathname.slice("/files/".length)) : "";
+    const signed = !!key && verifyFileLink(key, { e: u.searchParams.get("e") ?? undefined, s: u.searchParams.get("s") ?? undefined }, env.JWT_SECRET) === "ok";
+    if (!signed) return "Attach the image here first, then send it.";
+    if (!/[.](jpe?g|png)$/i.test(key)) return "TikTok takes one JPG or PNG image in a message.";
+    const size = await fs.stat(path.join(env.STORAGE_DIR, key)).then((x) => x.size).catch(() => -1);
+    if (size < 0) return "Attach the image here first, then send it.";
+    if (size > TIKTOK_DM.imageMaxBytes) return "TikTok takes images up to 3 MB in a message.";
+    return null;
+  }
+
+  /**
+   * A TikTok reply (TT1), through Zernio. Checked here before Zernio is
+   * asked: text or one image, never both, 6,000 characters, and TikTok's
+   * window (10 replies within 48 hours of their last message), read fresh
+   * from the thread's newest messages so replies sent in the TikTok app count
+   * too. Zernio's refusals come back in plain English, never raw.
+   */
+  async function tiktokReply(
+    t: NonNullable<Awaited<ReturnType<typeof ownedThread>>>,
+    body: ReturnType<typeof dmReplySchema.parse>,
+    userId: string | null,
+    now: Date,
+    reply: FastifyReply,
+  ) {
+    const z = zernio();
+    const providerAccountId = t.dmAccount.socialAccount.providerAccountId;
+    if (!z || !t.externalId || !providerAccountId) {
+      return reply.status(502).send({ error: "Zernio cannot reach this TikTok conversation right now.", reason: "tiktok_unavailable" });
+    }
+    if (body.media) {
+      const bad = body.media.type === "image" ? await tiktokImageProblem(body.media.url) : "TikTok takes one JPG or PNG image in a message.";
+      if (bad) return reply.status(400).send({ error: bad, reason: "tiktok_image" });
+    }
+    let w: ReturnType<typeof tiktokWindow>;
+    try {
+      const state = tiktokThreadState((await z.threadPage(t.externalId, providerAccountId, { limit: 50 })).messages);
+      w = tiktokWindow(state.lastInboundAt ?? t.lastInboundAt, state.outSince, now);
+    } catch (e) {
+      if (!(e instanceof ZernioError)) throw e;
+      return reply.status(502).send({ error: "Zernio could not read this TikTok conversation, so nothing was sent. Try again in a minute.", reason: "tiktok_unavailable" });
+    }
+    const problem = tiktokReplyProblem(body, w);
+    if (problem) {
+      return reply.status(problem.status).send({ error: problem.error, reason: problem.reason, windowEndsAt: w.endsAt?.toISOString() ?? null, repliesLeft: w.left });
+    }
+    try {
+      await z.sendMessage(
+        t.externalId,
+        body.media ? { accountId: providerAccountId, attachmentUrl: body.media.url, attachmentType: "image" } : { accountId: providerAccountId, message: body.text! },
+      );
+    } catch (e) {
+      if (!(e instanceof ZernioError)) throw e;
+      const p = tiktokSendError(e);
+      reply.request.log.warn({ status: e.status, code: e.code }, "tiktok reply refused");
+      return reply.status(p.status).send({ error: p.error, reason: p.reason });
+    }
+    await prisma.dmThread.update({
+      where: { id: t.id },
+      data: { lastMessageAt: now, lastPreview: body.text ? body.text.slice(0, 200) : "Photo", lastDirection: "out", unread: 0, readAt: now },
+    });
+    await publishDmEvent({ clientId: t.dmAccount.clientId, threadId: t.id, kind: "out" });
+    await teamReplied(t, body.text ?? null, body.draftId, userId, now);
+    return { ok: true, messages: [], repliesLeft: Math.max(0, w.left - 1), windowEndsAt: w.endsAt?.toISOString() ?? null };
+  }
+
+  /**
    * Reply in an existing thread. There is no "new conversation" route, for
    * either platform: Messenger through Zernio is reply-only, and Instagram
    * only lets a business answer someone who wrote first.
    */
   app.post<{ Params: { id: string; threadId: string } }>("/clients/:id/dm/threads/:threadId/reply", async (request, reply) => {
-    const body = dmReplySchema.parse(request.body ?? {});
+    const raw = (request.body ?? {}) as { text?: unknown; media?: unknown };
     const t = await ownedThread(request.params.threadId, request.params.id, request.user.agencyId);
     if (!t) return reply.status(404).send({ error: "thread not found" });
+    const tiktok = t.dmAccount.platform === "tiktok";
+    // TikTok refuses text plus an image, and text past 6,000 characters: said plainly, before anything else.
+    const rawText = typeof raw.text === "string" ? raw.text.trim() : "";
+    if (tiktok && ((rawText && raw.media) || rawText.length > TIKTOK_DM.textMax)) {
+      const p = tiktokReplyProblem({ text: rawText, media: raw.media ? { type: "image" } : null }, tiktokWindow(new Date(), 0));
+      return reply.status(p!.status).send({ error: p!.error, reason: p!.reason });
+    }
+    const body = dmReplySchema.parse(raw);
+    if (!tiktok && (body.text?.length ?? 0) > DM_TEXT_MAX) {
+      return reply.status(400).send({ error: "Instagram and Messenger take up to 1,000 characters in a message.", reason: "text_too_long" });
+    }
     const userId = await actingUserId(request);
     const now = new Date();
+
+    if (tiktok) return tiktokReply(t, body, userId, now, reply);
 
     if (t.source !== "native") {
       if (body.media) {
@@ -627,7 +734,7 @@ export async function dmRoutes(app: FastifyInstance): Promise<void> {
     const t = c.threads[0];
     return {
       ...contactView(c),
-      platform: c.dmAccount.platform === "facebook" ? "facebook" : "instagram",
+      platform: dmPlatformOf(c.dmAccount.platform),
       accountId: c.dmAccount.socialAccount.id,
       accountHandle: c.dmAccount.socialAccount.handle,
       threadId: t?.id ?? null,
@@ -636,7 +743,7 @@ export async function dmRoutes(app: FastifyInstance): Promise<void> {
       lastMessageAt: t?.lastMessageAt?.toISOString() ?? null,
       lastDirection: t?.lastDirection === "in" || t?.lastDirection === "out" ? t.lastDirection : null,
       unread: t?.unread ?? 0,
-      windowEndsAt: t?.source === "native" ? (t.windowEndsAt?.toISOString() ?? null) : null,
+      windowEndsAt: t?.source === "native" || c.dmAccount.platform === "tiktok" ? (t?.windowEndsAt?.toISOString() ?? null) : null,
     };
   };
 
@@ -672,7 +779,7 @@ export async function dmRoutes(app: FastifyInstance): Promise<void> {
         dmAccount: {
           clientId: client.id,
           ...(q.accountId ? { socialAccountId: q.accountId } : {}),
-          ...(q.platform === "instagram" || q.platform === "facebook" ? { platform: q.platform } : {}),
+          ...(q.platform === "instagram" || q.platform === "facebook" || q.platform === "tiktok" ? { platform: q.platform } : {}),
         },
         ...(stages.length ? { stage: { in: stages } } : {}),
         ...(q.unread === "1" ? { threads: { some: { unread: { gt: 0 } } } } : {}),

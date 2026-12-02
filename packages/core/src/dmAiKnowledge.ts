@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { DmStage } from "./dm";
-import { dmAiHandoffMatch, dmAiOptOut, dmAiSystemPrompt, readDmAiDecision, type DmAiDecision, type DmAiPromptKnowledge, type DmAiSettings } from "./dmAi";
+import { dmAiHandoffMatch, dmAiOptOut, dmAiSystemPrompt, readDmAiDecision, type DmAiChannel, type DmAiDecision, type DmAiPromptKnowledge, type DmAiSettings } from "./dmAi";
 
 /**
  * AI replies, per brand: live read-only JSON sources (the brand's fleet,
@@ -334,7 +334,7 @@ export interface DmAiTurnInput<W extends { text: string; refused: boolean }> {
   clientId: string;
   brandName: string;
   handle: string;
-  channel: "Instagram" | "Messenger";
+  channel: DmAiChannel;
   settings: DmAiSettings;
   brand: DmAiBrandSettings;
   /** Their newest message. */

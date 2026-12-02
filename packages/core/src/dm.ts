@@ -23,6 +23,91 @@ export const DM_STAGE_LABEL: Record<DmStage, string> = {
 export const DM_STATUSES = ["open", "waiting", "done"] as const;
 export type DmStatus = (typeof DM_STATUSES)[number];
 
+/** The channels the unified inbox carries. TikTok comes through Zernio only, reply only (TT1). */
+export type DmPlatform = "instagram" | "facebook" | "tiktok";
+export const dmPlatformOf = (p: string | null | undefined): DmPlatform => (p === "facebook" || p === "tiktok" ? p : "instagram");
+
+/**
+ * TikTok's DM rules (Zernio's TikTok inbox docs): a business only replies,
+ * up to 10 messages within 48 hours of the person's last message; a message
+ * is text up to 6,000 characters or exactly one JPG or PNG up to 3 MB, never
+ * both.
+ */
+export const TIKTOK_DM = {
+  windowMs: 48 * 60 * 60 * 1000,
+  maxReplies: 10,
+  textMax: 6000,
+  imageMaxBytes: 3 * 1024 * 1024,
+  imageTypes: ["image/jpeg", "image/png"],
+} as const;
+/** Instagram and Messenger take up to 1,000 characters a message. */
+export const DM_TEXT_MAX = 1000;
+
+export type TikTokWindow =
+  | { open: true; endsAt: Date; used: number; left: number }
+  | { open: false; reason: "never_messaged" | "closed" | "cap"; endsAt: Date | null; used: number; left: number };
+
+/** Their last message and our messages after it, from a thread's messages in any order. */
+export function tiktokCounts(messages: Array<{ direction: "in" | "out"; at: Date | null }>): { lastInboundAt: Date | null; outSince: number } {
+  const t = (d: Date | null) => d?.getTime() ?? 0;
+  const lastIn = messages.filter((m) => m.direction === "in" && m.at).sort((a, b) => t(b.at) - t(a.at))[0]?.at ?? null;
+  const outSince = messages.filter((m) => m.direction === "out" && (!lastIn || t(m.at) > lastIn.getTime())).length;
+  return { lastInboundAt: lastIn, outSince: lastIn ? outSince : 0 };
+}
+
+/** Whether a TikTok reply can go out now: inside 48 hours of their last message, under 10 since it. */
+export function tiktokWindow(lastInboundAt: Date | null | undefined, outSince: number, now: Date = new Date()): TikTokWindow {
+  const used = Math.max(0, outSince);
+  const left = Math.max(0, TIKTOK_DM.maxReplies - used);
+  if (!lastInboundAt) return { open: false, reason: "never_messaged", endsAt: null, used, left };
+  const endsAt = new Date(lastInboundAt.getTime() + TIKTOK_DM.windowMs);
+  if (now >= endsAt) return { open: false, reason: "closed", endsAt, used, left };
+  if (!left) return { open: false, reason: "cap", endsAt, used, left };
+  return { open: true, endsAt, used, left };
+}
+
+/** A refused TikTok send: a machine code for the screen and a sentence for the person. */
+export interface DmSendProblem {
+  status: number;
+  reason: string;
+  error: string;
+}
+
+const TIKTOK_WINDOW_WHY: Record<"never_messaged" | "closed" | "cap", DmSendProblem> = {
+  never_messaged: { status: 400, reason: "tiktok_never_messaged", error: "They have not messaged this account, and TikTok only lets a business reply." },
+  closed: { status: 400, reason: "tiktok_window_closed", error: "TikTok only accepts replies within 48 hours of their last message. It opens again when they write." },
+  cap: { status: 400, reason: "tiktok_reply_cap", error: "TikTok allows 10 replies after each message they send. All 10 are used: wait for them to write again." },
+};
+
+/** What is wrong with this TikTok reply, before anything is sent, or null. */
+export function tiktokReplyProblem(input: { text?: string | null; media?: { type: string } | null }, w: TikTokWindow): DmSendProblem | null {
+  const text = input.text?.trim() ?? "";
+  if (text && input.media) return { status: 400, reason: "tiktok_text_and_image", error: "TikTok sends text or one image per message, not both. Send the text first, then the image." };
+  if (!text && !input.media) return { status: 400, reason: "tiktok_empty", error: "Write a message or attach one image." };
+  if (text.length > TIKTOK_DM.textMax) return { status: 400, reason: "tiktok_text_too_long", error: "TikTok takes up to 6,000 characters in a message." };
+  if (input.media && input.media.type !== "image") return { status: 400, reason: "tiktok_image_only", error: "TikTok takes one JPG or PNG image in a message." };
+  return w.open ? null : TIKTOK_WINDOW_WHY[w.reason];
+}
+
+/**
+ * A TikTok send Zernio refused, in plain English. Zernio answers 400
+ * PLATFORM_LIMITATION for an account on the developer app (or not a Business
+ * Account) and for text plus an image; a closed window comes back as TikTok's
+ * own error. The raw message is never shown.
+ */
+export function tiktokSendError(e: { status: number; code?: string; message?: string }): DmSendProblem {
+  const said = (e.message ?? "").toLowerCase();
+  if (e.code === "PLATFORM_LIMITATION") {
+    if (/attach|both|image/.test(said)) return { status: 400, reason: "tiktok_text_and_image", error: "TikTok sends text or one image per message, not both." };
+    return { status: 400, reason: "tiktok_platform_limitation", error: "TikTok refused this reply. The account must be a TikTok Business Account connected through Zernio, or the 48 hour reply window has closed." };
+  }
+  if (e.status === 429) return { status: 429, reason: "tiktok_rate_limited", error: "TikTok is limiting replies right now. Nothing was sent: try again in a minute." };
+  if (e.status === 400 || e.status === 403 || e.code === "platform_api_error") {
+    return { status: 400, reason: "tiktok_refused", error: "TikTok did not accept the reply. The 48 hour window may have closed, or the account may not be a TikTok Business Account." };
+  }
+  return { status: 502, reason: "tiktok_unavailable", error: "Zernio could not send this TikTok reply right now. Try again in a minute." };
+}
+
 /** Meta's standard messaging window after a person's last message. */
 export const DM_WINDOW_MS = 24 * 60 * 60 * 1000;
 /** The HUMAN_AGENT tag stretches it to 7 days, for apps Meta approved for it. */
@@ -72,7 +157,8 @@ const tagName = z.string().trim().min(1).max(40);
 /** A reply. Text, an image (or other media by URL), or both. */
 export const dmReplySchema = z
   .object({
-    text: z.string().trim().max(1000).optional(),
+    /** Instagram and Messenger stop at DM_TEXT_MAX (the route checks); TikTok at 6,000. */
+    text: z.string().trim().max(TIKTOK_DM.textMax).optional(),
     media: z
       .object({
         type: z.enum(["image", "video", "audio", "file"]),
@@ -148,7 +234,7 @@ export interface DmContactView {
 export interface DmThreadView {
   id: string;
   source: "native" | "zernio";
-  platform: "instagram" | "facebook";
+  platform: DmPlatform;
   /** Our SocialAccount id. */
   accountId: string;
   accountHandle: string;
@@ -158,8 +244,10 @@ export interface DmThreadView {
   lastMessageAt: string | null;
   lastPreview: string | null;
   lastDirection: "in" | "out" | null;
-  /** Native threads only; Zernio applies Meta's window on its side. */
+  /** Native threads and TikTok (48 hours); Zernio applies Meta's window on its side. */
   windowEndsAt: string | null;
+  /** TikTok: replies left of 10 since their last message, when the thread was just read. Missing elsewhere. */
+  repliesLeft?: number | null;
   /** Can a reply go out from here at all. Messenger: only in an existing thread. */
   canReply: boolean;
   contact: DmContactView;
@@ -181,7 +269,7 @@ export interface DmThreadActivity {
 
 /** One row of the Contacts list: the person, their account and their thread's last line. */
 export interface DmContactRow extends DmContactView {
-  platform: "instagram" | "facebook";
+  platform: DmPlatform;
   accountId: string;
   accountHandle: string;
   threadId: string | null;
