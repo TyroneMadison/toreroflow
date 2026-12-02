@@ -4,6 +4,7 @@ export const PLATFORMS = [
   "youtube",
   "snapchat",
   "facebook",
+  "x",
 ] as const;
 export type Platform = (typeof PLATFORMS)[number];
 
@@ -13,6 +14,7 @@ export const PLATFORM_LABELS: Record<Platform, string> = {
   youtube: "YouTube",
   snapchat: "Snapchat",
   facebook: "Facebook",
+  x: "X",
 };
 
 export type SocialAccountStatus = "connected" | "needs_reconnect" | "error";

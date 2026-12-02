@@ -2,6 +2,10 @@ import type { Platform } from "@toreroflow/core";
 
 const BASE = "https://zernio.com/api/v1";
 
+/** Zernio calls X "twitter" (docs.zernio.com/platforms/twitter); everything else keeps its name. */
+export const zernioPlatform = (p: string): string => (p === "x" ? "twitter" : p);
+export const fromZernioPlatform = (p: string): string => (p === "twitter" ? "x" : p);
+
 /**
  * What a post actually carries: one video, or a set of images.
  *
@@ -447,6 +451,8 @@ export interface CommentedPost {
 /** One comment, from GET /inbox/comments/{postId}. */
 export interface PostComment {
   id: string;
+  /** The commenter's platform id (from.id): an X user id, for the DM lookup. */
+  authorId: string | null;
   message: string;
   createdTime: string | null;
   username: string | null;
@@ -466,6 +472,7 @@ function postComment(raw: unknown): PostComment {
   const from = (c.from ?? {}) as Record<string, unknown>;
   return {
     id: String(c.id ?? ""),
+    authorId: str(from.id),
     message: String(c.message ?? ""),
     createdTime: str(c.createdTime),
     username: str(from.username),
@@ -574,7 +581,7 @@ export class ZernioProvider {
     }`;
     const data = await this.request<{ authUrl?: string; url?: string }>(
       "GET",
-      `/connect/${platform}?${query}`,
+      `/connect/${zernioPlatform(platform)}?${query}`,
     );
     const url = data.authUrl ?? data.url;
     if (!url) throw new ZernioError(500, "zernio connect response missing authUrl");
@@ -789,7 +796,7 @@ export class ZernioProvider {
     const body: Record<string, unknown> = {
       content: input.content,
       platforms: input.targets.map((t) => ({
-        platform: t.platform,
+        platform: zernioPlatform(t.platform),
         accountId: t.accountId,
         ...(t.customContent !== undefined ? { customContent: t.customContent } : {}),
         ...(t.customMedia ? { customMedia: t.customMedia } : {}),

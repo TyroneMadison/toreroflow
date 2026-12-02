@@ -85,6 +85,18 @@ notices `automations.zernio-notice`, `automations.overlap` and
 `automations.posts` / `automations.post`, Test it `automation.test`,
 `automation.get-code`, `automation.dry-run`, preview `automation.preview`.
 
+On the Torerone brand only, Automations also shows video keyword triggers
+(`videotriggers`): Step 1 `videotriggers.step1` with tabs
+`videotriggers.tab.<upcoming|scheduled|previous>` and the calendar's own cards
+`videotriggers.card.<postId>` (role radio), Step 2 `videotriggers.step2`
+(`videotriggers.keyword`, `videotriggers.platform.<instagram|tiktok|youtube|x>`,
+`videotriggers.formlink`, `videotriggers.copy`, `videotriggers.message`,
+`videotriggers.insert-link`, `videotriggers.append`, `videotriggers.save`),
+Step 3 `videotriggers.step3` (`videotriggers.try`, `videotriggers.test`,
+`videotriggers.results`), and the list's platform filter
+`automations.platform.<instagram|tiktok|youtube|x>`. Other brands never render
+any of it.
+
 The Inbox area (`dm-inbox`, with `data-state` loading, error, empty or ready)
 lists Instagram and Messenger threads (`dm-thread-<threadId>`) and polls every
 4 seconds while the page is visible. The open conversation is `dm-thread`

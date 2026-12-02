@@ -3,7 +3,7 @@
  * only on his own brand. There is no own-brand flag on a client, so the brand
  * name decides; every client brand keeps a calendar without it.
  */
-export const isOwnBrand = (name: string | null | undefined): boolean => name?.trim().toLowerCase() === "torerone";
+export { isOwnBrand } from "@toreroflow/core";
 
 /** The local calendar day as YYYY-MM-DD, the key the server stores. */
 export const dayKey = (d: Date): string =>

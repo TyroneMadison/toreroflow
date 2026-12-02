@@ -1,4 +1,4 @@
-import { enqueue, getPrisma, reschedule } from "@toreroflow/db";
+import { bindPostTarget, enqueue, getPrisma, reschedule } from "@toreroflow/db";
 import {
   explainPublishFailure,
   QUOTA_DEFERRALS_MAX,
@@ -150,8 +150,16 @@ export async function confirmPublishing(zernio: ZernioProvider | null): Promise<
             publishedAt: new Date(),
             error: null,
             ...(mine?.url ? { remoteUrl: mine.url } : {}),
+            // The platform's own post id: keyword triggers linked to this video bind to it (J1).
+            ...(mine?.platformPostId ? { platformPostId: mine.platformPostId } : {}),
           },
         });
+        // Bind the keyword triggers linked to this calendar video (Torerone only, checked inside).
+        try {
+          await bindPostTarget(prisma, zernio, target.id);
+        } catch (error) {
+          console.error(`[worker] trigger bind failed for target ${target.id}:`, error);
+        }
         const siblings = await prisma.postTarget.findMany({ where: { postId: target.postId } });
         if (siblings.every((s) => s.status === "posted")) {
           await prisma.post.update({ where: { id: target.postId }, data: { status: "posted" } });

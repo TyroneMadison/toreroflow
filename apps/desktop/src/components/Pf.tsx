@@ -1,4 +1,4 @@
-export type PlatformId = "ig" | "tt" | "yt" | "sc" | "fb";
+export type PlatformId = "ig" | "tt" | "yt" | "sc" | "fb" | "x";
 
 /** Frosted-glass platform tile, e.g. <span class="pf sm ig"><svg><use href="#p-ig"/></svg></span> */
 export default function Pf({ p, size }: { p: PlatformId; size?: "xs" | "sm" | "lg" }) {

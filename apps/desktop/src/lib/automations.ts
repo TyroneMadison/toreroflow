@@ -89,14 +89,17 @@ export interface Filters {
   triggers: DmTrigger[];
   accountId: string | null;
   folder: string | null;
+  /** Torerone's keyword triggers (J1): Instagram, TikTok, YouTube, X. Empty: every platform. */
+  platforms: string[];
 }
-export const NO_FILTERS: Filters = { tab: "all", search: "", triggers: [], accountId: null, folder: null };
+export const NO_FILTERS: Filters = { tab: "all", search: "", triggers: [], accountId: null, folder: null, platforms: [] };
 
 export function matchesFilters(r: AutoRow, f: Filters, tabOverride?: StateTab): boolean {
   const tab = tabOverride ?? f.tab;
   if (tab !== "all" && rowState(r) !== tab) return false;
   if (f.triggers.length && !f.triggers.includes(rowTrigger(r))) return false;
   if (f.accountId && r.socialAccountId !== f.accountId) return false;
+  if (f.platforms.length && !f.platforms.includes(r.platform)) return false;
   if (f.folder && (r.source === "zernio" || r.folder !== f.folder)) return false;
   const s = f.search.trim().toLowerCase();
   if (s && !r.name.toLowerCase().includes(s) && !rowKeywords(r).some((k) => k.toLowerCase().includes(s))) return false;

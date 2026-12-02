@@ -224,6 +224,9 @@ export default function IconDefs() {
           fill="currentColor"
         />
       </symbol>
+      <symbol id="p-x" viewBox="0 0 24 24">
+        <path d="M18.901 1.153h3.68l-8.04 9.19L24 22.846h-7.406l-5.8-7.584-6.638 7.584H.474l8.6-9.83L0 1.154h7.594l5.243 6.932ZM17.61 20.644h2.039L6.486 3.24H4.298Z" fill="currentColor" transform="translate(3 3) scale(.75)" />
+      </symbol>
       <symbol id="p-fb" viewBox="0 0 24 24">
         <path
           d="M13.6 21v-6.9h2.3l.44-2.9H13.6V9.3c0-.84.4-1.66 1.7-1.66h1.3V5.16S15.4 4.95 14.3 4.95c-2.36 0-3.9 1.43-3.9 4.02v2.23H8.2v2.9h2.2V21z"

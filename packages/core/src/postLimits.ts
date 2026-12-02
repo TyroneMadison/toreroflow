@@ -55,6 +55,7 @@ const PLATFORM_NAME: Record<Platform, string> = {
   youtube: "YouTube",
   snapchat: "Snapchat",
   facebook: "Facebook",
+  x: "X",
 };
 
 export function checkCaption(platform: Platform, caption: string, opts: { photo?: boolean } = {}): CaptionCheck {

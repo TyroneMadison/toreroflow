@@ -1,0 +1,25 @@
+/* Phone: video keyword triggers (J1, Torerone only). One column, the
+   calendar's own phone cards stacked, 44px targets, 16px inputs, nothing
+   wider than the screen at 360px. */
+@media (max-width:768px){
+  .vt.ph{margin-bottom:14px}
+  .vt.ph .vt-grid,.vt.ph .vt-grid.one{grid-template-columns:minmax(0,1fr)}
+  .vt.ph .vt-grid>.vt-step:first-child{grid-column:auto}
+  .vt.ph .vt-step{padding:16px;gap:12px}
+  .vt.ph .vt-tools{flex-direction:column;align-items:stretch}
+  .vt.ph .vt-search{min-width:0}
+  .vt.ph .vt-cards.ph{display:flex;flex-direction:column;gap:10px;max-height:none;overflow:visible;padding:0;margin:0}
+  .vt.ph .vt-pick{min-height:44px;cursor:pointer}
+  .vt.ph .vt-pick.on{box-shadow:0 0 0 2px #FA614B,0 0 0 5px rgba(250,97,75,.22)}
+  .vt.ph .vt-chosen .vt-pick{max-width:none}
+  .vt.ph .vt-sel{top:auto;bottom:10px;right:10px}
+  .vt.ph .vt-chip{min-height:44px;padding:0 14px 0 10px;font-size:13px}
+  .vt.ph .vt-copyrow{gap:8px}
+  .vt.ph .vt-copy{min-height:44px;min-width:92px}
+  .vt.ph input,.vt.ph textarea{font-size:16px}
+  .vt.ph .au-vars .ibx-btn{min-height:44px;height:auto;padding:0 12px}
+  .vt.ph .vt-save .mb-btn,.vt.ph .au-try .mb-btn{min-height:44px}
+  .vt.ph .vt-save{flex-wrap:wrap}
+  .vt.ph .au-optrow{min-height:56px}
+  .vt.ph .vt-phone{padding:14px;border-radius:22px}
+}
