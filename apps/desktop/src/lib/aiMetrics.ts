@@ -78,7 +78,7 @@ export function handoffSummary(s: Pick<DmAiSettings, "handoffTopics" | "handoffW
 
 /** "7 sources, key saved, email tyrone@torerone.com" (the Live sources row). */
 export function sourcesSummary(b: Pick<DmAiBrandView, "sources" | "hasSourceKey" | "contactEmail">): string {
-  if (!b.sources.length) return "None: answers from the notes only";
+  if (!b.sources.length) return b.contactEmail ? `No sources, email ${b.contactEmail}` : "None: answers from the notes only";
   return [plural(b.sources.length, "source"), ...(b.hasSourceKey ? ["key saved"] : []), ...(b.contactEmail ? [`email ${b.contactEmail}`] : [])].join(", ");
 }
 

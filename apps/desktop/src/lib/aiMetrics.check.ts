@@ -58,7 +58,8 @@ eq(handoffSummary(s), "Prices and discounts, refunds and money back, complaints,
 const src = (n: number) => Array.from({ length: n }, () => ({ kind: "page" as const, url: "https://x.test/a" }));
 eq(sourcesSummary({ sources: src(7), hasSourceKey: true, contactEmail: "team@sample.test" }), "7 sources, key saved, email team@sample.test", "Live sources row");
 eq(sourcesSummary({ sources: src(1), hasSourceKey: false, contactEmail: null }), "1 source", "one source, nothing else");
-eq(sourcesSummary({ sources: [], hasSourceKey: true, contactEmail: "team@sample.test" }), "None: answers from the notes only", "no sources: notes only");
+eq(sourcesSummary({ sources: [], hasSourceKey: true, contactEmail: "team@sample.test" }), "No sources, email team@sample.test", "no sources: the saved email still shows");
+eq(sourcesSummary({ sources: [], hasSourceKey: false, contactEmail: null }), "None: answers from the notes only", "no sources: notes only");
 
 const acct = (patch: Partial<DmAiAccountView>, set: Record<string, unknown> = {}): DmAiAccountView => ({
   accountId: "a",

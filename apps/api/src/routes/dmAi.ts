@@ -248,10 +248,15 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
     if (!client) return reply.status(404).send({ error: "client not found" });
     const { sources, sourceKey, anthropicKey, ...rest } = patch;
     const enc = (v: string | null | undefined) => (v === undefined ? undefined : v === null ? null : encryptSecret(v));
+    // The source key belongs to the sites it was saved for: a source on a new site drops it until it is pasted again.
+    const origin = (u: string) => new URL(u).origin;
+    const before = await brandRow(client.id);
+    const known = new Set(dmAiBrandOf(before, decryptSecret).sources.map((s) => origin(s.url)));
+    const newSite = !!sources && !!before?.sourceKeyEnc && sourceKey === undefined && sources.some((s) => s.kind !== "page" && !known.has(origin(s.url)));
     const data = {
       ...rest,
       ...(sources ? { sources: sources as unknown as Prisma.InputJsonValue } : {}),
-      sourceKeyEnc: enc(sourceKey),
+      sourceKeyEnc: newSite ? null : enc(sourceKey),
       anthropicKeyEnc: enc(anthropicKey),
       updatedById: await actingUserId(request),
     };

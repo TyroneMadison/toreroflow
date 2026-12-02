@@ -3,13 +3,14 @@
 // ranges, failed sources, the cap), the links it may send, the fail-safe for a
 // source that is down, opt-out, the disclosure line, and the one-minute cache.
 import assert from "node:assert/strict";
-import { dmAiOptOut } from "./dmAi";
+import { dmAiOptOut, dmAiSettingsOf } from "./dmAi";
 import {
   clearDmKnowledgeCache,
   dmAiBrandOf,
   dmAiBrandPatchSchema,
   dmAiBrandViewOf,
   dmAiDisclosureText,
+  dmAiTurn,
   fetchDmKnowledge,
   knowledgeBlock,
   knowledgeGap,
@@ -134,13 +135,13 @@ const fleet = res(
   true,
   "Fleet and availability",
 );
-const block = knowledgeBlock([fleet, res("promos", null, false, "Specials and promo codes"), res("articles", { url: "https://dudrents.com/blog", posts: [{ title: "x".repeat(9000) }] }, true, "Articles")]);
+const block = knowledgeBlock([fleet, res("promos", null, false, "Specials and promo codes"), res("articles", { url: "https://dudrents.com/blog", posts: [{ title: "x".repeat(13000) }] }, true, "Articles")]);
 assert.match(block, /^LIVE SOURCE: Fleet and availability \(from https:\/\/dudrents\.com\/fleet\)$/m);
 assert.match(block, /^- Lamborghini Urus \(urus\): \$899\/day\. Available now\. Open in the next 30 days: 2026-12-03 to 2026-12-05, 2026-12-08, 2026-12-10 to 2026-12-11\. Book: https:\/\/dudrents\.com\/fleet\/urus$/m);
 assert.match(block, /^- Rolls-Royce Ghost \(ghost\): \$1299\/day\. Out on a rental, free from 2026-12-09\. Open in the next 30 days: none\. Book: https:\/\/dudrents\.com\/fleet\/ghost$/m);
 assert.match(block, /^LIVE SOURCE: Specials and promo codes: could not be read just now\.$/m);
 const articles = block.split("LIVE SOURCE: Articles")[1]!;
-assert.ok(articles.length < 8200 && articles.includes("...(cut)"), "other sources are capped at 8000 characters");
+assert.ok(articles.length < 12200 && articles.includes("...(cut)"), "other sources are capped at 12000 characters");
 assert.doesNotMatch(block, DASH);
 
 // ---- 6. the links a reply may carry ----
@@ -234,6 +235,53 @@ reply = async () => {
 const refused = (await fetchDmKnowledge("c1", one, { now: t0, fetchImpl: fakeFetch })).results[0]!;
 assert.equal(refused.error, "could not connect");
 assert.equal((await fetchDmKnowledge("c1", { ...b, sources: [] }, { now: t0, fetchImpl: fakeFetch })).results.length, 0);
+clearDmKnowledgeCache();
+
+// ---- 11. review fixes: redirects, web pages, phones, the agency guard, prices with sources ----
+reply = async () => new Response(null, { status: 302, headers: { location: "http://169.254.169.254/" } });
+hits = [];
+const moved = (await fetchDmKnowledge("c9", { ...b, sources: [b.sources[0]!] }, { now: t0, fetchImpl: fakeFetch, fresh: true })).results[0]!;
+assert.equal(moved.error, "redirected", "a redirect is never followed");
+reply = async () => new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+hits = [];
+await fetchDmKnowledge("c9", { ...b, sources: [{ kind: "page", url: "https://elsewhere.example/info.json" }] }, { now: t0, fetchImpl: fakeFetch, fresh: true });
+assert.equal(hits[0]!.auth, null, "a web page source never gets the key");
+assert.equal(scrubKnowledge("Call +44 20 7946 0958 or +49 151 23456789"), "Call [removed] or [removed]", "international numbers too");
+assert.deepEqual(scrubKnowledge({ oncePerCustomer: true, customerName: "Ana" }), { oncePerCustomer: true }, "the promo rule survives, a name does not");
+const guides = res("articles", { url: "https://dudrents.com/blog", articles: Array.from({ length: 50 }, (_, i) => ({ title: `Guide ${i} about renting an exotic car in Miami for a weekend`, summary: "x".repeat(160), url: `https://dudrents.com/blog/guide-${i}`, topic: "Occasions" })) });
+const guideBlock = knowledgeBlock([guides]);
+assert.ok(guideBlock.includes("https://dudrents.com/blog/guide-49") && !guideBlock.includes("(cut)"), "all 50 guides fit, one line each");
+
+const turnSettings = dmAiSettingsOf({ enabled: true, handoffTopics: ["price", "custom", "person"] });
+const turnBrand = dmAiBrandOf(null, (x) => x);
+const turn = (text: string, extra: Partial<typeof turnBrand> = {}, answer = { action: "reply", bubbles: ["Sure."], stage: "engaged", note: "", reason: "" }) => {
+  let system = "";
+  return dmAiTurn({
+    clientId: "turn", brandName: "Dud Rents", handle: "dud.rents_", channel: "Instagram", settings: turnSettings, brand: { ...turnBrand, disclose: false, ...extra },
+    text, transcript: `THEM: ${text}`, now: t0, timeZone: "America/New_York", rules: true,
+    write: async (sys) => ((system = sys), { text: JSON.stringify(answer), refused: false }),
+    needsDisclosure: () => false, fetchImpl: fakeFetch,
+  }).then((r) => ({ r, system: () => system }));
+};
+reply = async () => new Response(JSON.stringify({ url: "https://dudrents.com/fleet", cars: [] }), { status: 200, headers: { "content-type": "application/json" } });
+const withSources = { sources: [{ kind: "fleet" as const, url: "https://dudrents.biz/api/bot/fleet-availability" }] };
+assert.equal((await turn("How much is the Urus this weekend?")).r.step, "rule", "no sources: the price topic hands off");
+const priced = await turn("How much is the Urus this weekend?", withSources);
+assert.equal(priced.r.step, "model", "with live sources the listed rates are answered");
+assert.doesNotMatch(priced.system(), /handoff" for prices and discounts/, "the prompt drops the price topic with sources");
+assert.equal((await turn("Can you knock some off?", withSources)).r.step, "rule", "a custom deal still hands off");
+assert.equal((await turn("Is it negotiable?", withSources)).r.step, "rule", "negotiable");
+const emailOnly = await turn("how do I email you?", { contactEmail: "tyrone@torerone.com" });
+assert.match(emailOnly.system(), /give exactly tyrone@torerone\.com/, "the email alone reaches the prompt");
+const okEmail = await turn("email?", { contactEmail: "tyrone@torerone.com" }, { action: "reply", bubbles: ["Email us at tyrone@torerone.com"], stage: "engaged", note: "", reason: "" });
+assert.equal(okEmail.r.step === "model" && okEmail.r.decision.action, "reply", "the contact email is not the agency");
+for (const said of ["This page is run by Torerone.", "Tyrone will text you back.", "Built on Toreroflow."]) {
+  const named = await turn("who runs this?", { contactEmail: "tyrone@torerone.com" }, { action: "reply", bubbles: [said], stage: "engaged", note: "", reason: "" });
+  assert.equal(named.r.step === "model" && named.r.decision.action, "handoff", `agency named: ${said}`);
+}
+for (const t of ["Unsubscribe me", "Stop sending me messages", "stop sending messages", "stop spamming me", "take me off your list", "opt me out", "stop it please", "quit messaging me", "STOP STOP", "Stop pls", "stop now", "stop dm'ing me"]) {
+  assert.equal(dmAiOptOut(t), true, `opt-out variant: ${t}`);
+}
 clearDmKnowledgeCache();
 
 console.log("dmAiKnowledge.check: ok");

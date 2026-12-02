@@ -11,6 +11,7 @@ import {
   DM_STAGES,
   dmAiDisclosureText,
   type DmAiAccountView,
+  dmAiBrandPatchSchema,
   type DmAiBrandPatch,
   type DmAiBrandView,
   type DmAiOverview,
@@ -122,18 +123,20 @@ export default function AiReplies({ client, onOpenThread }: { client: ClientSumm
   // The brand-wide switch: every account of the brand on or off, one toast.
   const power = async (on: boolean) => {
     setPowerBusy(true);
-    try {
-      const rs = await Promise.all(
-        (data?.accounts ?? []).filter((a) => a.settings.enabled !== on).map((a) => api.put<{ account: DmAiAccountView }>(`/clients/${client.id}/dm/ai/${a.accountId}`, { enabled: on })),
-      );
-      setData((d) => d && { ...d, accounts: d.accounts.map((x) => rs.find((r) => r.account.accountId === x.accountId)?.account ?? x) });
+    // Every account settles before anything is shown, so a failed one never races the others.
+    const rs = await Promise.allSettled(
+      (data?.accounts ?? []).filter((a) => a.settings.enabled !== on).map((a) => api.put<{ account: DmAiAccountView }>(`/clients/${client.id}/dm/ai/${a.accountId}`, { enabled: on })),
+    );
+    const done = rs.flatMap((r) => (r.status === "fulfilled" ? [r.value.account] : []));
+    const failed = rs.find((r): r is PromiseRejectedResult => r.status === "rejected");
+    setData((d) => d && { ...d, accounts: d.accounts.map((x) => done.find((a) => a.accountId === x.accountId) ?? x) });
+    if (failed) {
+      toast.fail("Could not change every account", failed.reason);
+      await load();
+    } else {
       toast.success(on ? `AI replies are on for every ${client.name} account.` : `AI replies are off for every ${client.name} account.`);
-    } catch (e) {
-      toast.fail("Could not change it", e);
-      void load();
-    } finally {
-      setPowerBusy(false);
     }
+    setPowerBusy(false);
   };
   const kill = async (stopped: boolean) => {
     try {
@@ -246,7 +249,8 @@ export default function AiReplies({ client, onOpenThread }: { client: ClientSumm
   const answerRows: Array<{ id: Exclude<Editor, "test" | null>; icon: string; b: string; s: string }> = s
     ? [
         { id: "knows", icon: "i-bulb", b: "What the AI knows", s: knowsSummary(s, isPhone) },
-        { id: "sources", icon: "i-globe", b: "Live sources", s: sourcesSummary(data.brand) },
+        // Missing on older servers: the row waits for the update.
+        ...(data.brand ? [{ id: "sources" as const, icon: "i-globe", b: "Live sources", s: sourcesSummary(data.brand) }] : []),
         { id: "timing", icon: "i-clock", b: "Reply timing", s: s.mode === "autopilot" ? delaySummary(s, isPhone) : "Drafts only: a person sends each reply" },
         { id: "never", icon: "i-shield", b: "Never auto-reply to", s: neverSummary(data.never, isPhone) },
         { id: "handoff", icon: "i-hand", b: "When it hands off", s: handoffSummary(s) },
@@ -254,13 +258,17 @@ export default function AiReplies({ client, onOpenThread }: { client: ClientSumm
     : [];
 
   const editor = editing === "sources" ? (
-    <SourcesDialog
+    data.brand && <SourcesDialog
       phone={isPhone}
       clientId={client.id}
       brandName={client.name}
       brand={data.brand}
       viewer={viewer}
-      onSaved={(brand) => setData((d) => d && { ...d, brand })}
+      onSaved={(brand) => {
+        setData((d) => d && { ...d, brand });
+        // "configured" can change with the brand's own Claude key.
+        void load();
+      }}
       onClose={() => setEditing(null)}
     />
   ) : editing && acct && (
@@ -442,7 +450,7 @@ export default function AiReplies({ client, onOpenThread }: { client: ClientSumm
             <span key={a.accountId} className={`wa-atog${a.settings.enabled ? "" : " off"}`} title={a.settings.enabled ? (a.settings.mode === "autopilot" ? "Sends on its own" : "Drafts only") : "Off"}>
               <Pf p={PF_ID[a.platform]} size="sm" />
               {label(a)}
-              <Switch on={a.settings.enabled} label={`AI replies for ${label(a)}`} disabled={viewer} onChange={(v) => toggle(a, v)} />
+              <Switch on={a.settings.enabled} label={`AI replies for ${label(a)}`} disabled={viewer || powerBusy} onChange={(v) => toggle(a, v)} />
             </span>
           ))}
         </div>
@@ -1078,6 +1086,16 @@ function KeyField({ phone, saved, last4, v, set, viewer, label, placeholder }: {
 
 type SourceCheck = { kind: string; label: string; url: string; ok: boolean; error: string | null; count: number | null };
 
+/** The Live sources fields by their API names, for a message that says which one is wrong. */
+const FIELD_NAMES: Record<string, string> = {
+  sources: "Source address",
+  sourceHeader: "Header name",
+  sourceKey: "Source key",
+  contactEmail: "Contact email",
+  discloseText: "Assistant line",
+  anthropicKey: "Claude API key",
+};
+
 function SourcesDialog({ phone, clientId, brandName, brand, viewer, onSaved, onClose }: { phone: boolean; clientId: string; brandName: string; brand: DmAiBrandView; viewer: boolean; onSaved(b: DmAiBrandView): void; onClose(): void }) {
   const toast = useToast();
   const [sources, setSources] = useState<DmAiSource[]>(brand.sources);
@@ -1108,11 +1126,19 @@ function SourcesDialog({ phone, clientId, brandName, brand, viewer, onSaved, onC
     const was: Record<string, unknown> = { sources: brand.sources, sourceHeader: brand.sourceHeader, contactEmail: brand.contactEmail, disclose: brand.disclose, discloseText: brand.discloseText };
     const patch = Object.fromEntries(Object.entries(next).filter(([k, v]) => v !== undefined && JSON.stringify(v) !== JSON.stringify(was[k])));
     if (!Object.keys(patch).length) return onClose();
+    // The server's own rules, checked here so the message names the field.
+    const valid = dmAiBrandPatchSchema.safeParse(patch);
+    if (!valid.success) {
+      const issue = valid.error.issues[0]!;
+      return toast.fail("Could not save", new Error(`${FIELD_NAMES[String(issue.path[0])] ?? "A field"}: ${issue.message}`));
+    }
     setBusy(true);
     try {
       const r = await api.put<{ brand: DmAiBrandView }>(`/clients/${clientId}/dm/ai/brand`, patch);
       onSaved(r.brand);
-      toast.success("Live sources saved. The next reply uses them.");
+      if (brand.hasSourceKey && !r.brand.hasSourceKey && patch.sourceKey === undefined) {
+        toast.success("Live sources saved. A source is on a new site, so the source key was removed: paste it again to send it there.");
+      } else toast.success("Live sources saved. The next reply uses them.");
       setBusy(false);
       onClose();
     } catch (e) {

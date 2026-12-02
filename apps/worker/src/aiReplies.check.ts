@@ -84,7 +84,9 @@ fake("dmMessage", {
       .sort((a, b) => b.sentAt - a.sentAt)
       .slice(0, take),
   findFirst: async ({ where }: Row) =>
-    db.messages.filter((m) => m.threadId === where.threadId && m.direction === where.direction && (!where.sentAt || m.sentAt > where.sentAt.gt)).sort((a, b) => b.sentAt - a.sentAt)[0] ?? null,
+    db.messages
+      .filter((m) => m.threadId === where.threadId && m.direction === where.direction && (!where.sentAt || m.sentAt > where.sentAt.gt) && !(where.NOT?.text?.in ?? []).includes(m.text))
+      .sort((a, b) => b.sentAt - a.sentAt)[0] ?? null,
   upsert: async ({ where, create }: Row) => {
     const had = db.messages.find((m) => m.threadId === where.threadId_externalId.threadId && m.externalId === where.threadId_externalId.externalId);
     if (had) return had;
@@ -453,8 +455,10 @@ const sent = (d: Row, s: number) => {
 };
 sent(first, 0);
 said("And Saturdays?", 100);
+// A busy tick stored one of its own bubbles 90 s after the draft's sentAt: still the AI, not a person.
+db.messages.push({ id: id("m"), threadId: tdisc.id, externalId: id("mid.late"), direction: "out", text: "Hi! We are open 7 AM to 8 PM.", status: "sent", sentAt: at(90), unsentAt: null, attachments: null });
 const second = await draftThread(tdisc.id, "auto", at(200));
-assert.deepEqual(second!.bubbles, ["Hi! We are open 7 AM to 8 PM."], "not on the second reply");
+assert.deepEqual(second!.bubbles, ["Hi! We are open 7 AM to 8 PM."], "not on the second reply, even with a late own bubble");
 sent(second!, 200);
 db.messages.push({ id: id("m"), threadId: tdisc.id, externalId: id("mid.team"), direction: "out", text: "Hey, it's Dud", status: "sent", sentAt: at(400), unsentAt: null, attachments: null });
 said("Thanks Dud, one more thing", 500);

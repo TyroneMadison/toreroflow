@@ -178,7 +178,9 @@ async function readSource(s: DmAiSource, headers: Record<string, string>, fetchI
   const base = { kind: s.kind, url: s.url, label: DM_AI_SOURCE_INFO[s.kind].label, fetchedAt: now };
   const fail = (error: string): DmKnowledgeResult => ({ ...base, ok: false, error, data: null });
   try {
-    const res = await fetchImpl(s.url, { headers: { Accept: "application/json", ...headers }, signal: AbortSignal.timeout(timeoutMs) });
+    // Never follow a redirect: the key would go wherever it points, and so would the read.
+    const res = await fetchImpl(s.url, { headers: { Accept: "application/json", ...headers }, redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
+    if (res.status >= 300 && res.status < 400) return fail("redirected");
     if (!res.ok) return fail(`HTTP ${res.status}`);
     if (!/json/i.test(res.headers.get("content-type") ?? "")) return fail("not JSON");
     if (Number(res.headers.get("content-length") ?? 0) > MAX_BYTES) return fail("too large");
@@ -208,7 +210,8 @@ export async function fetchDmKnowledge(
       const key = `${clientId}|${s.kind}|${s.url}`;
       const hit = cache.get(key);
       if (!opts.fresh && hit && now.getTime() - hit.fetchedAt.getTime() < CACHE_MS) return hit;
-      const r = await readSource(s, headers, opts.fetchImpl ?? fetch, opts.timeoutMs ?? 6000, now);
+      // A web page source never gets the key: it is for the brand's own JSON sources.
+      const r = await readSource(s, s.kind === "page" ? {} : headers, opts.fetchImpl ?? fetch, opts.timeoutMs ?? 6000, now);
       cache.set(key, r);
       return r;
     }),
@@ -221,13 +224,14 @@ export async function fetchDmKnowledge(
 // ---------------------------------------------------------------------------
 
 const PRIVATE_KEY =
-  /(revenue|financ|payout|commission|profit|earning|ledger|invoice|payment|owed|partner|split|investor|owner|cost|vin|plate|licen[cs]e|mileage|customer|renter|guest_?name|driver_?name|phone|email|address|birth|dob|token|secret|password|api_?key|ssn)/i;
+  /(revenue|financ|payout|commission|profit|earning|ledger|invoice|payment|owed|partner|split|investor|owner|cost|vin|plate|licen[cs]e|mileage|(?<!per)customer|renter|guest_?name|driver_?name|phone|email|address|birth|dob|token|secret|password|api_?key|ssn)/i;
 const EMAIL_RE = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi;
 const PHONE_RE = /(?<![\w-])(?:\+?1[\s.-]?)?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}(?![\w-])/g;
+const INTL_PHONE_RE = /\+\d{1,3}[\s().-]?(?:\d[\s().-]?){6,13}\d/g;
 
 /** A copy without private keys, and with emails and phone numbers inside text removed. */
 export function scrubKnowledge(value: unknown): unknown {
-  if (typeof value === "string") return value.replace(EMAIL_RE, "[removed]").replace(PHONE_RE, "[removed]");
+  if (typeof value === "string") return value.replace(EMAIL_RE, "[removed]").replace(INTL_PHONE_RE, "[removed]").replace(PHONE_RE, "[removed]");
   if (Array.isArray(value)) return value.map(scrubKnowledge);
   if (value && typeof value === "object") {
     return Object.fromEntries(Object.entries(value).filter(([k]) => !PRIVATE_KEY.test(k)).map(([k, v]) => [k, scrubKnowledge(v)]));
@@ -266,7 +270,15 @@ function fleetLines(d: Obj): string[] {
   });
 }
 
-const BLOCK_CAP = 8000;
+const BLOCK_CAP = 12000;
+
+/** Guides as one line each (title, topic, link), so all 50 fit. */
+function articleLines(d: Obj): string[] {
+  return (d.articles as unknown[]).map((a) => {
+    const x = obj(a);
+    return `- ${x.title}${x.topic ? ` (${x.topic})` : ""}: ${x.url}`;
+  });
+}
 
 /** The live sources as plain text: one line per car for the fleet, compact JSON for the rest. */
 export function knowledgeBlock(results: DmKnowledgeResult[]): string {
@@ -277,6 +289,7 @@ export function knowledgeBlock(results: DmKnowledgeResult[]): string {
       const d = obj(data);
       const head = `LIVE SOURCE: ${r.label} (from ${typeof d.url === "string" ? d.url : r.url})`;
       if (Array.isArray(d.cars)) return `${head}\n${fleetLines(d).join("\n")}`;
+      if (Array.isArray(d.articles)) return `${head}\n${articleLines(d).join("\n")}`;
       const json = JSON.stringify(data) ?? "null";
       return `${head}\n${json.length > BLOCK_CAP ? `${json.slice(0, BLOCK_CAP)} ...(cut)` : json}`;
     })
@@ -310,7 +323,12 @@ export function knowledgeGap(text: string | null | undefined, results: DmKnowled
 // ---------------------------------------------------------------------------
 
 export const DM_AI_OPT_OUT_WHY = "They asked not to be messaged";
-const AGENCY_RE = /tyrone\s+madison|toreroflow/i;
+const AGENCY_RE = /\b(tyrone|torerone|toreroflow)\b/i;
+/** The reply names the agency or its people, the brand's own contact email aside. */
+const namesAgency = (bubbles: string[], email: string | null): boolean => {
+  const text = bubbles.join("\n");
+  return AGENCY_RE.test(email ? text.split(email).join(" ") : text);
+};
 
 export interface DmAiTurnInput<W extends { text: string; refused: boolean }> {
   clientId: string;
@@ -346,20 +364,23 @@ export type DmAiTurn<W> =
  */
 export async function dmAiTurn<W extends { text: string; refused: boolean }>(i: DmAiTurnInput<W>): Promise<DmAiTurn<W>> {
   if (i.rules && dmAiOptOut(i.text)) return { step: "optout", reason: DM_AI_OPT_OUT_WHY, sources: [] };
-  const rule = i.rules ? dmAiHandoffMatch(i.text, i.settings) : null;
+  // With live sources, listed prices are answered from them: the price topic stays out, custom deals still hand off.
+  const ruleSettings = i.brand.sources.length ? { ...i.settings, handoffTopics: i.settings.handoffTopics.filter((t) => t !== "price") } : i.settings;
+  const rule = i.rules ? dmAiHandoffMatch(i.text, ruleSettings) : null;
   if (rule) return { step: "rule", reason: rule.why, sources: [] };
   const sources = i.brand.sources.length ? (await fetchDmKnowledge(i.clientId, i.brand, { now: i.now, fetchImpl: i.fetchImpl })).results : [];
   const gap = knowledgeGap(i.text, sources);
   if (gap) return { step: "gap", reason: `${gap.why}, so the team should answer`, sources };
   const links = knowledgeLinks(sources);
-  const k: DmAiPromptKnowledge | undefined = sources.length
+  // A contact email alone still brings the email, privacy and agency rules.
+  const k: DmAiPromptKnowledge | undefined = sources.length || i.brand.contactEmail
     ? { now: i.now, timeZone: i.timeZone, block: knowledgeBlock(sources), failed: sources.filter((r) => !r.ok).map((r) => r.label), contactEmail: i.brand.contactEmail, links }
     : undefined;
   const written = await i.write(dmAiSystemPrompt(i.brandName, i.handle, i.settings, i.channel, k), i.transcript, i.brand.anthropicKey ?? undefined);
   let decision: DmAiDecision = written.refused
     ? { action: "handoff", bubbles: [], stage: i.stage ?? "engaged", note: "", reason: "The AI declined to answer this chat" }
     : readDmAiDecision(written.text, i.settings, links);
-  if (decision.action === "reply" && AGENCY_RE.test(decision.bubbles.join("\n"))) decision = { ...decision, action: "handoff", bubbles: [], reason: "The reply named the agency" };
+  if (decision.action === "reply" && namesAgency(decision.bubbles, i.brand.contactEmail)) decision = { ...decision, action: "handoff", bubbles: [], reason: "The reply named the agency" };
   if (decision.action === "reply" && i.brand.disclose && (await i.needsDisclosure())) {
     decision = { ...decision, bubbles: [dmAiDisclosureText(i.brandName, i.brand.discloseText), ...decision.bubbles] };
   }

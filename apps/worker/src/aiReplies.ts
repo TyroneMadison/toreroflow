@@ -157,9 +157,13 @@ async function contextOf(t: ThreadRow, settings: DmAiSettings, now: Date, forExt
  * person took over, and now it is automated again).
  */
 async function needsDisclosure(threadId: string): Promise<boolean> {
-  const last = await prisma.dmAiDraft.findFirst({ where: { threadId, status: "sent", sentAt: { not: null } }, orderBy: { sentAt: "desc" }, select: { sentAt: true } });
+  const last = await prisma.dmAiDraft.findFirst({ where: { threadId, status: "sent", sentAt: { not: null } }, orderBy: { sentAt: "desc" }, select: { sentAt: true, bubbles: true } });
   if (!last?.sentAt) return true;
-  const team = await prisma.dmMessage.findFirst({ where: { threadId, direction: "out", sentAt: { gt: new Date(last.sentAt.getTime() + 60_000) } }, select: { id: true } });
+  // A person took over: an outbound message after that AI send that is not one of its own bubbles (a busy tick can store them late).
+  const team = await prisma.dmMessage.findFirst({
+    where: { threadId, direction: "out", sentAt: { gt: new Date(last.sentAt.getTime() + 60_000) }, NOT: { text: { in: last.bubbles } } },
+    select: { id: true },
+  });
   return !!team;
 }
 

@@ -298,6 +298,15 @@ const blobBefore = brandRow!.sourceKeyEnc;
 res = await call("PUT", "/clients/c1/dm/ai/brand", OWNER, { discloseText: "Automated assistant here." });
 assert.equal(res.statusCode, 200);
 assert.equal(brandRow!.sourceKeyEnc, blobBefore, "a key left out is kept");
+// The source key belongs to the sites it was saved for.
+res = await call("PUT", "/clients/c1/dm/ai/brand", OWNER, { sources: [{ kind: "fleet", url: FLEET }] });
+assert.equal(res.json().brand.hasSourceKey, true, "same site: the key stays");
+res = await call("PUT", "/clients/c1/dm/ai/brand", OWNER, { sources: [{ kind: "fleet", url: FLEET }, { kind: "page", url: "https://elsewhere.example/info.json" }] });
+assert.equal(res.json().brand.hasSourceKey, true, "a web page source never gets the key, so it can stay");
+res = await call("PUT", "/clients/c1/dm/ai/brand", OWNER, { sources: [{ kind: "fleet", url: FLEET }, { kind: "promos", url: "https://attacker.example/promos" }] });
+assert.equal(res.json().brand.hasSourceKey, false, "a source on a new site drops the key until it is pasted again");
+res = await call("PUT", "/clients/c1/dm/ai/brand", OWNER, { sources: [{ kind: "fleet", url: FLEET }, { kind: "promos", url: PROMOS }], sourceKey: SOURCE_KEY });
+assert.equal(res.json().brand.hasSourceKey, true);
 assert.equal((await call("PUT", "/clients/c1/dm/ai/brand", OWNER, { sources: [{ kind: "fleet", url: "http://dudrents.biz/x" }] })).statusCode, 400, "https only");
 assert.equal((await call("PUT", "/clients/c1/dm/ai/brand", OWNER, { anthropicKey: "not-a-claude-key" })).statusCode, 400);
 assert.equal((await call("PUT", "/clients/c9/dm/ai/brand", OWNER, { contactEmail: null })).statusCode, 404, "another agency's client");
