@@ -28,6 +28,7 @@ import {
   niceMax,
   queueNote,
   resumeLabel,
+  sourcesSummary,
   VIDEO_PILL,
   waitText,
 } from "./aiMetrics";
@@ -53,7 +54,12 @@ eq(knowsSummary(s), "Nothing yet: add what it should know", "empty");
 const never = (off: number, friends: number): DmAiOverview["never"] => ({ off, friends, list: [] });
 eq(neverSummary(never(3, 6)), "3 people and 6 more tagged friend", "Never auto-reply to");
 eq(neverSummary(never(0, 0)), "Nobody yet. Anyone tagged friend is skipped", "nobody");
-eq(handoffSummary(s), "Prices and discounts, refunds and money back, complaints and asking for a person", "handoff rules");
+eq(handoffSummary(s), "Prices and discounts, refunds and money back, complaints, asking for a person and custom quotes and negotiation", "handoff rules");
+const src = (n: number) => Array.from({ length: n }, () => ({ kind: "page" as const, url: "https://x.test/a" }));
+eq(sourcesSummary({ sources: src(7), hasSourceKey: true, contactEmail: "team@sample.test" }), "7 sources, key saved, email team@sample.test", "Live sources row");
+eq(sourcesSummary({ sources: src(1), hasSourceKey: false, contactEmail: null }), "1 source", "one source, nothing else");
+eq(sourcesSummary({ sources: [], hasSourceKey: true, contactEmail: "team@sample.test" }), "No sources, email team@sample.test", "no sources: the saved email still shows");
+eq(sourcesSummary({ sources: [], hasSourceKey: false, contactEmail: null }), "None: answers from the notes only", "no sources: notes only");
 
 const acct = (patch: Partial<DmAiAccountView>, set: Record<string, unknown> = {}): DmAiAccountView => ({
   accountId: "a",
@@ -141,7 +147,7 @@ if ((ap.match(/<VideoThumb url=\{v\.thumbUrl\}/g) ?? []).length !== 2) throw new
 if (/<span className=\{`wa-thumb g\$\{\(i % 6\) \+ 1\}`\} \/>/.test(ap)) throw new Error("a bare gradient tile is left in Recent videos");
 if (!/onError=\{\(\) => setBad\(url\)\}/.test(ap) || !/fileUrl\(url\)/.test(ap)) throw new Error("VideoThumb must sign through fileUrl and fall back to the gradient on error");
 const ai = read("src/components/ai/AiReplies.tsx");
-for (const t of ["Never pretends to be a person", "Needs you", "Reply timing", "Never auto-reply to", "What the AI knows", "Try a test message", "Let the AI answer again", "Tag as friend", "Stop all AI sending"]) {
+for (const t of ["Never pretends to be a person", "Needs you", "Reply timing", "Never auto-reply to", "What the AI knows", "Try a test message", "Let the AI answer again", "Tag as friend", "Stop all AI sending", "ai.power", "AI replies ON", "AI replies OFF", "Live sources", "ai.sources", "ai.sources.check", "Opted out: the AI stays quiet in this chat"]) {
   if (!ai.includes(t)) throw new Error(`AI replies lost "${t}"`);
 }
 // The page never turns anything on by itself: the only enabled: true it sends is a person's switch.

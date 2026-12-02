@@ -64,6 +64,7 @@ export * from "./automations";
 export * from "./triggers";
 export * from "./linkedin";
 export * from "./dmAi";
+export * from "./dmAiKnowledge";
 export * from "./dmMetrics";
 export * from "./ctaScan";
 export * from "./landing";

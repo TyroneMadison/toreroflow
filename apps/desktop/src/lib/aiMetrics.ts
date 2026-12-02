@@ -4,6 +4,7 @@ import {
   DM_METRIC_KEYS,
   DM_METRIC_LABEL,
   type DmAiAccountView,
+  type DmAiBrandView,
   type DmAiOverview,
   type DmAiQueueRow,
   type DmAiSettings,
@@ -73,6 +74,12 @@ export function handoffSummary(s: Pick<DmAiSettings, "handoffTopics" | "handoffW
   if (!names.length) return "Only when it is not sure";
   const list = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : names[0]!;
   return list.charAt(0).toUpperCase() + list.slice(1);
+}
+
+/** "7 sources, key saved, email tyrone@torerone.com" (the Live sources row). */
+export function sourcesSummary(b: Pick<DmAiBrandView, "sources" | "hasSourceKey" | "contactEmail">): string {
+  if (!b.sources.length) return b.contactEmail ? `No sources, email ${b.contactEmail}` : "None: answers from the notes only";
+  return [plural(b.sources.length, "source"), ...(b.hasSourceKey ? ["key saved"] : []), ...(b.contactEmail ? [`email ${b.contactEmail}`] : [])].join(", ");
 }
 
 export interface AiBand {

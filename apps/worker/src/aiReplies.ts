@@ -6,17 +6,18 @@ import {
   DM_AI_HISTORY,
   DM_AI_QUIET_MS,
   DM_WINDOW_MS,
+  dmAiBrandOf,
   dmAiDelayMs,
-  dmAiHandoffMatch,
   dmAiNoDraft,
   dmAiNoSend,
   dmAiSettingsOf,
-  dmAiSystemPrompt,
   dmAiTranscript,
-  readDmAiDecision,
+  dmAiTurn,
+  DM_AI_OPT_OUT_WHY,
   type DmAiContext,
   type DmAiLine,
   type DmAiSettings,
+  type DmStage,
 } from "@toreroflow/core";
 import { igSend, igTyping, InstagramError, previewOf, ZernioProvider } from "@toreroflow/publishers";
 import { markRevoked } from "./dm";
@@ -53,12 +54,14 @@ export interface AiWritten {
   outputTokens: number;
   refused: boolean;
 }
-export type AiWriter = (system: string, user: string) => Promise<AiWritten>;
+/** apiKey: the brand's own Claude key; without one the agency's ANTHROPIC_API_KEY. */
+export type AiWriter = (system: string, user: string, apiKey?: string) => Promise<AiWritten>;
 
 /** The model the repo writes captions and ideas with (SUGGESTIONS_MODEL). */
-async function claude(system: string, user: string): Promise<AiWritten> {
-  if (!env.ANTHROPIC_API_KEY) throw new Error("ANTHROPIC_API_KEY is not set, so the AI cannot write replies.");
-  const r = await new Anthropic({ apiKey: env.ANTHROPIC_API_KEY }).messages.create({
+async function claude(system: string, user: string, apiKey?: string): Promise<AiWritten> {
+  const key = apiKey || env.ANTHROPIC_API_KEY;
+  if (!key) throw new Error("ANTHROPIC_API_KEY is not set, so the AI cannot write replies.");
+  const r = await new Anthropic({ apiKey: key }).messages.create({
     model: env.COPY_MODEL,
     max_tokens: 2048,
     thinking: { type: "adaptive" },
@@ -106,7 +109,7 @@ const threadInclude = {
   dmAccount: {
     include: {
       aiSettings: true,
-      client: { select: { name: true, agencyId: true, providerProfileId: true } },
+      client: { select: { name: true, agencyId: true, providerProfileId: true, dmAiBrand: true } },
       socialAccount: { select: { handle: true, providerAccountId: true } },
     },
   },
@@ -146,6 +149,22 @@ async function contextOf(t: ThreadRow, settings: DmAiSettings, now: Date, forExt
     sentToday: await sentToday(a.id, now),
     timezone: env.BUSINESS_TIMEZONE,
   };
+}
+
+/**
+ * The automated-assistant line goes first when no AI reply was ever sent in
+ * this chat, or when the team wrote more than a minute after the last one (a
+ * person took over, and now it is automated again).
+ */
+async function needsDisclosure(threadId: string): Promise<boolean> {
+  const last = await prisma.dmAiDraft.findFirst({ where: { threadId, status: "sent", sentAt: { not: null } }, orderBy: { sentAt: "desc" }, select: { sentAt: true, bubbles: true } });
+  if (!last?.sentAt) return true;
+  // A person took over: an outbound message after that AI send that is not one of its own bubbles (a busy tick can store them late).
+  const team = await prisma.dmMessage.findFirst({
+    where: { threadId, direction: "out", sentAt: { gt: new Date(last.sentAt.getTime() + 60_000) }, NOT: { text: { in: last.bubbles } } },
+    select: { id: true },
+  });
+  return !!team;
 }
 
 const kindsOf = (attachments: Prisma.JsonValue): string[] =>
@@ -236,26 +255,40 @@ export async function draftThread(threadId: string, origin: "auto" | "request", 
     return finish({ status: "failed", reason: "The 24 hour reply window closed" });
   }
 
-  // A handoff rule: the team takes it, before the model sees a word.
-  const rule = origin === "auto" ? dmAiHandoffMatch(chat.lastIn.text, settings) : null;
-  if (rule) {
-    await prisma.dmThread.update({ where: { id: t.id }, data: { aiHandoffAt: now, aiHandoffReason: rule.why } });
-    return finish({ status: "handoff", reason: rule.why });
+  // Core dmAiTurn, the same steps as Try a test message: an opt-out, a handoff
+  // rule or a live source it depends on that cannot be read stops it before the
+  // model; then the model, the agency-name guard and the automated-assistant line.
+  const turn = await dmAiTurn({
+    clientId: t.dmAccount.clientId,
+    brandName: t.dmAccount.client.name,
+    handle: t.dmAccount.socialAccount.handle,
+    channel: t.dmAccount.platform === "facebook" ? "Messenger" : "Instagram",
+    settings,
+    brand: dmAiBrandOf(t.dmAccount.client.dmAiBrand as unknown as Record<string, unknown> | null, decryptSecret),
+    text: chat.lastIn.text,
+    transcript: dmAiTranscript(t.contact.displayName ?? t.contact.handle, chat.lines),
+    now,
+    timeZone: env.BUSINESS_TIMEZONE,
+    rules: origin === "auto",
+    stage: t.contact.stage as DmStage,
+    write: writer,
+    needsDisclosure: () => needsDisclosure(t.id),
+  }).catch((e: unknown) => ({ step: "error" as const, reason: msg(e) }));
+  if (turn.step === "error") return finish({ status: "failed", reason: turn.reason });
+  // They asked not to be messaged: the AI and the DM automations stop in this chat.
+  if (turn.step === "optout") {
+    await prisma.dmThread.update({ where: { id: t.id }, data: { aiOff: true, pausedAt: now } });
+    await prisma.dmAiDraft.updateMany({ where: { threadId: t.id, status: "queued" }, data: { status: "discarded", reason: DM_AI_OPT_OUT_WHY } });
+    return finish({ status: "skipped", reason: "Asked not to be messaged: AI and auto replies are off in this chat" });
   }
-
-  const channel = t.dmAccount.platform === "facebook" ? "Messenger" : "Instagram";
-  const system = dmAiSystemPrompt(t.dmAccount.client.name, t.dmAccount.socialAccount.handle, settings, channel);
-  const user = dmAiTranscript(t.contact.displayName ?? t.contact.handle, chat.lines);
-  let w: AiWritten;
-  try {
-    w = await writer(system, user);
-  } catch (e) {
-    return finish({ status: "failed", reason: msg(e) });
+  // A handoff rule, or a source it needs is down: the team takes it, before the model sees a word.
+  if (turn.step !== "model") {
+    if (origin === "auto") await prisma.dmThread.update({ where: { id: t.id }, data: { aiHandoffAt: now, aiHandoffReason: turn.reason } });
+    return finish({ status: "handoff", reason: turn.reason });
   }
+  const w = turn.written;
   const spend = { model: w.model, inputTokens: w.inputTokens, outputTokens: w.outputTokens, costCents: costCents(w.inputTokens, w.outputTokens) };
-  const d = w.refused
-    ? { action: "handoff" as const, bubbles: [], stage: t.contact.stage as never, note: "", reason: "The AI declined to answer this chat" }
-    : readDmAiDecision(w.text, settings);
+  const d = turn.decision;
 
   if (d.action === "stop") return finish({ ...spend, status: "skipped", note: d.note || null, stage: d.stage, reason: d.reason ? `No reply needed: ${d.reason}` : "No reply needed" });
   if (d.action === "handoff") {

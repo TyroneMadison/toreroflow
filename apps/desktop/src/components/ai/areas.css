@@ -34,6 +34,15 @@
 .wa-atog .au-tog.on::after{left:15px}
 .wa-atog .au-swbtn{width:36px}
 .wa-kill{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text-3)}
+/* the brand-wide AI switch: visible ON/OFF text, green when on (never coral) */
+.wa-power{display:inline-flex;align-items:center;gap:10px;flex:none;height:40px;padding:0 16px 0 10px;border-radius:999px;background:var(--ibx-p2);box-shadow:var(--ibx-ring);font-size:13px;font-weight:700;white-space:nowrap;color:var(--text-2)}
+.wa-power .au-tog{width:40px;height:24px;border-radius:12px}
+.wa-power .au-tog::after{width:20px;height:20px}
+.wa-power .au-tog.on::after{left:18px}
+.wa-power.on{color:var(--ibx-ok);background:rgba(74,222,154,.13);box-shadow:inset 0 0 0 1px rgba(74,222,154,.35)}
+.wa-power.on .au-tog.on{background:var(--ibx-ok)}
+.wa-power.on .au-tog.on::after{background:#0b0b0b}
+[data-theme="light"] .wa-power.on .au-tog.on::after{background:#fff}
 @media (max-width:1280px){.wa-band{flex-wrap:wrap}.wa-band .facts,.wa-accts{width:100%;justify-content:flex-start}.wa-band .fact:first-child{padding-left:0;border-left:0}}
 
 /* AI replies (mockup 03) */
@@ -74,6 +83,11 @@
 .wa-test{display:flex;flex-direction:column;gap:8px}
 .wa-test .au-dmcard{align-self:flex-start}
 .wa-lnkrow{display:grid;grid-template-columns:150px minmax(0,1fr) 30px;gap:8px;align-items:center}
+.au-modal .wa-lnkrow.src{grid-template-columns:190px minmax(0,1fr) 30px}
+.wa-keyrow{display:flex;align-items:center;gap:12px;min-height:36px;font-size:13px;color:var(--text-2)}
+.wa-keyrow .grow{flex:1;min-width:0}
+.wa-check{display:flex;flex-direction:column;align-items:flex-start;gap:8px}
+.au-modal .wa-srcform{display:flex;flex-direction:column;gap:16px}
 .wa-lesson{display:flex;align-items:flex-start;gap:10px;padding:9px 0;border-top:1px solid var(--ibx-hs);font-size:12.5px}
 .wa-lesson:first-of-type{border-top:0}
 .wa-lesson .grow small{display:block;color:var(--text-3);font-size:11.5px;margin-top:1px}

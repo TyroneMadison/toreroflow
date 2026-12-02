@@ -4,7 +4,10 @@
 // every send gate re-checked at send time (kill switch, window, team reply,
 // a new message, paused, handoff), handoff rules before the model, Messenger
 // never answered unprompted and drafted on request only inside the window,
-// one draft per inbound message, the daily cap, a model failure.
+// one draft per inbound message, the daily cap, a model failure. Per brand:
+// live sources in the prompt and their links allowed, a source that is down
+// hands off what depends on it, opt-out, the automated-assistant line, the
+// brand's own Claude key and the agency-name guard.
 import assert from "node:assert/strict";
 
 process.env.TOKEN_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString("base64");
@@ -14,12 +17,15 @@ const { encryptSecret, getPrisma, Prisma, setDmNotify } = await import("@torerof
 const notified: Array<Record<string, unknown>> = [];
 setDmNotify(async (_c, payload) => void notified.push(JSON.parse(payload)));
 const { aiTick, draftQuietThreads, draftThread, sendDueDrafts, setAiPause, setAiWriter, setAiZernio, DM_AI_KILL_KEY } = await import("./aiReplies");
+const { clearDmKnowledgeCache } = await import("@toreroflow/core");
 
 type Row = Record<string, any>;
 let n = 0;
 const id = (p: string) => `${p}${++n}`;
 const dup = () => new Prisma.PrismaClientKnownRequestError("Unique constraint failed", { code: "P2002", clientVersion: "check" });
-const db = { accounts: [] as Row[], settings: [] as Row[], threads: [] as Row[], contacts: [] as Row[], messages: [] as Row[], drafts: [] as Row[], runs: [] as Row[], kill: null as Row | null };
+// The scenarios from before live sources keep their exact bubbles: their brand has the disclosure off.
+const LEGACY_BRAND = { disclose: false };
+const db = { accounts: [] as Row[], settings: [] as Row[], threads: [] as Row[], contacts: [] as Row[], messages: [] as Row[], drafts: [] as Row[], runs: [] as Row[], kill: null as Row | null, brand: LEGACY_BRAND as Row | null };
 
 const apply = (row: Row, data: Row) => {
   for (const [k, v] of Object.entries(data)) if (v !== undefined) row[k] = v;
@@ -32,7 +38,7 @@ const compose = (t: Row) => {
   return {
     ...t,
     contact: { ...c, tags: (c.tags ?? []).map((name: string) => ({ tag: { name } })) },
-    dmAccount: { ...a, aiSettings: db.settings.find((s) => s.dmAccountId === a.id) ?? null, client: { name: "Sample Client", agencyId: "A", providerProfileId: "prof" }, socialAccount: { handle: a.username, providerAccountId: a.providerAccountId ?? null } },
+    dmAccount: { ...a, aiSettings: db.settings.find((s) => s.dmAccountId === a.id) ?? null, client: { name: "Sample Client", agencyId: "A", providerProfileId: "prof", dmAiBrand: db.brand }, socialAccount: { handle: a.username, providerAccountId: a.providerAccountId ?? null } },
   };
 };
 const prisma = getPrisma() as unknown as Record<string, unknown>;
@@ -77,7 +83,10 @@ fake("dmMessage", {
       .filter((m) => m.threadId === where.threadId && !m.unsentAt && m.status === "sent")
       .sort((a, b) => b.sentAt - a.sentAt)
       .slice(0, take),
-  findFirst: async ({ where }: Row) => db.messages.filter((m) => m.threadId === where.threadId && m.direction === where.direction).sort((a, b) => b.sentAt - a.sentAt)[0] ?? null,
+  findFirst: async ({ where }: Row) =>
+    db.messages
+      .filter((m) => m.threadId === where.threadId && m.direction === where.direction && (!where.sentAt || m.sentAt > where.sentAt.gt) && !(where.NOT?.text?.in ?? []).includes(m.text))
+      .sort((a, b) => b.sentAt - a.sentAt)[0] ?? null,
   upsert: async ({ where, create }: Row) => {
     const had = db.messages.find((m) => m.threadId === where.threadId_externalId.threadId && m.externalId === where.threadId_externalId.externalId);
     if (had) return had;
@@ -95,12 +104,14 @@ fake("dmAiDraft", {
   },
   update: async ({ where, data }: Row) => apply(db.drafts.find((d) => d.id === where.id)!, data),
   updateMany: async ({ where, data }: Row) => {
-    const hit = db.drafts.filter((d) => d.id === where.id && d.status === where.status);
+    const hit = db.drafts.filter((d) => (!where.id || d.id === where.id) && (!where.threadId || d.threadId === where.threadId) && d.status === where.status);
     hit.forEach((d) => apply(d, data));
     return { count: hit.length };
   },
   findMany: async ({ where }: Row) => db.drafts.filter((d) => d.status === where.status && d.sendAt && d.sendAt <= where.sendAt.lte).sort((a, b) => a.sendAt - b.sendAt).map((d) => ({ id: d.id })),
   findUniqueOrThrow: async ({ where }: Row) => ({ ...db.drafts.find((d) => d.id === where.id)! }),
+  // The newest sent AI reply of a chat (the disclosure check).
+  findFirst: async ({ where }: Row) => db.drafts.filter((d) => d.threadId === where.threadId && d.status === where.status && d.sentAt).sort((a, b) => b.sentAt - a.sentAt)[0] ?? null,
   count: async ({ where }: Row) => db.drafts.filter((d) => d.dmAccountId === where.dmAccountId && d.status === "sent" && d.sentHow === "auto" && d.sentAt > where.sentAt.gt).length,
 });
 fake("dmAutomationRun", { findFirst: async ({ where }: Row) => db.runs.find((r) => r.dmAccountId === where.dmAccountId && r.eventKey === where.eventKey && where.status.in.includes(r.status)) ?? null });
@@ -110,18 +121,33 @@ fake("client", { findUnique: async () => ({ agencyId: "A" }) });
 fake("systemAlert", { upsert: async () => ({}) });
 
 // ---- Claude, Instagram and Zernio, faked ----
-let writes: Array<{ system: string; user: string }> = [];
+let writes: Array<{ system: string; user: string; apiKey?: string }> = [];
 let answer: Row | Error = { action: "reply", bubbles: ["Hi! We are open 7 AM to 8 PM."], stage: "engaged", note: "Asked about hours", reason: "hours" };
-setAiWriter(async (system, user) => {
-  writes.push({ system, user });
+setAiWriter(async (system, user, apiKey) => {
+  writes.push({ system, user, apiKey });
   if (answer instanceof Error) throw answer;
   return { text: JSON.stringify(answer), model: "claude-check", inputTokens: 1200, outputTokens: 80, refused: false };
 });
 setAiPause(async () => undefined);
 type Call = { url: string; body: Row | null };
 let calls: Call[] = [];
+// The brand's live fleet source (Dud Rents' bot API), up or down.
+const FLEET_URL = "https://dudrents.biz/api/bot/fleet-availability";
+let fleetDown = false;
+const sourceCalls: Array<{ url: string; auth: string | null }> = [];
 globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
   const url = String(input);
+  if (url === FLEET_URL) {
+    sourceCalls.push({ url, auth: new Headers(init?.headers).get("authorization") });
+    if (fleetDown) return new Response("down", { status: 503 });
+    const fleet = {
+      source: "fleet",
+      url: "https://dudrents.com/fleet",
+      days: 30,
+      cars: [{ slug: "urus", name: "Lamborghini Urus", dailyRate: 899, status: { state: "available", label: "Available now", freeFrom: null }, openDates: ["2026-11-28", "2026-11-29"], bookingUrl: "https://dudrents.com/fleet/urus", vin: "SECRETVIN" }],
+    };
+    return new Response(JSON.stringify(fleet), { status: 200, headers: { "Content-Type": "application/json" } });
+  }
   const body = init?.body ? (JSON.parse(String(init.body)) as Row) : null;
   calls.push({ url, body });
   if (!url.startsWith("https://graph.instagram.com/")) throw new Error(`unexpected fetch ${url}`);
@@ -173,6 +199,9 @@ const settings = (patch: Row) => {
 const reset = () => {
   for (const k of ["threads", "contacts", "messages", "drafts", "runs", "settings"] as const) db[k] = [];
   db.kill = null;
+  db.brand = LEGACY_BRAND;
+  fleetDown = false;
+  clearDmKnowledgeCache();
   calls = [];
   writes = [];
   answer = { action: "reply", bubbles: ["Hi! We are open 7 AM to 8 PM."], stage: "engaged", note: "Asked about hours", reason: "hours" };
@@ -348,5 +377,113 @@ assert.match(closed!.reason ?? "", /window closed/);
 // and a request on an account with AI replies off writes nothing
 db.settings = [];
 assert.equal(await draftThread(tfb.id, "request", at(9), "u1"), null);
+
+// 8. Live sources: in the prompt, their links allowed, the private keys gone.
+reset();
+settings({ enabled: true });
+db.brand = { sources: [{ kind: "fleet", url: FLEET_URL }], sourceKeyEnc: encryptSecret("bot-key-1234"), contactEmail: "tyrone@torerone.com", disclose: false };
+answer = { action: "reply", bubbles: ["The Urus is open tomorrow: https://dudrents.com/fleet/urus", "More at https://random.example/deal"], stage: "engaged", note: "", reason: "availability" };
+const tk = chat("Is the Urus free tomorrow?");
+await aiTick(T0);
+assert.equal(writes.length, 1);
+assert.match(writes[0]!.system, /LIVE SOURCE: Fleet and availability \(from https:\/\/dudrents\.com\/fleet\)/, "the live fleet is in the prompt");
+assert.match(writes[0]!.system, /- Lamborghini Urus \(urus\): \$899\/day\. Available now\. Open in the next 30 days: 2026-11-28 to 2026-11-29\. Book: https:\/\/dudrents\.com\/fleet\/urus/);
+assert.match(writes[0]!.system, /give exactly tyrone@torerone\.com/);
+assert.match(writes[0]!.system, /Today is Friday, November 27, 2026/);
+assert.doesNotMatch(writes[0]!.system, /SECRETVIN/, "private keys never reach the model");
+assert.equal(sourceCalls.at(-1)!.auth, "Bearer bot-key-1234", "the source key goes in the header");
+const dk = db.drafts.find((d) => d.threadId === tk.id)!;
+assert.equal(dk.status, "draft");
+assert.ok(dk.bubbles[0].includes("https://dudrents.com/fleet/urus"), "the fleet booking link stays");
+assert.ok(!dk.bubbles.join(" ").includes("random.example"), "a random link is stripped");
+assert.equal(writes[0]!.apiKey, undefined, "no brand key: the agency key");
+
+// 9. A source that is down: what depends on it goes to the team, the rest is answered.
+reset();
+settings({ enabled: true, mode: "autopilot" });
+db.brand = { sources: [{ kind: "fleet", url: FLEET_URL }], disclose: false };
+fleetDown = true;
+const tdown = chat("is the Urus free tomorrow?");
+await aiTick(T0);
+assert.equal(writes.length, 0, "no model call");
+assert.equal(db.drafts.find((d) => d.threadId === tdown.id)!.status, "handoff");
+assert.equal(tdown.aiHandoffReason, "Fleet and availability could not be read just now, so the team should answer");
+assert.ok(tdown.aiHandoffAt);
+const thours = chat("what are your hours?");
+await aiTick(T0);
+assert.equal(writes.length, 1, "a question that does not need the fleet is answered");
+assert.match(writes[0]!.system, /These live sources could not be read just now: Fleet and availability\./);
+assert.match(writes[0]!.system, /LIVE SOURCE: Fleet and availability: could not be read just now\./);
+assert.equal(db.drafts.find((d) => d.threadId === thours.id)!.status, "queued");
+
+// 10. Opt-out: the AI and the DM automations stop in that chat, queued replies dropped, nothing sent.
+reset();
+settings({ enabled: true, mode: "autopilot", replyDelayMinSec: 0, replyDelayMaxSec: 0 });
+const tstop = chat("STOP");
+db.drafts.push({ id: "q-old", dmAccountId: "ig", threadId: tstop.id, forExternalId: "mid.older", status: "queued", sendAt: at(-1), bubbles: ["Earlier reply"] });
+db.drafts.push({ id: "q-other", dmAccountId: "ig", threadId: "another", forExternalId: "mid.x", status: "queued", sendAt: at(600), bubbles: ["x"] });
+await draftQuietThreads(T0);
+assert.equal(writes.length, 0, "no model call");
+assert.equal(tstop.aiOff, true, "AI off in this chat");
+assert.equal(+tstop.pausedAt, +T0, "auto replies paused in this chat");
+assert.equal(db.drafts.find((d) => d.id === "q-old")!.status, "discarded");
+assert.equal(db.drafts.find((d) => d.id === "q-old")!.reason, "They asked not to be messaged");
+assert.equal(db.drafts.find((d) => d.id === "q-other")!.status, "queued", "other chats untouched");
+const skipped = db.drafts.find((d) => d.threadId === tstop.id && d.id !== "q-old")!;
+assert.equal(skipped.status, "skipped");
+assert.equal(skipped.reason, "Asked not to be messaged: AI and auto replies are off in this chat");
+await sendDueDrafts(at(5));
+assert.equal(sends().length, 0, "nothing sent");
+
+// 11. The automated-assistant line: on the first AI reply, not the second, again after the team wrote.
+reset();
+settings({ enabled: true });
+db.brand = null;
+const tdisc = chat("Are you open on Sundays?");
+await aiTick(T0);
+const DISCLOSURE = "Hi, you are chatting with Sample Client's automated assistant. Ask for a real person anytime.";
+const first = db.drafts.find((d) => d.threadId === tdisc.id)!;
+assert.deepEqual(first.bubbles, [DISCLOSURE, "Hi! We are open 7 AM to 8 PM."], "no brand row: the disclosure is on by default");
+const said = (text: string, s: number) => {
+  const m = { id: id("m"), threadId: tdisc.id, externalId: id("mid.in"), direction: "in", text, status: "sent", sentAt: at(s), unsentAt: null, attachments: null };
+  db.messages.push(m);
+  Object.assign(tdisc, { lastDirection: "in", lastInboundAt: at(s), windowEndsAt: new Date(at(s).getTime() + 24 * 3600_000) });
+};
+const sent = (d: Row, s: number) => {
+  Object.assign(d, { status: "sent", sentHow: "as_is", sentAt: at(s) });
+  db.messages.push({ id: id("m"), threadId: tdisc.id, externalId: id("mid.out"), direction: "out", text: d.bubbles.join(" "), status: "sent", sentAt: at(s + 2), unsentAt: null, attachments: null });
+};
+sent(first, 0);
+said("And Saturdays?", 100);
+// A busy tick stored one of its own bubbles 90 s after the draft's sentAt: still the AI, not a person.
+db.messages.push({ id: id("m"), threadId: tdisc.id, externalId: id("mid.late"), direction: "out", text: "Hi! We are open 7 AM to 8 PM.", status: "sent", sentAt: at(90), unsentAt: null, attachments: null });
+const second = await draftThread(tdisc.id, "auto", at(200));
+assert.deepEqual(second!.bubbles, ["Hi! We are open 7 AM to 8 PM."], "not on the second reply, even with a late own bubble");
+sent(second!, 200);
+db.messages.push({ id: id("m"), threadId: tdisc.id, externalId: id("mid.team"), direction: "out", text: "Hey, it's Dud", status: "sent", sentAt: at(400), unsentAt: null, attachments: null });
+said("Thanks Dud, one more thing", 500);
+const third = await draftThread(tdisc.id, "auto", at(600));
+assert.equal(third!.bubbles[0], DISCLOSURE, "again after a person took over");
+db.brand = { disclose: true, discloseText: "Automated assistant for Sample Client here." };
+said("ok", 700);
+db.drafts = db.drafts.filter((d) => d.threadId !== tdisc.id);
+const own = await draftThread(tdisc.id, "auto", at(800));
+assert.equal(own!.bubbles[0], "Automated assistant for Sample Client here.", "the brand's own wording");
+
+// 12. The brand's own Claude key reaches the writer; an agency name in a reply hands off.
+reset();
+settings({ enabled: true });
+db.brand = { anthropicKeyEnc: encryptSecret("sk-ant-brand-key-abcdefghijklmnopqrst"), disclose: false };
+chat("Are you open on Sundays?");
+await aiTick(T0);
+assert.equal(writes[0]!.apiKey, "sk-ant-brand-key-abcdefghijklmnopqrst", "the brand's key, decrypted for the writer");
+answer = { action: "reply", bubbles: ["Sure! Tyrone Madison set this up for us."], stage: "engaged", note: "", reason: "" };
+const tag = chat("Who runs this page?");
+await aiTick(T0);
+const dag = db.drafts.find((d) => d.threadId === tag.id)!;
+assert.equal(dag.status, "handoff");
+assert.equal(dag.reason, "The reply named the agency");
+assert.deepEqual(dag.bubbles, []);
+assert.equal(tag.aiHandoffReason, "The reply named the agency");
 
 console.log("aiReplies.check: ok");

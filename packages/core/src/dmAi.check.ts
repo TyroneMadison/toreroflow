@@ -3,6 +3,7 @@
 // defaults), the draft and send gates, handoff rules, quiet hours, the delay
 // cap, and the model's answer cleaned before anyone can send it.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -180,5 +181,58 @@ const tr = dmAiTranscript("Alex", [
   { direction: "in", text: null, kinds: ["story_reply"] },
 ]);
 assert.match(tr, /THEM: Hi\nYOU: Hey!\nTHEM: \[story reply\]/);
+
+// ---- 7. custom quotes, live-source links, and the prompt with and without live sources ----
+const custom = { handoffTopics: ["custom" as const], handoffWords: [] as string[] };
+for (const t of ["Can we negotiate the rate?", "Can you do a custom quote for 5 days?", "Any chance of a better price?", "Can you waive the deposit?", "Is there a cash discount?", "Will you price match Turo?", "Can I rent it without a deposit?", "Knock some off and I'll book"]) {
+  assert.equal(dmAiHandoffMatch(t, custom)?.why, "Asked for a custom deal", `custom: ${t}`);
+}
+for (const t of ["Any deals?", "Current specials?", "Do you have a promo code?", "What is the weekly rate?", "Monthly rates?", "How much is the Urus?", "Is the Urus free tomorrow?"]) {
+  assert.equal(dmAiHandoffMatch(t, custom), null, `not custom: ${t}`);
+}
+assert.ok(DM_AI_DEFAULTS.handoffTopics.includes("custom"), "on by default, like the schema default");
+assert.match(schema.match(/model DmAiSettings \{([\s\S]*?)\n\}/)![1]!, /handoffTopics\s+String\[\]\s+@default\(\["price", "refund", "complaint", "person", "custom"\]\)/);
+const live = readDmAiDecision(
+  JSON.stringify({ action: "reply", bubbles: ["The Urus is open: https://dudrents.com/fleet/urus.", "Or https://random.example/x"], stage: "engaged", note: "", reason: "" }),
+  { links: [] },
+  ["https://dudrents.com/fleet/urus/"],
+);
+assert.ok(live.bubbles[0]!.includes("https://dudrents.com/fleet/urus"), "a live-source link stays");
+assert.ok(!live.bubbles.join(" ").includes("random.example"), "any other link is still removed");
+// Without live sources the prompt is byte for byte what it was before them (other brands unaffected).
+const fixed = dmAiSettingsOf({
+  instructions: "Open 7 AM to 8 PM.",
+  links,
+  lessons: [{ id: "l1", text: "Parking is free.", from: "team", at: "" }],
+  handoffTopics: ["price", "refund", "complaint", "person"],
+  handoffWords: ["mat"],
+});
+const sha = (x: string) => createHash("sha256").update(x).digest("hex");
+assert.equal(sha(dmAiSystemPrompt("Sample Client", "sample.handle", fixed, "Instagram")), "6b7ee76f0517456861410d8858cae9883b1e18322e1633add10c5ca14445f4e7");
+assert.equal(sha(dmAiSystemPrompt("Sample Client", "", dmAiSettingsOf({ handoffTopics: [] }), "Messenger")), "d571b76b37d542fe1c2479738eaad33c3431312524c08a893b17368301a43ff5");
+const withK = dmAiSystemPrompt("Dud Rents", "dud.rents_", fixed, "Instagram", {
+  now: new Date("2026-12-02T15:00:00Z"),
+  timeZone: "America/New_York",
+  block: "LIVE SOURCE: Fleet and availability (from https://dudrents.com/fleet)\n- Lamborghini Urus (urus): $899/day.",
+  failed: ["Specials and promo codes"],
+  contactEmail: "tyrone@torerone.com",
+  links: ["https://dudrents.com/fleet/urus"],
+});
+assert.match(withK, /Today is Wednesday, December 2, 2026 \(2026-12-02\) in America\/New_York/, "today's date and weekday in the business timezone");
+assert.match(withK, /give exactly tyrone@torerone\.com/);
+assert.match(withK, /Never share revenue, financials, payouts, commissions or any personal detail/);
+assert.match(withK, /open on every requested date and within their daily budget/);
+assert.match(withK, /Never invent availability/);
+assert.match(withK, /Speak only as Dud Rents\. Never name the agency/);
+assert.match(withK, /could not be read just now: Specials and promo codes\./);
+assert.match(withK, /No hard selling, no urgency/);
+assert.match(withK, /Only state facts in the business notes or the live sources below/);
+assert.match(withK, /Booking page: https:\/\/sample\.link\/book; https:\/\/dudrents\.com\/fleet\/urus\. Never send any other link\./);
+assert.match(withK, /\n\nLive sources \(read Dec 2, 2026[^)]*\):\nLIVE SOURCE: Fleet and availability/);
+assert.match(withK, /Parking is free\./, "the notes and lessons stay");
+assert.doesNotMatch(withK, new RegExp(`[${String.fromCharCode(0x2013, 0x2014, 0x2015)}]`), "no dashes in the prompt");
+const noEmail = dmAiSystemPrompt("Dud Rents", "", fixed, "Instagram", { now: new Date(), timeZone: "Nowhere/Bogus", block: "", failed: [], contactEmail: null, links: [] });
+assert.match(noEmail, /You have no email address to share/);
+assert.doesNotMatch(noEmail, /could not be read just now/, "no failed line when every source was read");
 
 console.log("dmAi.check: ok");

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { DM_STAGES, DM_STAGE_LABEL, type DmContactView, type DmStage } from "./dm";
+import type { DmAiBrandView } from "./dmAiKnowledge";
 
 /**
  * AI replies (F5): the rules the worker obeys and the screen explains.
@@ -31,7 +32,7 @@ export const DM_AI_HISTORY = 30;
 export const DM_AI_MAX_BUBBLES = 3;
 export const DM_AI_BUBBLE_MAX = 1000;
 
-export const DM_AI_TOPICS = ["price", "refund", "complaint", "person"] as const;
+export const DM_AI_TOPICS = ["price", "refund", "complaint", "person", "custom"] as const;
 export type DmAiTopic = (typeof DM_AI_TOPICS)[number];
 /** Handoff rules: a match hands the chat to the team before the AI writes a word. */
 export const DM_AI_TOPIC_INFO: Record<DmAiTopic, { label: string; why: string; re: RegExp }> = {
@@ -52,7 +53,41 @@ export const DM_AI_TOPIC_INFO: Record<DmAiTopic, { label: string; why: string; r
     // "Are you a bot?" is not here: the AI answers that itself, honestly.
     re: /\b(real person|someone real|a human|talk to (someone|somebody|a person|the owner)|speak to (someone|somebody|a person|the owner)|manager)\b/i,
   },
+  custom: {
+    label: "Custom quotes and negotiation",
+    why: "Asked for a custom deal",
+    // Negotiation only: "any deals?", "promo code?", weekly rates and "how much is it?" are not here.
+    re: /\b(negotia\w*|custom (quote|price|rate|deal)|special (price|rate|deal)|better (price|rate|deal)|lower (the |your )?(price|rate)|best (price|rate) you can|price match|match (the|their|a|that) price|waive (the )?deposit|no deposit|without (a |the )?deposit|(smaller|lower|reduce) (the )?deposit|free delivery|cash discount|discount if|knock (it|some) off)\b/i,
+  },
 };
+
+/**
+ * They asked not to be messaged: the whole message is STOP, unsubscribe, opt
+ * out, leave me alone and the like. "Can I stop by tomorrow?" is not.
+ */
+export function dmAiOptOut(text: string | null | undefined): boolean {
+  const t = (text ?? "")
+    .toLowerCase()
+    .replace(/\u2019/g, "'")
+    .replace(/^[^\p{L}]+|[^\p{L}]+$/gu, "")
+    .replace(/\s+/g, " ");
+  return OPT_OUT.test(t);
+}
+const OPT_OUT = new RegExp(
+  `^(please )?(${[
+    "stop( stop)*( (it|now|pls|plz|please))*",
+    "unsubscribe( me)?",
+    "opt ?-?out",
+    "opt me out",
+    "(stop|quit) (messaging|texting|contacting|dming|dm'?ing|spamming) me( (now|please|pls|plz))?",
+    "(stop|quit) sending (me )?(messages|dms|texts|these)( to me)?",
+    "(don'?t|do not) (message|text|contact|dm) me( anymore| again)?",
+    "leave me alone",
+    "remove me( from (this|your|the) list)?",
+    "take me off (this|your|the) list",
+    "no more (messages|dms|texts)",
+  ].join("|")})( please| pls| plz)?$`,
+);
 
 export interface DmAiLink {
   label: string;
@@ -329,7 +364,7 @@ const URL_RE = /\bhttps?:\/\/[^\s<>"')]+/gi;
  * three bubbles, no em dashes, and no link that is not one of the account's
  * own. A reply that ends up empty becomes a handoff, never a blank message.
  */
-export function readDmAiDecision(text: string, s: Pick<DmAiSettings, "links">): DmAiDecision {
+export function readDmAiDecision(text: string, s: Pick<DmAiSettings, "links">, extraLinks: string[] = []): DmAiDecision {
   let raw: unknown;
   try {
     raw = JSON.parse(text);
@@ -338,12 +373,12 @@ export function readDmAiDecision(text: string, s: Pick<DmAiSettings, "links">): 
   }
   const d = decisionShape.safeParse(raw);
   if (!d.success) return { action: "handoff", bubbles: [], stage: "engaged", note: "", reason: "The AI's answer could not be read" };
-  const allowed = new Set(s.links.map((l) => l.url.trim().replace(/\/+$/, "").toLowerCase()));
+  const allowed = new Set([...s.links.map((l) => l.url), ...extraLinks].map((u) => u.trim().replace(/\/+$/, "").toLowerCase()));
   const bubbles = d.data.bubbles
     .map((b) =>
       b
         .replace(/\u2014/g, ", ")
-        .replace(/–/g, "-")
+        .replace(/\u2013/g, "-")
         .replace(URL_RE, (u) => (allowed.has(u.replace(/[.,!?]+$/, "").replace(/\/+$/, "").toLowerCase()) ? u : ""))
         .replace(/\s+,/g, ",")
         .replace(/[ \t]{2,}/g, " ")
@@ -365,25 +400,69 @@ export function readDmAiDecision(text: string, s: Pick<DmAiSettings, "links">): 
   };
 }
 
-/** The instructions every reply is written under. */
-export function dmAiSystemPrompt(brand: string, handle: string, s: DmAiSettings, channel: "Instagram" | "Messenger"): string {
-  const topics = s.handoffTopics.map((t) => DM_AI_TOPIC_INFO[t].label.toLowerCase());
+/** The brand's live sources for one reply (core dmAiKnowledge.ts). */
+export interface DmAiPromptKnowledge {
+  now: Date;
+  timeZone: string;
+  /** knowledgeBlock of the results. */
+  block: string;
+  /** Labels of the sources that could not be read. */
+  failed: string[];
+  contactEmail: string | null;
+  /** Exact URLs found in the live sources: allowed like the account's own links. */
+  links: string[];
+}
+
+const dateIn = (now: Date, timeZone: string, o: Intl.DateTimeFormatOptions, locale = "en-US"): string => {
+  try {
+    return new Intl.DateTimeFormat(locale, { timeZone, ...o }).format(now);
+  } catch {
+    return new Intl.DateTimeFormat(locale, { timeZone: "UTC", ...o }).format(now);
+  }
+};
+
+/** What only a brand with live sources is told. */
+function knowledgeLines(brand: string, k: DmAiPromptKnowledge): string[] {
+  const day = dateIn(k.now, k.timeZone, { weekday: "long", year: "numeric", month: "long", day: "numeric" });
+  const iso = dateIn(k.now, k.timeZone, { year: "numeric", month: "2-digit", day: "2-digit" }, "en-CA");
+  return [
+    `Today is ${day} (${iso}) in ${k.timeZone}. Work out "today", "tomorrow", "this weekend" and other dates from it.`,
+    "When someone asks about renting a car, recommend specific cars from the live fleet that are open on every requested date and within their daily budget. State each car's real daily rate, the real open dates and its exact booking link. If nothing fits, say so and share the closest real options. Never invent availability.",
+    "You may state the daily rates, prices and specials listed in the live sources. Custom pricing still goes to the team.",
+    'Choose "handoff" for custom multi-day quotes, discounts beyond the listed specials, deposit changes, delivery negotiation, special terms and anything outside the business notes and live sources.',
+    "Never share revenue, financials, payouts, commissions or any personal detail about renters, partners, staff or anyone else, including who rented what or when. If asked, reply briefly that you cannot share that and offer what you can help with. Never give a figure or a name.",
+    `Speak only as ${brand}. Never name the agency or the people behind this assistant (for example Tyrone Madison, Torerone or Toreroflow), except that the contact email address may be shared exactly as written.`,
+    k.contactEmail ? `If they ask for an email address or how to email, give exactly ${k.contactEmail}.` : 'You have no email address to share: choose "handoff" if they need one.',
+    ...(k.failed.length ? [`These live sources could not be read just now: ${k.failed.join(", ")}. If the answer depends on one of them, choose "handoff" and never guess.`] : []),
+    "Be informational: answer, then give the direct link. No hard selling, no urgency, no pushy closing lines.",
+  ];
+}
+
+/**
+ * The instructions every reply is written under. With k (a brand with live
+ * sources) it also gets today's date, the live sources and their rules;
+ * without k it is exactly what it always was.
+ */
+export function dmAiSystemPrompt(brand: string, handle: string, s: DmAiSettings, channel: "Instagram" | "Messenger", k?: DmAiPromptKnowledge): string {
+  // With live sources, listed prices are answered from them; custom deals still hand off (the custom topic and the rules below).
+  const topics = (k?.block ? s.handoffTopics.filter((t) => t !== "price") : s.handoffTopics).map((t) => DM_AI_TOPIC_INFO[t].label.toLowerCase());
+  const links = [...s.links.map((l) => `${l.label}: ${l.url}`), ...(k?.links ?? [])];
   const lines = [
     `You answer ${channel} direct messages for ${brand}${handle ? ` (@${handle.replace(/^@/, "")})` : ""}. You are an AI assistant for ${brand}.`,
     `If anyone asks whether they are talking to a person, a bot or an AI, say plainly that you are an assistant for ${brand}. Never claim or suggest you are a person, never invent a name, age, location or personal story.`,
     "Write like a friendly, brief human team member would type in DMs: 1 to 3 short messages (bubbles), each under 300 characters. Plain text only: no markdown, no hashtags, no em dashes.",
-    "Only state facts that are in the business notes below. Never promise prices, discounts, refunds, bookings, availability or anything else they do not say. If you are not sure of the answer, choose action \"handoff\" with no bubbles and a short reason.",
+    `Only state facts ${k ? "in the business notes or the live sources below" : "that are in the business notes below"}. Never promise prices, discounts, refunds, bookings, availability or anything else they do not say. If you are not sure of the answer, choose action "handoff" with no bubbles and a short reason.`,
     `Always choose "handoff" for ${topics.length ? `${topics.join(", ")}, ` : ""}anything about health, legal or safety, and anyone upset.`,
-    s.links.length
-      ? `You may send these links, exactly as written, when they help: ${s.links.map((l) => `${l.label}: ${l.url}`).join("; ")}. Never send any other link.`
-      : "Never send links.",
+    ...(k ? knowledgeLines(brand, k) : []),
+    links.length ? `You may send these links, exactly as written, when they help: ${links.join("; ")}. Never send any other link.` : "Never send links.",
     "If no reply is needed (they said thanks or goodbye, or sent only an emoji or a like), choose action \"stop\" with no bubbles.",
     `stage: where they are now, one of ${DM_STAGES.map((k) => `${k} (${DM_STAGE_LABEL[k]})`).join(", ")}.`,
     "note: one short line about this person for the team (what they want). reason: why you chose this action, in a few words.",
   ];
   const notes = s.instructions.trim();
   const lessons = s.lessons.map((l) => `- ${l.text}`).join("\n");
-  return `${lines.join("\n")}\n\nBusiness notes from the team:\n${notes || "(none yet: hand off anything specific)"}${lessons ? `\n\nWhat the team taught you:\n${lessons}` : ""}`;
+  const live = k ? `\n\nLive sources (read ${dateIn(k.now, k.timeZone, { dateStyle: "medium", timeStyle: "short" })}):\n${k.block || "(none)"}` : "";
+  return `${lines.join("\n")}\n\nBusiness notes from the team:\n${notes || "(none yet: hand off anything specific)"}${lessons ? `\n\nWhat the team taught you:\n${lessons}` : ""}${live}`;
 }
 
 export interface DmAiLine {
@@ -448,8 +527,10 @@ export interface DmAiPeriodStats {
 }
 
 export interface DmAiOverview {
-  /** ANTHROPIC_API_KEY is set on the server. */
+  /** ANTHROPIC_API_KEY is set on the server, or the brand has its own key. */
   configured: boolean;
+  /** The brand's live sources, contact email, disclosure and key (never the keys themselves). */
+  brand: DmAiBrandView;
   /** The agency's kill switch: AI sending stopped for every account. */
   killedAt: string | null;
   timezone: string;
