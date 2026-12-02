@@ -65,6 +65,7 @@ import { xPostedRoutes } from "./routes/xPosted";
 import { pauseRoutes } from "./routes/pause";
 import { driveSourceRoutes } from "./routes/driveSource";
 import { landingPageRoutes, publicLandingRoutes } from "./routes/landingPages";
+import { publicLeadRoutes, resendWebhookRoutes } from "./routes/leadLinks";
 import { registerCors } from "./cors";
 
 // Typed JWT payload so app.jwt.sign(...) and request.user are strict.
@@ -234,6 +235,8 @@ await app.register(dmAiRoutes);
   await app.register(driveSourceRoutes);
   await app.register(landingPageRoutes);
   await app.register(publicLandingRoutes);
+  await app.register(publicLeadRoutes);
+  await app.register(resendWebhookRoutes);
 
   return app;
 }

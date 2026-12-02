@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, type ClientSummary } from "../../lib/api";
-import { emailPill, heardLabel, leadName, showLanding, type LandingLead, type LandingPage } from "../../lib/landing";
+import { deliveryLabel, emailPill, heardLabel, leadName, leadStatePill, showLanding, submitsLabel, type LandingLead, type LandingPage, type LeadTouch } from "../../lib/landing";
 import { usePageHead } from "../../lib/pageHead";
 import { usePhoneBar } from "../../lib/phoneBar";
 import { linkProps, navigate } from "../../lib/routes";
@@ -28,6 +28,19 @@ export default function Leads({ client, phone }: { client: ClientSummary; phone:
   const [pages, setPages] = useState<LandingPage[]>([]);
   const [failed, setFailed] = useState(false);
   const [exporting, setExporting] = useState(false);
+  // L2: the submits of one lead, opened from its "N submits" link.
+  const [open, setOpen] = useState<{ id: string; touches: LeadTouch[] | null } | null>(null);
+  const toggleTouches = async (l: LandingLead) => {
+    if (open?.id === l.id) return setOpen(null);
+    setOpen({ id: l.id, touches: null });
+    try {
+      const r = await api.get<{ touches: LeadTouch[] }>(`/clients/${client.id}/landing-pages/leads/${l.id}/touches`);
+      setOpen((o) => (o?.id === l.id ? { id: l.id, touches: r.touches } : o));
+    } catch (err) {
+      setOpen(null);
+      toast.fail("Could not load the submits", err);
+    }
+  };
   usePageHead(phone ? null : { title: "Leads", sub: `People who filled in a ${client.name} landing page form.` });
   usePhoneBar(phone ? { title: "Leads", back: () => navigate("workflows", "automations") } : null);
 
@@ -117,6 +130,35 @@ export default function Leads({ client, phone }: { client: ClientSummary; phone:
       </span>
     );
   };
+  /** Verified / Unverified / Unsubscribed, the submits link, and the submits when open (L2). */
+  const state = (l: LandingLead) => {
+    const p = leadStatePill(l);
+    const shown = open?.id === l.id ? open : null;
+    return (
+      <div className="lp-state">
+        <span className={`au-pill${p.tone ? ` ${p.tone}` : ""}`} data-testid={`leads.state.${l.id}`}>
+          {p.label}
+        </span>
+        <button type="button" className="lp-subs" aria-expanded={!!shown} onClick={() => void toggleTouches(l)} data-testid={`leads.submits.${l.id}`}>
+          {submitsLabel(l.touchCount)}
+        </button>
+        {shown && (
+          <ul className="lp-touches" aria-label={`Submits by ${leadName(l)}`}>
+            {!shown.touches ? (
+              <li>Loading...</li>
+            ) : (
+              shown.touches.map((t) => (
+                <li key={t.id}>
+                  {when(t.createdAt)}: {[t.utmSource, t.utmMedium, t.utmContent].filter(Boolean).join(" / ") || "no tracking"}
+                  {t.heardAbout ? `, heard via ${t.heardAbout === "Other" && t.heardAboutOther ? `Other: ${t.heardAboutOther}` : t.heardAbout}` : ""}
+                </li>
+              ))
+            )}
+          </ul>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div className={`ibx-wrap au lp-leads${phone ? " ph" : ""}`} data-testid="leads">
@@ -148,6 +190,7 @@ export default function Leads({ client, phone }: { client: ClientSummary; phone:
                 <b>{leadName(l)}</b>
                 {pill(l)}
               </div>
+              {state(l)}
               <a className="lp-mail" href={`mailto:${l.email}`}>
                 {l.email}
               </a>
@@ -163,7 +206,7 @@ export default function Leads({ client, phone }: { client: ClientSummary; phone:
                 <dt>Date</dt>
                 <dd>{when(l.createdAt)}</dd>
               </dl>
-              {l.repeat && <p className="au-help">Filled this form in before.</p>}
+              {deliveryLabel(l.emailDelivery) && <span className="lp-deliv">Email {deliveryLabel(l.emailDelivery)!.toLowerCase()}</span>}
               {l.emailStatus === "failed" && l.emailError && <p className="au-help warn">Email failed: {l.emailError}</p>}
               {l.emailStatus === "not_configured" && <p className="au-help warn">Email is not set up on the server (RESEND_API_KEY).</p>}
             </li>
@@ -181,6 +224,7 @@ export default function Leads({ client, phone }: { client: ClientSummary; phone:
                 <th scope="col">Platform</th>
                 <th scope="col">Heard via</th>
                 <th scope="col">Email sent</th>
+                <th scope="col">Lead</th>
                 <th scope="col">Date</th>
               </tr>
             </thead>
@@ -189,7 +233,6 @@ export default function Leads({ client, phone }: { client: ClientSummary; phone:
                 <tr key={l.id} data-testid={`leads.row.${l.id}`}>
                   <td>
                     <b>{leadName(l)}</b>
-                    {l.repeat && <small className="lp-rep"> repeat</small>}
                   </td>
                   <td>
                     <a href={`mailto:${l.email}`}>{l.email}</a>
@@ -203,7 +246,9 @@ export default function Leads({ client, phone }: { client: ClientSummary; phone:
                   <td>
                     {pill(l)}
                     {l.emailStatus === "failed" && l.emailError && <small className="lp-err">{l.emailError}</small>}
+                    {deliveryLabel(l.emailDelivery) && <small className="lp-deliv">{deliveryLabel(l.emailDelivery)}</small>}
                   </td>
+                  <td>{state(l)}</td>
                   <td className="lp-when">{when(l.createdAt)}</td>
                 </tr>
               ))}

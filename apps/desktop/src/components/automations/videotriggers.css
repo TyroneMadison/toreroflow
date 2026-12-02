@@ -52,3 +52,5 @@
 .vt-results{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:6px;font-size:12.5px;line-height:1.45;overflow-wrap:anywhere}
 .vt-results .no,.vt-results .muted{color:var(--text-3)}
 @media (prefers-reduced-motion:reduce){.vt-pick .ev{transition:none}}
+/* L2: Copy for (the tracked link's utm_source) */
+.vt-copyfor{flex:none;width:auto;max-width:130px}

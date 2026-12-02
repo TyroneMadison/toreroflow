@@ -96,3 +96,43 @@
 
 /* Settings: sender email */
 .lp-sendnote{display:block;margin-top:4px;font-size:11.5px;color:var(--text-3)}
+
+/* Settings: sender health and test email (L2), under the sender fields. Same
+   field look; pass/fail as small pills, coral only on Send test. */
+.lp-health,.lp-test{display:flex;flex-direction:column;gap:8px;min-width:0}
+.lp-health .lab,.lp-test .lab{font-size:10px;letter-spacing:1.4px;text-transform:uppercase;color:var(--txt-3,var(--text-3));font-weight:600}
+.lp-hhead{display:flex;align-items:center;justify-content:space-between;gap:10px;min-width:0}
+.lp-recheck{font-size:12px;padding:6px 12px}
+.lp-hrows{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
+.lp-hrow{display:flex;align-items:flex-start;gap:10px;padding:9px 11px;border-radius:12px;background:rgba(255,255,255,.03);box-shadow:inset 0 0 0 1px var(--hair-soft,rgba(255,255,255,.08));min-width:0}
+[data-theme="light"] .lp-hrow{background:rgba(0,0,0,.025)}
+.lp-hbody{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:2px}
+.lp-hbody b{font-size:12.5px}
+.lp-hbody p{margin:0;font-size:12px;line-height:1.45;color:var(--text-2,var(--txt-2))}
+.lp-hfix{color:var(--text-3)!important}
+.lp-hfix code{font-size:11.5px;padding:1px 5px;border-radius:6px;background:rgba(255,255,255,.07);overflow-wrap:anywhere;word-break:break-word}
+.lp-hpill{flex:none;display:inline-flex;align-items:center;height:22px;padding:0 9px;border-radius:999px;font-size:11px;font-weight:800;letter-spacing:.04em;text-transform:uppercase}
+.lp-hpill.ok{color:#4ADE9A;background:rgba(74,222,154,.12)}
+.lp-hpill.bad{color:#F0506E;background:rgba(240,80,110,.12)}
+.lp-hnote{margin:0;font-size:11.5px;line-height:1.45;color:var(--text-3);overflow-wrap:anywhere}
+.lp-hnote.warn{color:var(--amber,#E0A458)}
+.lp-testrow{display:flex;align-items:center;gap:8px;min-width:0}
+.lp-testrow .field-in{flex:1 1 auto;min-width:0;font-size:12.5px;padding:9px 11px}
+.lp-testrow .btn{flex:none}
+.lp-check{border:0;background:none;padding:0;font:inherit;color:var(--text-2,var(--txt-2));text-decoration:underline;text-underline-offset:2px;cursor:pointer}
+
+/* Leads: Verified / Unverified / Unsubscribed and submits (L2) */
+.lp-state{display:flex;flex-direction:column;align-items:flex-start;gap:4px}
+.lp-subs{border:0;background:none;padding:0;font:inherit;font-size:11.5px;color:var(--text-3);text-decoration:underline;text-underline-offset:2px;cursor:pointer}
+.lp-touches{list-style:none;margin:6px 0 0;padding:0;display:flex;flex-direction:column;gap:4px;font-size:11.5px;color:var(--text-3)}
+.lp-touches li{overflow-wrap:anywhere}
+.lp-deliv{display:block;margin-top:4px;font-size:11px;color:var(--text-3)}
+
+/* Copy for: the tracked link's source (L2) */
+.lp-copyfor{flex:none;min-height:30px;max-width:130px;padding:0 8px;border-radius:10px;border:0;background:var(--ibx-p2,#141414);box-shadow:var(--ibx-ring);color:var(--text);font:inherit;font-size:12px}
+
+/* Landing page: the thank-you next step (L2) */
+.lp-next{display:flex;flex-direction:column;gap:6px;min-width:0}
+.lp-nextrow{display:flex;gap:8px;align-items:center;min-width:0}
+.lp-nextrow input{flex:1 1 0;min-width:0;min-height:30px;padding:0 10px;font-size:12px}
+.lp-nextrow .ibx-btn{flex:none}

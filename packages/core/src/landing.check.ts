@@ -30,7 +30,7 @@ for (const bad of ["AI", "a--b", "-a", "a b", "", "a/b"]) assert.equal(isLanding
 // The DM link: torerone.com, never the API host, with the tracking the leads read.
 assert.equal(
   landingUrl("https://torerone.com", "ai-content-system", { keyword: "SYSTEM", platform: "instagram" }),
-  "https://torerone.com/v/ai-content-system?kw=SYSTEM&utm_source=instagram&utm_medium=dm&utm_campaign=ai-content-system",
+  "https://torerone.com/v/ai-content-system?kw=SYSTEM&utm_source=instagram&utm_medium=dm&utm_campaign=ai-content-system&utm_content=SYSTEM",
 );
 assert.equal(landingUrl("", "k1-live-test"), "https://torerone.com/v/k1-live-test");
 assert.equal(landingUrl("https://torerone.com/", "x", { platform: "youtube", medium: "comment" }), "https://torerone.com/v/x?utm_source=youtube&utm_medium=comment&utm_campaign=x");
@@ -49,7 +49,7 @@ const ok = { firstName: " Jordan ", lastName: "Rivera", email: " Jordan@Example.
   assert.equal(r.firstName, "Jordan");
   assert.equal(r.email, "jordan@example.com");
 }
-assert.deepEqual([...HEARD_ABOUT_OPTIONS], ["Instagram", "TikTok", "YouTube", "X", "LinkedIn", "Friend / Referral", "Other"]);
+assert.deepEqual([...HEARD_ABOUT_OPTIONS], ["YouTube", "LinkedIn", "Instagram", "TikTok", "X", "Friend", "Other"]);
 {
   const bad = leadSubmitSchema.safeParse({ ...ok, heardAbout: "Other" });
   assert.equal(bad.success, false);
@@ -99,7 +99,7 @@ const row: LeadRow = {
 const csv = leadsCsv([row]);
 const lines = csv.split("\r\n");
 assert.equal(lines[0]!.startsWith("Date,First name,Last name,Email,How they heard,Other,Video"), true);
-assert.equal(lines[1], '2026-12-02T08:00:00.000Z,Grok,Test,tye@mail.grokbot.com,Other,"live, test",Toreroflow landing page test,k1-live-test,TEST,instagram,instagram,dm,k1-live-test,,,No file attached,,yes');
+assert.equal(lines[1], '2026-12-02T08:00:00.000Z,Grok,Test,tye@mail.grokbot.com,Other,"live, test",Toreroflow landing page test,k1-live-test,TEST,instagram,instagram,dm,k1-live-test,,,No file attached,,yes,Unverified,1,');
 assert.equal(lines[2], "");
 
 assert.equal(fileSizeLabel(2.4 * 1024 * 1024), "2.4 MB");

@@ -111,6 +111,6 @@ assert.equal(await landingSlugFor(noPages, "p-next"), null);
 assert.equal(await formLinkFor(noPages, { linkedPostId: "p-next", platform: "tiktok", delivery: "reply" }, "GUIDE"), null);
 const withPages = { ...(prisma as object), landingPage: { findFirst: async ({ where }: Row) => (where.calendarPostId === "p-next" && where.enabled ? { slug: "new-guide" } : null) } } as never;
 assert.equal(await landingSlugFor(withPages, "p-next"), "new-guide", "the enabled landing page's slug");
-assert.equal(await formLinkFor(withPages, { linkedPostId: "p-next", platform: "tiktok", delivery: "reply" }, "GUIDE"), "https://torerone.com/v/new-guide?kw=GUIDE&utm_source=tiktok&utm_medium=comment&utm_campaign=new-guide");
+assert.equal(await formLinkFor(withPages, { linkedPostId: "p-next", platform: "tiktok", delivery: "reply" }, "GUIDE"), "https://torerone.com/v/new-guide?kw=GUIDE&utm_source=tiktok&utm_medium=comment&utm_campaign=new-guide&utm_content=GUIDE");
 
 console.log("triggerBind.check ok");

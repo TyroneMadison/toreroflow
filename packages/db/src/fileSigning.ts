@@ -77,10 +77,12 @@ export function signedFilePath(
   storageKey: string,
   secret: string,
   now: number = Date.now(),
+  /** Shorter links (the landing page's instant download, L2) round to the minute, not the hour. */
+  ttlMs: number = FILE_LINK_TTL_MS,
 ): string {
   const key = canonical(storageKey);
-  const expiresAt =
-    Math.ceil((now + FILE_LINK_TTL_MS) / EXPIRY_GRANULARITY_MS) * EXPIRY_GRANULARITY_MS;
+  const step = ttlMs < EXPIRY_GRANULARITY_MS ? 60_000 : EXPIRY_GRANULARITY_MS;
+  const expiresAt = Math.ceil((now + ttlMs) / step) * step;
   const params = new URLSearchParams({
     [EXPIRY_PARAM]: String(expiresAt),
     [SIGNATURE_PARAM]: sign(key, expiresAt, secret),

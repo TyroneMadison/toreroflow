@@ -8,6 +8,7 @@ import { openExternal } from "../../lib/external";
 import { useIsPhone } from "../../lib/phone";
 import { PF_ID } from "../../lib/platforms";
 import { cardGroup, deliveryLines, entryDirty, hasFormLinkVar, insertToken, pickerList, previewMessage, type PickerVideo } from "../../lib/videoTriggers";
+import { COPY_SOURCES, defaultCopySource, trackedFromBare } from "../../lib/landing";
 import { useAppState } from "../../state/AppState";
 import { I } from "./parts";
 import "./videotriggers.css";
@@ -60,6 +61,8 @@ export default function VideoTriggers({ client, selected, onSelect, extras }: { 
   const [saving, setSaving] = useState(false);
   const [problems, setProblems] = useState<string[]>([]);
   const [copied, setCopied] = useState(false);
+  // L2: which source the copied link is tracked for (the first platform switched on, until changed).
+  const [copyFor, setCopyFor] = useState<string | null>(null);
   const [tryText, setTryText] = useState("");
   const [results, setResults] = useState<TestResult[] | null>(null);
   const [pv, setPv] = useState<string | null>(null);
@@ -106,6 +109,9 @@ export default function VideoTriggers({ client, selected, onSelect, extras }: { 
   const list = videos ? pickerList(videos, tab, search) : [];
   const counts = Object.fromEntries(VIDEO_TABS.map((t) => [t.id, videos?.filter((v) => v.tab === t.id).length ?? 0]));
   const formLink = entry?.formLinkBare ?? null;
+  const copySource = copyFor ?? defaultCopySource(on);
+  // The link follows the keyword as typed, so it matches what the DM will carry once saved.
+  const copyLink = trackedFromBare(formLink, copySource, keyword);
   const dirty = !!entry && entryDirty(entry, { keyword, message, appendFormLink: append, platforms: on });
   const previewPlatform = pv && on.includes(pv) ? pv : (on[0] ?? entry?.platforms.find((p) => p.available)?.platform ?? "instagram");
   const previewRow = entry?.platforms.find((p) => p.platform === previewPlatform);
@@ -128,9 +134,9 @@ export default function VideoTriggers({ client, selected, onSelect, extras }: { 
     }
   };
   const copy = async () => {
-    if (!formLink) return;
+    if (!copyLink) return;
     try {
-      await navigator.clipboard.writeText(formLink);
+      await navigator.clipboard.writeText(copyLink);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2000);
     } catch {
@@ -274,7 +280,14 @@ export default function VideoTriggers({ client, selected, onSelect, extras }: { 
         <div className="vt-copyrow" data-testid="videotriggers.formlink">
           {formLink ? (
             <>
-              <input className={isPhone ? "mb-input vt-url" : "au-input vt-url"} readOnly value={formLink} aria-label="This video's form link" onFocus={(e) => e.currentTarget.select()} />
+              <select className={isPhone ? "mb-input vt-copyfor" : "au-input vt-copyfor"} value={copySource} onChange={(e) => setCopyFor(e.target.value)} aria-label="Copy the link for" data-testid="videotriggers.copyfor">
+                {COPY_SOURCES.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+              <input className={isPhone ? "mb-input vt-url" : "au-input vt-url"} readOnly value={copyLink ?? ""} aria-label="This video's form link" onFocus={(e) => e.currentTarget.select()} data-testid="videotriggers.link" />
               <button type="button" className={isPhone ? "mb-btn pri vt-copy" : "au-hbtn pri vt-copy"} onClick={() => void copy()} aria-live="polite" data-testid="videotriggers.copy">
                 {copied ? "Copied" : "Copy"}
               </button>

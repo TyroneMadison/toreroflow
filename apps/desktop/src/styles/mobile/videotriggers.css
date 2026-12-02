@@ -16,6 +16,8 @@
   .vt.ph .vt-chip{min-height:44px;padding:0 14px 0 10px;font-size:13px}
   .vt.ph .vt-copyrow{gap:8px}
   .vt.ph .vt-copy{min-height:44px;min-width:92px}
+  .vt.ph .vt-copyrow{flex-wrap:wrap}
+  .vt.ph .vt-copyfor{flex:1 1 100%;max-width:none;min-height:44px;font-size:16px}
   .vt.ph input,.vt.ph textarea{font-size:16px}
   .vt.ph .au-vars .ibx-btn{min-height:44px;height:auto;padding:0 12px}
   .vt.ph .vt-save .mb-btn,.vt.ph .au-try .mb-btn{min-height:44px}

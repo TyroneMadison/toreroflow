@@ -3,10 +3,22 @@ import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
+import dns from "node:dns/promises";
 import {
   DEFAULT_FORM_DM,
-  DEFAULT_SENDER_EMAIL,
+  evaluateSenderDns,
   fieldErrors,
+  leadState,
+  nextStepFields,
+  nextStepOf,
+  nextStepPairOk,
+  senderDomain,
+  senderOf,
+  TEST_EMAIL_DEFAULT_TO,
+  TEST_EMAIL_PER_HOUR,
+  trackedLinks,
+  type HealthRow,
+  type SenderDns,
   fileSizeLabel,
   HEARD_ABOUT_OPTIONS,
   LANDING_FILE_HINT,
@@ -25,7 +37,7 @@ import {
   transcriptFromSegments,
   type LeadRow,
 } from "@toreroflow/core";
-import { getPrisma, signedFilePath, videoTitle, type Prisma } from "@toreroflow/db";
+import { getPrisma, resendLastEvent, sendEmail, signedFilePath, uaHash, videoTitle, type Prisma } from "@toreroflow/db";
 import { actingUserId, isViewer } from "../auth/actingUser";
 import { env } from "../env";
 import { fileLink } from "../files/link";
@@ -50,11 +62,111 @@ import { videoEntry } from "./triggers";
 // Shared bits
 // ---------------------------------------------------------------------------
 
-/** An absolute signed link to a stored file (7 days), or null without a public API address. */
-export function absoluteFileLink(key: string | null | undefined): string | null {
+/** An absolute signed link to a stored file (7 days by default), or null without a public API address. */
+export function absoluteFileLink(key: string | null | undefined, ttlMs?: number): string | null {
   if (!key) return null;
-  const rel = signedFilePath(key, env.JWT_SECRET);
+  const rel = signedFilePath(key, env.JWT_SECRET, Date.now(), ttlMs);
   return env.PUBLIC_API_URL ? `${env.PUBLIC_API_URL}${rel}` : rel;
+}
+
+/** How long the thank-you state's instant download link works (L2). The emailed link is the long-lived one. */
+export const INSTANT_DOWNLOAD_TTL_MS = 30 * 60_000;
+
+// ---------------------------------------------------------------------------
+// Sender health and test emails (L2)
+// ---------------------------------------------------------------------------
+
+/** Deliveries that will not change again: the status API is not asked about them. */
+const FINAL_DELIVERY = new Set(["delivered", "bounced", "complained", "opened", "clicked"]);
+
+type SendRow = Prisma.EmailSendGetPayload<object>;
+const sendView = (r: SendRow) => ({
+  id: r.id,
+  to: r.toEmail,
+  from: r.fromEmail,
+  fromName: r.fromName,
+  replyTo: r.replyTo,
+  status: r.status,
+  error: r.error,
+  providerId: r.providerId,
+  delivery: r.delivery,
+  deliveryAt: r.deliveryAt?.toISOString() ?? null,
+  createdAt: r.createdAt.toISOString(),
+});
+
+function escHtml(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function testEmailHtml(i: { name: string; email: string; replyTo: string | null; at: string }): string {
+  return `
+<div style="font-family:Arial,Helvetica,sans-serif;max-width:560px;margin:0 auto;color:#111">
+  <h2 style="margin:18px 0 6px">Test email from Toreroflow</h2>
+  <p style="margin:0 0 14px;color:#444">Landing page emails go out exactly like this one.</p>
+  <p style="margin:0;line-height:1.6">From: <b>${escHtml(i.name)}</b> &lt;${escHtml(i.email)}&gt;<br>Reply-To: ${escHtml(i.replyTo ?? i.email)}<br>Sent: ${escHtml(i.at)}</p>
+</div>`;
+}
+
+export interface SenderHealth {
+  domain: string;
+  checkedAt: string;
+  cached: boolean;
+  rows: HealthRow[];
+  allOk: boolean;
+  provider: { name: "Resend"; domainStatus: string | null; note: string | null };
+}
+
+const healthCache = new Map<string, { at: number; value: SenderHealth }>();
+/** DNS and fetch for the sender-health route; the check swaps in fakes, the server uses real DNS. */
+export const healthDeps: Omit<HealthDeps, "refresh" | "now"> = {};
+const HEALTH_TTL_MS = 5 * 60_000;
+
+export interface HealthDeps {
+  resolveTxt?: (host: string) => Promise<string[][]>;
+  resolveMx?: (host: string) => Promise<Array<{ exchange: string }>>;
+  fetch?: typeof fetch;
+  refresh?: boolean;
+  now?: number;
+}
+
+/**
+ * SPF, DKIM and DMARC of a sender domain for Resend, from live DNS, plus the
+ * domain's status in Resend when the key may read it (a send-only key cannot:
+ * that is said, not hidden). Cached five minutes per domain.
+ */
+export async function senderHealth(domain: string, deps: HealthDeps = {}): Promise<SenderHealth> {
+  const now = deps.now ?? Date.now();
+  const hit = healthCache.get(domain);
+  if (hit && !deps.refresh && now - hit.at < HEALTH_TTL_MS) return { ...hit.value, cached: true };
+  const txt = deps.resolveTxt ?? dns.resolveTxt;
+  const mx = deps.resolveMx ?? dns.resolveMx;
+  const txtOf = async (host: string) => (await txt(host).catch(() => [] as string[][])).map((parts) => parts.join(""));
+  const answers: SenderDns = {
+    domain,
+    spfSend: await txtOf(`send.${domain}`),
+    mxSend: (await mx(`send.${domain}`).catch(() => [])).map((m) => m.exchange),
+    dkim: await txtOf(`resend._domainkey.${domain}`),
+    dmarc: await txtOf(`_dmarc.${domain}`),
+    root: await txtOf(domain),
+  };
+  const rows = evaluateSenderDns(answers);
+  let provider: SenderHealth["provider"] = { name: "Resend", domainStatus: null, note: env.RESEND_API_KEY ? null : "RESEND_API_KEY is not set on the server." };
+  if (env.RESEND_API_KEY) {
+    try {
+      const res = await (deps.fetch ?? fetch)("https://api.resend.com/domains", { headers: { Authorization: `Bearer ${env.RESEND_API_KEY}` }, signal: AbortSignal.timeout(10_000) });
+      if (res.status === 401 || res.status === 403) provider = { name: "Resend", domainStatus: null, note: "The Resend key can only send, so Resend's own domain status is not shown. The DNS rows above are checked live." };
+      else if (res.ok) {
+        const list = ((await res.json()) as { data?: Array<{ name?: string; status?: string }> }).data ?? [];
+        const d = list.find((x) => x.name?.toLowerCase() === domain);
+        provider = { name: "Resend", domainStatus: d?.status ?? null, note: d ? null : `${domain} is not added in Resend > Domains.` };
+      }
+    } catch {
+      provider = { name: "Resend", domainStatus: null, note: "Resend did not answer. The DNS rows above are checked live." };
+    }
+  }
+  const value: SenderHealth = { domain, checkedAt: new Date(now).toISOString(), cached: false, rows, allOk: rows.every((r) => r.ok), provider };
+  healthCache.set(domain, { at: now, value });
+  return value;
 }
 
 /** Writes are the operator's and full-access bots' (Polly); viewers read only. */
@@ -108,8 +220,12 @@ export interface LandingPageView {
   calendarPostId: string | null;
   thumbUrl: string | null;
   destinationUrl: string | null;
-  /** https://torerone.com/v/<slug>, no tracking (the copy button's link). */
+  /** https://torerone.com/v/<slug>, no tracking (the Open button). */
   formLink: string | null;
+  /** The tracked link per utm_source, what Copy copies (L2). */
+  trackedLinks: Record<string, string> | null;
+  /** The thank-you state's one next step (L2), or null when not set. */
+  nextStep: { label: string; url: string } | null;
   file: { name: string; size: number | null; sizeLabel: string; type: string | null; url: string | null } | null;
   leads: number;
   createdAt: string;
@@ -127,6 +243,8 @@ export function pageView(p: PageRow & { _count?: { leads: number } }): LandingPa
     thumbUrl: p.thumbKey ? fileLink(p.thumbKey) : null,
     destinationUrl: p.destinationUrl,
     formLink: formLinkUrl(env.LANDING_PAGE_BASE_URL, p.slug),
+    trackedLinks: trackedLinks(env.LANDING_PAGE_BASE_URL, p.slug, p.keyword),
+    nextStep: nextStepOf(p),
     file: p.fileKey ? { name: p.fileName ?? "file", size: p.fileSize, sizeLabel: fileSizeLabel(p.fileSize), type: p.fileType, url: fileLink(p.fileKey) } : null,
     leads: p._count?.leads ?? 0,
     createdAt: p.createdAt.toISOString(),
@@ -210,8 +328,10 @@ const patchSchema = z
     title: z.string().trim().min(1).max(200).optional(),
     destinationUrl: z.string().trim().url().max(1000).refine((u) => /^https?:\/\//i.test(u), "Use an http or https link").nullable().optional().or(z.literal("").transform(() => null)),
     keyword: z.string().trim().max(60).optional(),
+    ...nextStepFields,
   })
-  .strict();
+  .strict()
+  .refine(nextStepPairOk, { message: "Give the next step both a label and a link, or clear both", path: ["nextStepUrl"] });
 
 const createSchema = z.object({ postId: z.string().min(1).max(64), keyword: z.string().max(60).optional(), title: z.string().trim().max(200).optional() }).strict();
 
@@ -268,6 +388,8 @@ export async function landingPageRoutes(app: FastifyInstance): Promise<void> {
         ...(body.title !== undefined ? { title: body.title } : {}),
         ...(body.destinationUrl !== undefined ? { destinationUrl: body.destinationUrl } : {}),
         ...(keyword !== undefined ? { keyword } : {}),
+        ...(body.nextStepLabel !== undefined ? { nextStepLabel: body.nextStepLabel || null } : {}),
+        ...(body.nextStepUrl !== undefined ? { nextStepUrl: body.nextStepUrl || null } : {}),
       },
       include: pageSelectCounts,
     });
@@ -365,8 +487,39 @@ export async function landingPageRoutes(app: FastifyInstance): Promise<void> {
         emailStatus: l.emailStatus,
         emailError: l.emailError,
         emailSentAt: l.emailSentAt?.toISOString() ?? null,
+        // L2: one lead per (page, email), every submit a touch; verified by the email link; unsubscribed by its link.
+        touchCount: l.touchCount,
+        lastTouchAt: l.lastTouchAt.toISOString(),
+        state: leadState(l),
+        verifiedAt: l.verifiedAt?.toISOString() ?? null,
+        openedAt: l.openedAt?.toISOString() ?? null,
+        unsubscribedAt: l.unsubscribedAt?.toISOString() ?? null,
+        emailDelivery: l.emailDelivery,
       })),
       keywords: keywords.map((k) => k.keyword!).filter(Boolean).sort(),
+    };
+  });
+
+  /** Every submit of one lead, newest first (L2): the attribution of each touch. */
+  app.get<{ Params: { id: string; lid: string } }>("/clients/:id/landing-pages/leads/:lid/touches", async (request, reply) => {
+    const lead = await prisma.landingLead.findFirst({ where: { id: request.params.lid, clientId: request.params.id }, select: { id: true } });
+    if (!lead) return reply.status(404).send({ error: "lead not found" });
+    const rows = await prisma.leadTouch.findMany({ where: { leadId: lead.id }, orderBy: { createdAt: "desc" }, take: 100 });
+    return {
+      touches: rows.map((t) => ({
+        id: t.id,
+        createdAt: t.createdAt.toISOString(),
+        slug: t.slug,
+        utmSource: t.utmSource,
+        utmMedium: t.utmMedium,
+        utmCampaign: t.utmCampaign,
+        utmContent: t.utmContent,
+        keyword: t.keyword,
+        platform: t.platform,
+        heardAbout: t.heardAbout,
+        heardAboutOther: t.heardAboutOther,
+        referrer: t.referrer,
+      })),
     };
   });
 
@@ -395,6 +548,10 @@ export async function landingPageRoutes(app: FastifyInstance): Promise<void> {
           emailStatus: l.emailStatus,
           emailError: l.emailError,
           repeat: l.repeat,
+          touchCount: l.touchCount,
+          lastTouchAt: l.lastTouchAt,
+          verifiedAt: l.verifiedAt,
+          unsubscribedAt: l.unsubscribedAt,
         }),
       ),
     );
@@ -422,16 +579,84 @@ export async function landingPageRoutes(app: FastifyInstance): Promise<void> {
     return { ...scan, hasTranscript: !!transcript?.trim(), message: scan.best ? null : NO_CTA_MESSAGE };
   });
 
-  // The sender address (Settings > Connected Accounts, Torerone's card).
+  // The sender (Settings > Connected Accounts, Torerone's card): address, From name and Reply-To (L2).
+  const senderSelect = { senderEmail: true, senderName: true, replyTo: true } as const;
+  const senderView = (c: { senderEmail: string | null; senderName: string | null; replyTo: string | null }) => {
+    const s = senderOf(c);
+    return { senderEmail: s.email, isDefault: !c.senderEmail, senderName: s.name, senderNameIsDefault: !c.senderName, replyTo: c.replyTo ?? "", emailConfigured: !!env.RESEND_API_KEY };
+  };
   app.get<{ Params: { id: string } }>("/clients/:id/sender-email", async (request) => {
-    const c = await prisma.client.findUniqueOrThrow({ where: { id: request.params.id }, select: { senderEmail: true } });
-    return { senderEmail: c.senderEmail ?? DEFAULT_SENDER_EMAIL, isDefault: !c.senderEmail, emailConfigured: !!env.RESEND_API_KEY };
+    return senderView(await prisma.client.findUniqueOrThrow({ where: { id: request.params.id }, select: senderSelect }));
   });
   app.put<{ Params: { id: string } }>("/clients/:id/sender-email", async (request, reply) => {
     const parsed = senderEmailSchema.safeParse(request.body ?? {});
     if (!parsed.success) return reply.status(400).send({ error: "validation", fields: fieldErrors(parsed.error) });
-    const c = await prisma.client.update({ where: { id: request.params.id }, data: { senderEmail: parsed.data.senderEmail }, select: { senderEmail: true } });
-    return { senderEmail: c.senderEmail ?? DEFAULT_SENDER_EMAIL, isDefault: !c.senderEmail, emailConfigured: !!env.RESEND_API_KEY };
+    const v = parsed.data;
+    const c = await prisma.client.update({
+      where: { id: request.params.id },
+      data: {
+        ...(v.senderEmail !== undefined ? { senderEmail: v.senderEmail } : {}),
+        ...(v.senderName !== undefined ? { senderName: v.senderName?.trim() || null } : {}),
+        ...(v.replyTo !== undefined ? { replyTo: v.replyTo || null } : {}),
+      },
+      select: senderSelect,
+    });
+    return senderView(c);
+  });
+
+  /** SPF, DKIM and DMARC for the sender's domain, pass or fail with the record to add (L2). Cached five minutes; refresh=1 rechecks. */
+  app.get<{ Params: { id: string }; Querystring: { refresh?: string } }>("/clients/:id/sender-health", async (request) => {
+    const c = await prisma.client.findUniqueOrThrow({ where: { id: request.params.id }, select: senderSelect });
+    return senderHealth(senderDomain(senderOf(c).email), { ...healthDeps, refresh: request.query.refresh === "1" });
+  });
+
+  /**
+   * Send a test email through the real send path (sendEmail, the one the
+   * lead emails use), From the saved sender, name and Reply-To (L2). Five an
+   * hour per brand. The answer carries Resend's id and whether it accepted.
+   */
+  const testLimit = rateLimiter("sender-test", 60 * 60_000, TEST_EMAIL_PER_HOUR);
+  const testBody = z.object({ to: z.string().trim().toLowerCase().max(254).email("Enter a valid email").optional() }).strict();
+  app.post<{ Params: { id: string } }>("/clients/:id/sender-email/test", async (request, reply) => {
+    const parsed = testBody.safeParse(request.body ?? {});
+    if (!parsed.success) return reply.status(400).send({ error: "validation", fields: fieldErrors(parsed.error) });
+    const limit = await testLimit(request.params.id);
+    if (!limit.allowed) return reply.status(429).send({ error: "rate_limited", detail: `At most ${TEST_EMAIL_PER_HOUR} test emails an hour. Try again later.` });
+    const c = await prisma.client.findUniqueOrThrow({ where: { id: request.params.id }, select: { name: true, ...senderSelect } });
+    const s = senderOf(c);
+    const to = parsed.data.to ?? TEST_EMAIL_DEFAULT_TO;
+    const at = new Date().toUTCString();
+    const r = await sendEmail(
+      {
+        clientId: request.params.id,
+        kind: "test",
+        to,
+        from: { email: s.email, name: s.name },
+        replyTo: s.replyTo,
+        subject: `Test email from ${s.name}`,
+        html: testEmailHtml({ name: s.name, email: s.email, replyTo: s.replyTo, at }),
+        text: `This is a test email from Toreroflow.\n\nFrom: ${s.name} <${s.email}>\nReply-To: ${s.replyTo ?? s.email}\nSent: ${at}\n\nLanding page emails go out exactly like this one.`,
+      },
+      { prisma, apiKey: env.RESEND_API_KEY },
+    );
+    request.log.info({ clientId: request.params.id, status: r.status, providerId: r.providerId }, "sender test email");
+    const row = await prisma.emailSend.findUniqueOrThrow({ where: { id: r.id } });
+    return reply.status(r.status === "accepted" ? 201 : 200).send({ send: sendView(row) });
+  });
+
+  /** The latest test emails with what Resend said since; refresh=1 asks Resend's status API about the newest. */
+  app.get<{ Params: { id: string }; Querystring: { refresh?: string } }>("/clients/:id/sender-email/tests", async (request) => {
+    let note: string | null = null;
+    const rows = await prisma.emailSend.findMany({ where: { clientId: request.params.id, kind: "test" }, orderBy: { createdAt: "desc" }, take: 5 });
+    const newest = rows[0];
+    if (request.query.refresh === "1" && newest?.providerId && !FINAL_DELIVERY.has(newest.delivery ?? "")) {
+      const r = await resendLastEvent(newest.providerId, env.RESEND_API_KEY);
+      if (r.event && r.event !== newest.delivery) {
+        rows[0] = await prisma.emailSend.update({ where: { id: newest.id }, data: { delivery: r.event, deliveryAt: new Date() } });
+      }
+      note = r.error;
+    }
+    return { sends: rows.map(sendView), note, webhook: !!env.RESEND_WEBHOOK_SECRET };
   });
 
   /**
@@ -558,6 +783,8 @@ export async function publicLandingRoutes(app: FastifyInstance): Promise<void> {
       form: { fields: [...LEAD_FIELDS], heardAboutOptions: [...HEARD_ABOUT_OPTIONS] },
       hasFile: !!p.fileKey,
       ...(p.fileKey ? { fileName: p.fileName ?? "file" } : {}),
+      // L2: the thank-you state's one next step, or null (hidden).
+      nextStep: nextStepOf(p),
     };
   });
 
@@ -578,34 +805,52 @@ export async function publicLandingRoutes(app: FastifyInstance): Promise<void> {
     }
     if (!parsed.success) return reply.status(400).send({ error: "validation", fields: fieldErrors(parsed.error) });
     const v = parsed.data;
-    const repeat = !!(await prisma.landingLead.findFirst({ where: { landingPageId: p.id, email: v.email }, select: { id: true } }));
     const emailStatus = !p.fileKey ? "skipped_no_file" : env.RESEND_API_KEY ? "queued" : "not_configured";
-    const lead = await prisma.landingLead.create({
-      data: {
-        landingPageId: p.id,
-        clientId: p.clientId,
-        firstName: v.firstName,
-        lastName: v.lastName,
-        email: v.email,
-        heardAbout: v.heardAbout,
-        heardAboutOther: v.heardAbout === "Other" ? (v.heardAboutOther?.trim() ?? null) : null,
-        calendarPostId: p.calendarPostId,
-        keyword: (v.kw && normalizeKeyword(v.kw)) || p.keyword,
-        platform: leadPlatform(v.platform, v.utm_source),
-        utmSource: v.utm_source || null,
-        utmMedium: v.utm_medium || null,
-        utmCampaign: v.utm_campaign || null,
-        utmContent: v.utm_content || null,
-        referrer: v.referrer || (typeof request.headers.referer === "string" ? request.headers.referer.slice(0, 500) : null),
-        repeat,
-        emailStatus,
-        emailError: emailStatus === "not_configured" ? "RESEND_API_KEY is not set on the server" : null,
-      },
-      select: { id: true },
+    const emailError = emailStatus === "not_configured" ? "RESEND_API_KEY is not set on the server" : null;
+    // This submit's attribution: the lead keeps its first one; every submit is a touch.
+    const touch = {
+      keyword: (v.kw && normalizeKeyword(v.kw)) || p.keyword,
+      platform: leadPlatform(v.platform, v.utm_source),
+      utmSource: v.utm_source || null,
+      utmMedium: v.utm_medium || null,
+      utmCampaign: v.utm_campaign || null,
+      utmContent: v.utm_content || null,
+      heardAbout: v.heardAbout,
+      heardAboutOther: v.heardAbout === "Other" ? (v.heardAboutOther?.trim() ?? null) : null,
+      referrer: v.referrer || (typeof request.headers.referer === "string" ? request.headers.referer.slice(0, 500) : null),
+    };
+    // L2: one lead per (page, lower-cased email). A repeat submit sends the file
+    // again and logs a touch; it never makes a second lead or moves the first touch.
+    const again = async (id: string) =>
+      prisma.landingLead.update({
+        where: { id },
+        data: { firstName: v.firstName, lastName: v.lastName, touchCount: { increment: 1 }, lastTouchAt: new Date(), repeat: true, emailStatus, emailError, emailAttempts: 0 },
+        select: { id: true },
+      });
+    const existing = await prisma.landingLead.findFirst({ where: { landingPageId: p.id, email: v.email }, select: { id: true } });
+    let lead: { id: string };
+    if (existing) lead = await again(existing.id);
+    else {
+      try {
+        lead = await prisma.landingLead.create({
+          data: { landingPageId: p.id, clientId: p.clientId, firstName: v.firstName, lastName: v.lastName, email: v.email, calendarPostId: p.calendarPostId, ...touch, emailStatus, emailError },
+          select: { id: true },
+        });
+      } catch (e) {
+        // Two submits at once: the unique (page, email) lets one create; the other is a repeat.
+        const raced = (e as { code?: string }).code === "P2002" ? await prisma.landingLead.findFirst({ where: { landingPageId: p.id, email: v.email }, select: { id: true } }) : null;
+        if (!raced) throw e;
+        lead = await again(raced.id);
+      }
+    }
+    await prisma.leadTouch.create({
+      data: { leadId: lead.id, landingPageId: p.id, clientId: p.clientId, slug: p.slug, ...touch, uaHash: uaHash(typeof request.headers["user-agent"] === "string" ? request.headers["user-agent"] : null) },
     });
+    const repeat = !!existing;
     request.log.info({ landingPageId: p.id, leadId: lead.id, emailStatus, repeat }, "landing lead saved");
-    const downloadUrl = p.fileKey ? absoluteFileLink(p.fileKey) : p.destinationUrl;
-    return reply.status(201).send({ ok: true, emailStatus, ...(downloadUrl ? { downloadUrl } : {}) });
+    // The instant download on the thank-you state is short-lived; the email carries the lasting link.
+    const downloadUrl = p.fileKey ? absoluteFileLink(p.fileKey, INSTANT_DOWNLOAD_TTL_MS) : p.destinationUrl;
+    return reply.status(201).send({ ok: true, emailStatus, ...(downloadUrl ? { downloadUrl } : {}), repeat, nextStep: nextStepOf(p) });
   });
 }
 

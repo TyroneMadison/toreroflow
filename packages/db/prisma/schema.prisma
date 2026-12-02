@@ -300,6 +300,10 @@ model Client {
   /// torerone.com form and workflow emails send. Null means the default,
   /// tyrone@torerone.com (DEFAULT_SENDER_EMAIL in @toreroflow/core). Read at send time.
   senderEmail           String?
+  /// L2: the From name on those emails. Null means "Tyrone Madison" (DEFAULT_SENDER_NAME).
+  senderName            String?
+  /// L2: the Reply-To on those emails. Null means replies go to the sender address.
+  replyTo               String?
   revenueEntries        RevenueEntry[]
   invoices              Invoice[]
   createdAt             DateTime       @default(now())
@@ -2623,6 +2627,9 @@ model LandingPage {
   fileSize       Int?
   fileType       String?
   createdById    String?
+  /// L2: the one next step on the thank-you state (label + https link). Hidden when empty.
+  nextStepLabel  String?
+  nextStepUrl    String?
   createdAt      DateTime      @default(now())
   updatedAt      DateTime      @updatedAt
 
@@ -2654,8 +2661,22 @@ model LandingLead {
   utmCampaign     String?
   utmContent      String?
   referrer        String?
-  /// The same email already submitted this page before.
+  /// The same email submitted this page more than once (touchCount > 1).
   repeat          Boolean     @default(false)
+  /// L2: one lead per (page, lower-cased email). Every submit is a LeadTouch;
+  /// the utm and keyword columns above stay the first touch.
+  touchCount      Int         @default(1)
+  lastTouchAt     DateTime    @default(now())
+  /// Set when the lead opens the tracked link in the email (proves the address).
+  verifiedAt      DateTime?
+  /// Set when the provider reports the email was opened (Resend webhook).
+  openedAt        DateTime?
+  /// Set by the unsubscribe link or one-click header. Transactional file emails still go.
+  unsubscribedAt  DateTime?
+  /// The provider's id for the last file email, and what the provider said since.
+  emailMessageId  String?
+  /// delivered | bounced | complained | delivery_delayed (Resend webhook)
+  emailDelivery   String?
   /// queued | sending | sent | failed | skipped_no_file | not_configured
   emailStatus     String      @default("queued")
   emailError      String?
@@ -2664,10 +2685,11 @@ model LandingLead {
   createdAt       DateTime    @default(now())
   updatedAt       DateTime    @updatedAt
 
-  page LandingPage @relation(fields: [landingPageId], references: [id], onDelete: Cascade)
+  page    LandingPage @relation(fields: [landingPageId], references: [id], onDelete: Cascade)
+  touches LeadTouch[]
 
+  @@unique([landingPageId, email])
   @@index([landingPageId, createdAt])
-  @@index([landingPageId, email])
   @@index([clientId, createdAt])
   @@index([emailStatus])
 }
@@ -2703,4 +2725,55 @@ model LinkedInManualPost {
   @@unique([socialAccountId, linkedinPostId])
   @@index([calendarPostId])
   @@index([clientId, status])
+}
+
+/// L2: one form submit by a lead (the first one included). Attribution per touch.
+model LeadTouch {
+  id              String      @id @default(cuid())
+  leadId          String
+  landingPageId   String
+  clientId        String
+  slug            String
+  utmSource       String?
+  utmMedium       String?
+  utmCampaign     String?
+  utmContent      String?
+  keyword         String?
+  platform        String?
+  heardAbout      String?
+  heardAboutOther String?
+  referrer        String?
+  /// sha256 of the browser's user agent, first 16 hex characters. Never the raw string.
+  uaHash          String?
+  createdAt       DateTime    @default(now())
+
+  lead LandingLead @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  @@index([leadId, createdAt])
+}
+
+/// L2: every email sent through Resend for a brand (test emails and lead file
+/// emails), with the provider's id and what its webhook reported since.
+model EmailSend {
+  id         String    @id @default(cuid())
+  clientId   String
+  /// test | lead_file
+  kind       String
+  toEmail    String
+  fromEmail  String
+  fromName   String
+  replyTo    String?
+  subject    String
+  leadId     String?
+  /// accepted | failed | not_configured
+  status     String
+  error      String?
+  providerId String?   @unique
+  /// delivered | bounced | complained | delivery_delayed | opened | clicked
+  delivery   String?
+  deliveryAt DateTime?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  @@index([clientId, kind, createdAt])
 }

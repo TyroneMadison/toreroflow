@@ -19,3 +19,4 @@ export * from "./rehome";
 export * from "./dmEvents";
 export * from "./triggerBind";
 export * from "./linkedinTag";
+export * from "./outbound";
