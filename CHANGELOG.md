@@ -5,6 +5,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Every change ships to both surfaces: the web app at app.torerone.com and the
 desktop app (a `v*` tag publishes it through auto-update).
 
+## [0.3.82] - 2026-12-02
+
+### Added - Sender deliverability and lead form upgrades (L2, improvements 11 to 20, Torerone only)
+
+- **Sender health** (11): next to the sender email in Settings > Connected Accounts, Torerone's card, a pass or fail row each for SPF, DKIM and DMARC on the sender's domain, checked live for Resend (send.<domain> SPF and bounce MX, resend._domainkey, _dmarc and its policy), with a plain reason and the exact record to add when one fails. Cached five minutes; **Recheck** asks again. torerone.com passes all three today (DMARC p=none)
+- **Send test email** (12): a recipient field (default tye@mail.grokbot.com) and **Send test**, through the same send path as lead emails, with Resend's message id and whether it accepted. Five an hour. Delivered, bounced and opened come from the Resend webhook once its secret is set (dark until then: docs/email-deliverability.md)
+- **From name and Reply-To** (13): beside the sender, default "Tyrone Madison" and replies to the sender. Every lead email and test email reads all three at send time
+- **UTM on every link** (14): DM and reply links and the Copy buttons now carry utm_source, utm_medium, utm_campaign and utm_content (the keyword). Copy has a "for" picker: YouTube, Instagram, TikTok, X or LinkedIn
+- **One lead per email** (15): a lead is unique per landing page and lower-cased email. A repeat submit sends the file again and logs a touch (time, utm, how they heard, a hash of the browser) without making a second lead or changing the first touch. Existing duplicates were merged, the earliest kept. Leads shows the submit count and each submit
+- **Instant download** (16): the thank-you state offers the file right away (a 30 minute link) while the email still goes out. The email's download button marks the lead **Verified**; Leads shows Verified or Unverified (opens too, once the webhook is on)
+- **How did you hear about me** (17): YouTube, LinkedIn, Instagram, TikTok, X, Friend, Other, preselected from the link's utm_source
+- **Consent and unsubscribe** (18): a consent line under the form; every lead email has a visible unsubscribe link plus List-Unsubscribe (https and mailto) and List-Unsubscribe-Post one-click headers. Unsubscribing marks the lead (Leads shows **Unsubscribed**); a file asked for again still arrives
+- **Video and named button** (19) and **one next step** (20) on torerone.com/v/<slug>: the video's thumbnail and title above the form, the submit button names the file, and a thank-you next step (label and link) set per landing page in Workflows, hidden when empty
+- Every new or changed route answers 403 for any other brand (Polly included), viewers read but cannot change or send, the worker never sends another brand's lead, and nothing new renders for another brand. Other screens look and behave as before
+
 ## [0.3.81] - 2026-12-02
 
 ### Added - LinkedIn video posts, posts made by hand, per-video LinkedIn numbers, report and Connected Accounts (J2, Torerone only)
