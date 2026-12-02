@@ -100,6 +100,66 @@ export function boxStyle(b: Box): { left: string; top: string; width: string; he
   return { left: pct(b.x), top: pct(b.y), width: pct(b.width), height: pct(b.height) };
 }
 
+/** A rectangle in screen pixels, as getBoundingClientRect gives it. */
+export interface Rect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+const overlap = (a: Rect, b: Rect): number =>
+  Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) *
+  Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+
+/**
+ * Where the selected box's toolbar goes, in the same pixels as the rects.
+ *
+ * Tries below the box, then above it, then beside it, each at a few horizontal
+ * alignments, and keeps the first spot that stays inside the visible document
+ * and clear of every other box and floating control (with `gap` of room). When
+ * nothing is clear it takes the spot that covers the least. Null when the box
+ * itself has scrolled out of view, so the toolbar hides instead of floating
+ * over nothing.
+ */
+export function placeToolbar(
+  box: Rect,
+  size: { width: number; height: number },
+  view: Rect,
+  obstacles: Rect[],
+  gap = 8,
+): { left: number; top: number } | null {
+  if (overlap(box, view) <= 0) return null;
+  const { width: w, height: h } = size;
+  const m = 6;
+  const clampX = (x: number) => Math.max(view.left + m, Math.min(x, view.right - m - w));
+  const clampY = (y: number) => Math.max(view.top + m, Math.min(y, view.bottom - m - h));
+  const xs = [box.left, box.right - w, (box.left + box.right - w) / 2].map(clampX);
+  const spots: { left: number; top: number }[] = [];
+  for (const top of [box.bottom + gap, box.top - gap - h]) for (const left of xs) spots.push({ left, top });
+  for (const left of [box.right + gap, box.left - gap - w]) spots.push({ left, top: clampY(box.top) });
+
+  const grow = (r: Rect, d: number): Rect => ({ left: r.left - d, top: r.top - d, right: r.right + d, bottom: r.bottom + d });
+  const blocked = [grow(box, gap / 2), ...obstacles.map((o) => grow(o, gap / 2))];
+  let best = spots[0]!;
+  let bestScore = Infinity;
+  for (const s of spots) {
+    const r = { left: s.left, top: s.top, right: s.left + w, bottom: s.top + h };
+    const outside =
+      Math.max(0, view.left + m - r.left) +
+      Math.max(0, r.right - (view.right - m)) +
+      Math.max(0, view.top + m - r.top) +
+      Math.max(0, r.bottom - (view.bottom - m));
+    const score = outside * 1e6 + blocked.reduce((n, o) => n + overlap(r, o), 0);
+    if (score < bestScore) {
+      best = s;
+      bestScore = score;
+      if (score === 0) break;
+    }
+  }
+  return best;
+}
+
 const EMAIL = /^[^@\s]+@[^@\s.]+\.[^@\s]+$/;
 
 /**

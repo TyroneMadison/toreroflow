@@ -14,6 +14,7 @@ import {
   daysLeft,
   dropBox,
   moveBox,
+  placeToolbar,
   progress,
   resizeBox,
   signedCount,
@@ -264,5 +265,28 @@ const linked = { ...base, signers: [sig({ id: "a", order: 1, signingUrl: "https:
 assert.deepEqual(copyable(linked, now).map((s) => s.id), ["a"], "only whoever is up");
 assert.deepEqual(copyable({ ...linked, expiresAt: "2026-11-17T00:00:00Z" }, now), [], "never once expired");
 assert.deepEqual(copyable({ ...linked, status: "draft" }, now), [], "never on a draft");
+
+/* ---- the selected box's toolbar never covers another box ---- */
+{
+  const view = { left: 0, top: 0, right: 400, bottom: 600 };
+  const size = { width: 200, height: 40 };
+  const r = (left: number, top: number, w: number, h: number) => ({ left, top, right: left + w, bottom: top + h });
+  const hits = (p: { left: number; top: number } | null, o: ReturnType<typeof r>) =>
+    !!p && p.left < o.right && p.left + size.width > o.left && p.top < o.bottom && p.top + size.height > o.top;
+
+  const box = r(50, 100, 120, 30);
+  assert.deepEqual(placeToolbar(box, size, view, []), { left: 50, top: 138 }, "below the box, lined up with it");
+  assert.deepEqual(placeToolbar(r(50, 540, 120, 30), size, view, []), { left: 50, top: 492 }, "above when there is no room below");
+  const under = r(40, 140, 200, 30);
+  const p1 = placeToolbar(box, size, view, [under]);
+  assert.equal(p1!.top < box.top, true, "flips above a box sitting right under it");
+  assert.equal(hits(p1, under), false, "and clears it");
+  const over = r(40, 50, 200, 40);
+  const p2 = placeToolbar(box, size, view, [under, over]);
+  assert.equal(hits(p2, under) || hits(p2, over) || hits(p2, box), false, "boxed in above and below: goes beside it");
+  const edge = placeToolbar(r(330, 100, 60, 30), size, view, []);
+  assert.equal(edge!.left + size.width <= view.right - 6 && edge!.left >= 6, true, "stays inside the document on the right edge");
+  assert.equal(placeToolbar(r(50, 700, 120, 30), size, view, []), null, "hidden once the box scrolls out of view");
+}
 
 console.log("signatures.check: ok");

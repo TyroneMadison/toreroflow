@@ -78,7 +78,7 @@ export default function PdfPages({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bytes]);
 
-  if (!pages.length) return <div className="sg-loading">Opening the document…</div>;
+  if (!pages.length) return <PdfLoading />;
 
   return (
     <div className="sg-pages">
@@ -88,8 +88,10 @@ export default function PdfPages({
           className="sg-page"
           data-page={i}
           style={{ aspectRatio: `${p.width} / ${p.height}` }}
-          onPointerDown={(e) => {
-            // Only a click on the page itself, never one that started on a box.
+          onClick={(e) => {
+            // Only a click on the page itself, never one on a box. A click, not
+            // a pointer down: a finger that swipes to scroll never fires one,
+            // so scrolling a phone never drops a box.
             if (!onPagePointer || e.target !== e.currentTarget) return;
             const r = e.currentTarget.getBoundingClientRect();
             onPagePointer(i, (e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
@@ -108,6 +110,21 @@ export default function PdfPages({
           {overlay?.(i)}
         </div>
       ))}
+    </div>
+  );
+}
+
+/** The page-shaped placeholder while pdf.js opens the file. */
+export function PdfLoading() {
+  return (
+    <div className="sg-loading" aria-live="polite">
+      <div className="sg-ghost" aria-hidden="true">
+        <span style={{ width: "40%" }} />
+        <span style={{ width: "85%" }} />
+        <span style={{ width: "70%" }} />
+        <span style={{ width: "78%" }} />
+      </div>
+      <p>Opening the document…</p>
     </div>
   );
 }
