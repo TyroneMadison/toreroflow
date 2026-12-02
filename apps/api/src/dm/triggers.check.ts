@@ -37,10 +37,13 @@ const SOCIALS: Row[] = [
 const POSTS: Row[] = [
   { id: "p-prev", clientId: "c-tor", deletedAt: null, status: "posted", createdAt: new Date(), mediaAsset: { id: "m1", draftCopy: { title: "Old guide" }, originalName: "a.mp4", coverKey: null, thumbDeletedAt: null } },
   { id: "p-next", clientId: "c-tor", deletedAt: null, status: "scheduled", createdAt: new Date(), mediaAsset: { id: "m2", draftCopy: { title: "New guide" }, originalName: "b.mp4", coverKey: null, thumbDeletedAt: null } },
+  // L1: a video up on YouTube, for the reply variants and safety settings.
+  { id: "p-yt", clientId: "c-tor", deletedAt: null, status: "posted", createdAt: new Date(), mediaAsset: { id: "m3", draftCopy: { title: "Link video" }, originalName: "c.mp4", coverKey: null, thumbDeletedAt: null } },
 ];
 const TARGETS: Row[] = [
   { id: "t1", postId: "p-prev", socialAccountId: "sa-tt", platform: "tiktok", status: "posted", scheduledAt: new Date("2026-11-20T15:00:00Z"), publishedAt: new Date("2026-11-20T15:01:00Z"), platformPostId: "7440", remoteUrl: "https://www.tiktok.com/@torerone/video/7440", remotePostId: "zp1", error: null },
   { id: "t2", postId: "p-next", socialAccountId: "sa-tt", platform: "tiktok", status: "scheduled", scheduledAt: new Date(Date.now() + 3 * 86_400_000), publishedAt: null, platformPostId: null, remoteUrl: null, remotePostId: null, error: null },
+  { id: "t4", postId: "p-yt", socialAccountId: "sa-yt", platform: "youtube", status: "posted", scheduledAt: new Date("2026-11-25T15:00:00Z"), publishedAt: new Date("2026-11-25T15:01:00Z"), platformPostId: "ytv1", remoteUrl: "https://youtu.be/ytv1", remotePostId: "zp4", error: null },
   { id: "t3", postId: "p-next", socialAccountId: "sa-ig", platform: "instagram", status: "scheduled", scheduledAt: new Date(Date.now() + 3 * 86_400_000), publishedAt: null, platformPostId: null, remoteUrl: null, remotePostId: null, error: null },
 ];
 let automations: Row[] = [];
@@ -100,7 +103,30 @@ fake("post", {
 });
 fake("postTarget", { update: async ({ where, data }: Row) => apply(TARGETS.find((t) => t.id === where.id)!, data) });
 // K1's landing pages: none for these videos (the form link stays empty).
-fake("landingPage", { findFirst: async () => null });
+fake("landingPage", { findFirst: async () => null, findMany: async () => [] });
+// L1: reply runs, landing visits, the quota day and the channels' caps.
+let RUNS: Row[] = [];
+let QUOTA: Row | null = null;
+const DMACCOUNTS: Row[] = [];
+fake("dmAutomationRun", {
+  findMany: async ({ where }: Row) => RUNS.filter((r) => !where.automationId?.in || where.automationId.in.includes(r.automationId)),
+  findFirst: async () => null,
+  count: async () => 0,
+});
+fake("landingVisit", { findMany: async () => [] });
+fake("youTubeQuotaDay", { findUnique: async () => QUOTA });
+fake("dmAccount", {
+  upsert: async ({ where, create, update }: Row) => {
+    let a = DMACCOUNTS.find((x) => x.socialAccountId === where.socialAccountId);
+    if (!a) {
+      a = { id: nid("dma"), ...create } as Row;
+      DMACCOUNTS.push(a);
+    } else Object.assign(a, update);
+    const s = SOCIALS.find((x) => x.id === where.socialAccountId)!;
+    s.dmAccount = { id: a.id, automationsPausedAt: null, transport: "zernio", status: "active", replyHourlyCap: a.replyHourlyCap };
+    return a;
+  },
+});
 
 // ---- Zernio, faked ----
 const zcalls: Row[] = [];
@@ -229,7 +255,7 @@ const xpub = await call("POST", `/clients/c-tor/triggers/${xr.automation.id}/pub
 assert.equal(xpub.statusCode, 200, xpub.body);
 assert.equal(zcalls.length, 0, "publishing creates nothing at Zernio");
 const xt = (await call("POST", `/clients/c-tor/triggers/${xr.automation.id}/test`, OWNER, { text: "GUIDE" })).json();
-assert.equal(xt.wouldSend.text, "Hi Maya");
+assert.equal(xt.wouldSend.text, "Hi Jordan");
 assert.ok(xt.wouldSend.fallback);
 
 // Incomplete rules do not publish.
@@ -288,12 +314,116 @@ assert.equal(made.find((r) => r.platform === "x")!.status, "paused", "switched o
 
 // The picker: calendar posts in the calendar card's shape, sorted into tabs.
 const vids = (await call("GET", "/clients/c-tor/triggers/videos?accountId=sa-tt")).json().videos;
-assert.deepEqual(vids.map((v: Row) => [v.postId, v.tab]).sort(), [["p-next", "upcoming"], ["p-prev", "previous"]]);
+assert.deepEqual(vids.map((v: Row) => [v.postId, v.tab]).sort(), [["p-next", "upcoming"], ["p-prev", "previous"], ["p-yt", "previous"]]);
 const v0 = vids.find((v: Row) => v.postId === "p-next");
 assert.equal(v0.title, "New guide");
 assert.ok(v0.targets.every((t: Row) => "assetName" in t && "thumbUrl" in t && "status" in t), "calendar card fields");
 assert.equal(v0.targets.find((t: Row) => t.platform === "instagram").linkable, false);
 assert.equal(v0.landingSlug, null);
+
+// ---------------------------------------------------------------------------
+// L1 reply safety
+// ---------------------------------------------------------------------------
+// The quota meter: Google's default 10,000 units, 50 per reply, resets at midnight Pacific.
+const q0 = (await call("GET", "/clients/c-tor/triggers/quota", VIEWER)).json();
+assert.equal(q0.budget, 10000);
+assert.equal(q0.repliesLeft, 200);
+assert.equal(q0.line, "200 replies left today, resets at midnight Pacific");
+assert.equal(q0.hasYouTube, true);
+QUOTA = { day: q0.day, units: 9990, replies: 199 };
+const q1 = (await call("GET", "/clients/c-tor/triggers/quota")).json();
+assert.equal(q1.repliesLeft, 0);
+assert.equal(q1.canReply, false);
+
+// Each channel's per-hour cap: operator only, the new platforms only, 1 to 200.
+assert.equal((await call("PUT", "/clients/c-tor/triggers/accounts/sa-yt", VIEWER, { hourlyCap: 12 })).statusCode, 403);
+assert.equal((await call("PUT", "/clients/c-tor/triggers/accounts/sa-yt", POLLY, { hourlyCap: 12 })).statusCode, 403);
+assert.equal((await call("PUT", "/clients/c-tor/triggers/accounts/sa-yt", OWNER, { hourlyCap: 0 })).statusCode, 400);
+assert.equal((await call("PUT", "/clients/c-tor/triggers/accounts/sa-ig", OWNER, { hourlyCap: 12 })).statusCode, 404, "Instagram keeps its own budget");
+const cap = await call("PUT", "/clients/c-tor/triggers/accounts/sa-yt", OWNER, { hourlyCap: 12 });
+assert.equal(cap.statusCode, 200, cap.body);
+assert.equal(cap.json().hourlyCap, 12);
+
+// YouTube only: no DM box (item 9), the variants are required (item 1).
+const ytE = (await call("GET", "/clients/c-tor/triggers/video/p-yt")).json();
+assert.equal(ytE.platforms.find((p: Row) => p.platform === "youtube").hourlyCap, 12);
+assert.equal(ytE.platforms.find((p: Row) => p.platform === "instagram").hourlyCap, null);
+assert.deepEqual(ytE.safety, { extraKeywords: [], excludeWords: [], delayMinSec: 20, delayMaxSec: 90, autoPauseAfter: 5 }, "safe defaults");
+const noVar = await call("PUT", "/clients/c-tor/triggers/video/p-yt", OWNER, { keyword: "LINK", message: "", replies: [], appendFormLink: true, platforms: ["youtube"] });
+assert.equal(noVar.statusCode, 400);
+assert.ok(noVar.json().problems.includes("Add at least one public reply."));
+const backwards = await call("PUT", "/clients/c-tor/triggers/video/p-yt", OWNER, { keyword: "LINK", replies: ["a"], delayMinSec: 90, delayMaxSec: 20, platforms: ["youtube"] });
+assert.equal(backwards.statusCode, 400, "the shortest wait cannot be longer than the longest");
+const VARS = ["Here you go {commenter_name}", "Sent, {first_name}! {keyword}", "All yours: {video_title}"];
+const ytSave = await call("PUT", "/clients/c-tor/triggers/video/p-yt", OWNER, {
+  keyword: "LINK",
+  message: "",
+  replies: [...VARS, "  "],
+  appendFormLink: true,
+  platforms: ["youtube"],
+  extraKeywords: ["guide", "LINK"],
+  excludeWords: ["spam"],
+  delayMinSec: 30,
+  delayMaxSec: 60,
+  autoPauseAfter: 3,
+});
+assert.equal(ytSave.statusCode, 200, ytSave.body);
+const ys = ytSave.json();
+assert.deepEqual(ys.replies, VARS, "blank variants dropped");
+assert.equal(ys.message, "", "no DM on a YouTube-only video");
+assert.deepEqual(ys.safety, { extraKeywords: ["guide"], excludeWords: ["spam"], delayMinSec: 30, delayMaxSec: 60, autoPauseAfter: 3 });
+const ytRule = automations.find((r) => r.linkedPostId === "p-yt" && r.platform === "youtube")!;
+assert.equal(ytRule.matchMode, "word", "whole words after normalising");
+assert.deepEqual(ytRule.keywords, ["LINK", "guide"]);
+assert.deepEqual(ytRule.publicReplies, VARS);
+assert.equal(ytRule.steps[0].text, VARS[0]);
+assert.equal(ytRule.replyDelayMinSec, 30);
+assert.equal(ytRule.autoPauseAfter, 3);
+assert.equal(ytRule.bindStatus, "bound");
+
+// The dry run: the whole pipeline, nothing posted (item 7).
+const dry = (await call("POST", "/clients/c-tor/triggers/video/p-yt/test", OWNER, { text: "Link!!", platforms: ["youtube"] })).json().results[0];
+assert.equal(dry.matched, true, "punctuation does not matter");
+assert.equal(dry.variant.of, 3);
+assert.ok(dry.wouldSend.text.length > 0 && !dry.wouldSend.text.includes("{"), "merge fields filled");
+assert.equal(dry.pipeline.posted, false);
+assert.ok(dry.pipeline.delaySec >= 30 && dry.pipeline.delaySec <= 60);
+assert.deepEqual(dry.pipeline.hourly, { used: 0, cap: 12, wouldQueue: false });
+assert.equal(dry.pipeline.quota.wouldQueue, true, "over today's quota it would wait for midnight Pacific");
+assert.equal((await call("POST", "/clients/c-tor/triggers/video/p-yt/test", OWNER, { text: "linkedin spam LINK", platforms: ["youtube"] })).json().results[0].matched, false, "an exclude word stops it");
+assert.equal(zcalls.length, 0, "the dry run posts nothing");
+
+// The card: replies, clicks, leads and the problem to fix (items 6 and 8).
+ytRule.sentCount = 4;
+RUNS = [
+  { automationId: ytRule.id, status: "replied", failKind: null, reason: null, updatedAt: new Date(Date.now() - 60_000), retryAt: null },
+  { automationId: ytRule.id, status: "failed", failKind: "token", reason: "Reconnect needed: invalid_grant", updatedAt: new Date(), retryAt: null },
+  { automationId: ytRule.id, status: "queued", failKind: null, reason: "Queued: today's YouTube quota is used up.", updatedAt: new Date(), retryAt: new Date() },
+];
+const ytCard = (await call("GET", "/clients/c-tor/triggers/videos")).json().videos.find((v: Row) => v.postId === "p-yt");
+assert.deepEqual(ytCard.stats, { replies: 4, visits: 0, leads: 0, rate: null });
+assert.equal(ytCard.health.issue.kind, "token");
+assert.equal(ytCard.health.issue.fix, "reconnect");
+assert.equal(ytCard.health.queued, 1);
+assert.match(ytCard.health.queuedReason, /quota/);
+
+// Auto-paused: the banner's Resume turns it back on and clears the streak (item 6).
+Object.assign(ytRule, { status: "paused", autoPausedAt: new Date(), pauseReason: "Paused after 3 failed replies in a row.", consecutiveFailures: 3 });
+const pausedE = (await call("GET", "/clients/c-tor/triggers/video/p-yt")).json();
+assert.match(pausedE.platforms.find((p: Row) => p.platform === "youtube").autoPaused.reason, /Paused after 3/);
+assert.equal(pausedE.health.issue.kind, "paused");
+assert.equal((await call("POST", "/clients/c-tor/triggers/video/p-yt/resume", VIEWER)).statusCode, 403);
+const resumed = await call("POST", "/clients/c-tor/triggers/video/p-yt/resume", OWNER);
+assert.equal(resumed.statusCode, 200, resumed.body);
+assert.equal(ytRule.status, "live");
+assert.equal(ytRule.autoPausedAt, null);
+assert.equal(ytRule.consecutiveFailures, 0);
+assert.equal(resumed.json().platforms.find((p: Row) => p.platform === "youtube").autoPaused, null);
+
+// Instagram keeps the DM box: a DM platform needs the DM.
+const mixed = await call("PUT", "/clients/c-tor/triggers/video/p-next", OWNER, { keyword: "SYSTEM", message: "", replies: ["r1"], appendFormLink: true, platforms: ["instagram"] });
+assert.equal(mixed.statusCode, 400, "Instagram needs the DM");
+assert.ok(mixed.json().problems.includes("Write the DM message."));
 
 console.log("triggers.check (api): all checks passed");
 await app.close();

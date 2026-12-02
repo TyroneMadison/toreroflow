@@ -238,9 +238,11 @@ export async function scheduleCron(
   queue: QueueName,
   cron: string,
   data: object = {},
+  /** tz: the cron's time zone (pg-boss default UTC); key: a second schedule on the same queue (L1). */
+  opts?: { tz?: string; key?: string },
 ): Promise<void> {
   const b = await getBoss();
-  await b.schedule(queue, cron, data);
+  await b.schedule(queue, cron, data, opts);
 }
 
 /** What a handler is told about the job beyond its payload. */

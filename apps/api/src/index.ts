@@ -4,6 +4,10 @@ import { startOnboardingSweep } from "./onboardingSweep";
 import { startMonthlyReportJob } from "./ideas/monthlyReport";
 import { gmailMailer, gmailMissing } from "./mail/mailer";
 import { ensureListening } from "./dm/live";
+import { getPrisma, installYouTubeMeter } from "@toreroflow/db";
+
+// L1: every YouTube Data API call the API makes counts toward the daily quota meter.
+installYouTubeMeter(getPrisma());
 
 const app = await buildServer();
 startOnboardingSweep(app.log);

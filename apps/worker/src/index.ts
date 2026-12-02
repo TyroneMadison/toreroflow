@@ -44,9 +44,9 @@ import { syncYouTubeAnalytics } from "./youtubeAnalytics";
 import { syncDmStats } from "./dmStats";
 import { runDmJob, syncAll as syncDms, type DmJob } from "./dm";
 import { drainAutomations } from "./automations";
-import { pollCommentTriggers } from "./commentTriggers";
+import { drainCommentReplies, pollCommentTriggers } from "./commentTriggers";
 import { detectLinkedInUploads, syncLinkedInAnalytics } from "./linkedin";
-import { rebindWaiting } from "@toreroflow/db";
+import { installYouTubeMeter, rebindWaiting } from "@toreroflow/db";
 import { aiTick, draftThread } from "./aiReplies";
 import { landingEmailTick } from "./landingEmail";
 import { sweepYouTubeEnrichment } from "./youtubeEnrich";
@@ -56,6 +56,8 @@ import { claimForPublish } from "./pauseGuard";
 import { markYoutubeShortsOverLimit } from "./shortsLimit";
 
 const prisma = getPrisma();
+// L1: every YouTube Data API call this worker makes counts toward the daily quota meter.
+installYouTubeMeter(prisma);
 
 /**
  * Conform a carousel's slides to one geometry and make it ready.
@@ -1238,9 +1240,11 @@ setInterval(driveTick, DRIVE_CHECK_MINUTES * 60_000).unref();
  * least pg-boss allows): a webhook is a person waiting for their message to
  * show in an open Inbox (H1).
  */
-void work<DmJob | { kind: "ai-draft"; threadId: string; by?: string | null }>("dm", { concurrency: 1, pollSeconds: 0.5 }, async (job) => {
+void work<DmJob | { kind: "ai-draft"; threadId: string; by?: string | null } | { kind: "quota-reset" }>("dm", { concurrency: 1, pollSeconds: 0.5 }, async (job) => {
   // A person pressed "Draft with AI" in the Inbox (F5).
   if (job.kind === "ai-draft") await draftThread(job.threadId, "request", new Date(), job.by ?? null);
+  // L1: just after midnight Pacific, the YouTube replies queued for the quota go out.
+  else if (job.kind === "quota-reset") await replyTick();
   else await runDmJob(job);
 });
 void scheduleCron("dm", "30 3 * * *", { kind: "refresh" });
@@ -1282,6 +1286,26 @@ setInterval(() => {
       triggering = false;
     });
 }, 2 * 60_000).unref();
+
+// Reply safety (L1, Torerone only): queued keyword replies go out after their
+// random delay, within each channel's per-hour cap and YouTube's daily quota,
+// every 15 seconds, one pass at a time; YouTube replies with a link are looked
+// at again for held for review. The quota resets at midnight Pacific: a
+// pg-boss job (America/Los_Angeles, DST correct) runs a pass one minute after.
+let replying = false;
+async function replyTick(): Promise<void> {
+  if (replying) return;
+  replying = true;
+  try {
+    await drainCommentReplies(zernio);
+  } catch (e) {
+    console.error("[comment-replies]", e instanceof Error ? e.message : e);
+  } finally {
+    replying = false;
+  }
+}
+setInterval(() => void replyTick(), 15_000).unref();
+void scheduleCron("dm", "1 0 * * *", { kind: "quota-reset" }, { tz: "America/Los_Angeles", key: "quota-reset" });
 
 // LinkedIn videos posted by hand (J2, Torerone only): matched to calendar
 // videos when Zernio lists them (Zernio refreshes posts made outside it about

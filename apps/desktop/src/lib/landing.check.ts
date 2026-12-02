@@ -1,7 +1,7 @@
 // K1 on screen: who sees the landing page features, when the one-click button
 // is on and why not, the snippet highlight and the scheduled-post lookup.
 import { scanCta } from "@toreroflow/core";
-import { COPY_SOURCES, copyLinkFor, trackedFromBare, defaultCopySource, deliveryLabel, emailPill, heardLabel, leadStatePill, leadsPath, oneClickGate, postIdForAsset, showLanding, snippetParts, submitsLabel } from "./landing";
+import { COPY_SOURCES, copyLinkFor, trackedFromBare, defaultCopySource, deliveryLabel, emailPill, heardLabel, leadStatePill, leadsPath, leadsQuery, activeFilters, oneClickGate, postIdForAsset, showLanding, snippetParts, submitsLabel } from "./landing";
 
 function eq(a: unknown, b: unknown, m: string) {
   if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${m}\n  expected: ${JSON.stringify(b)}\n  actual:   ${JSON.stringify(a)}`);
@@ -62,5 +62,11 @@ eq(copyLinkFor(null, "youtube", "https://torerone.com/v/a"), "https://torerone.c
 eq(trackedFromBare("https://torerone.com/v/free-guide", "youtube", "guide"), "https://torerone.com/v/free-guide?kw=GUIDE&utm_source=youtube&utm_medium=comment&utm_campaign=free-guide&utm_content=GUIDE", "entry Copy follows the typed keyword");
 eq(trackedFromBare("https://torerone.com/v/free-guide", "instagram", ""), "https://torerone.com/v/free-guide?utm_source=instagram&utm_medium=dm&utm_campaign=free-guide", "no keyword typed yet");
 eq(trackedFromBare(null, "x", "A"), null, "no landing page, no link");
+
+// L1: the Leads filters as the query, and the phone Filters count.
+eq(leadsQuery({ pageId: "p1", keyword: "", source: "youtube", heard: "Friend" }), "?pageId=p1&source=youtube&heard=Friend", "filters in the query");
+eq(leadsQuery({}), "", "no filters, no query");
+eq(leadsQuery({ heard: "A & B" }), "?heard=A+%26+B", "escaped");
+eq(activeFilters({ pageId: "", keyword: "X", source: "youtube", heard: undefined }), 2, "two filters set");
 
 console.log("landing.check: ok");

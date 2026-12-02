@@ -88,6 +88,20 @@ video (commentThreads.list, 1 unit each), so 10 linked videos polled natively
 would use 7,200 units; that is why reads stay on Zernio and only failed replies
 go native.
 
+**The meter (L1).** Toreroflow keeps its own count per Pacific day in Postgres
+(table YouTubeQuotaDay) against `YOUTUBE_QUOTA_DAILY_UNITS` (default 10,000):
+every YouTube Data API call the API or the worker makes is counted at its
+documented cost by one wrapper on fetch (packages/db/src/ytQuota.ts; uploads
+count 0, they spend their own bucket; YouTube Analytics is a separate quota and
+is not counted), and every keyword reply counts 50 units, the Zernio ones too.
+Zernio's replies really spend Zernio's own Google project, not ours; counting
+them anyway keeps a conservative ceiling of about 200 replies a day, which is
+also a sensible daily limit for one channel. A reply that would go over waits in
+the queue (status Queued) and goes out one minute after midnight
+America/Los_Angeles (a pg-boss job with that time zone, so daylight saving is
+right); a quotaExceeded answer from YouTube does the same and marks the day
+spent. Workflows shows "N replies left today, resets at midnight Pacific".
+
 ## videos.insert (direct upload, J2)
 
 - Scope `youtube.upload` (or `youtube`, `youtube.force-ssl`).

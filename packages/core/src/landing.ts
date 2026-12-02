@@ -314,6 +314,9 @@ export interface LeadRow {
   lastTouchAt?: Date | string | null;
   verifiedAt?: Date | string | null;
   unsubscribedAt?: Date | string | null;
+  /** L1: the newest submit's tracking (the columns above are the first touch), and when Tyrone marked them contacted. */
+  lastTouch?: { utmSource: string | null; utmMedium: string | null; utmCampaign: string | null; utmContent: string | null; createdAt: Date | string } | null;
+  contactedAt?: Date | string | null;
 }
 
 export const LEAD_CSV_HEADER = [
@@ -338,6 +341,15 @@ export const LEAD_CSV_HEADER = [
   "Status",
   "Submits",
   "Last submit",
+  // L1: first and last touch, and the Contacted toggle.
+  "First touch",
+  "Last touch",
+  "Last touch utm_source",
+  "Last touch utm_medium",
+  "Last touch utm_campaign",
+  "Last touch utm_content",
+  "Contacted",
+  "Contacted at",
 ];
 
 /**
@@ -349,6 +361,8 @@ export function csvCell(v: unknown): string {
   if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
+
+const iso = (d: Date | string) => (typeof d === "string" ? d : d.toISOString());
 
 /** The leads export, header first, CRLF lines (what Excel and Sheets expect). */
 export function leadsCsv(rows: LeadRow[]): string {
@@ -377,6 +391,14 @@ export function leadsCsv(rows: LeadRow[]): string {
         LEAD_STATE_LABEL[leadState(r)],
         r.touchCount ?? 1,
         r.lastTouchAt ? (typeof r.lastTouchAt === "string" ? r.lastTouchAt : r.lastTouchAt.toISOString()) : "",
+        iso(r.createdAt),
+        iso(r.lastTouch?.createdAt ?? r.lastTouchAt ?? r.createdAt),
+        (r.lastTouch ? r.lastTouch.utmSource : r.utmSource) ?? "",
+        (r.lastTouch ? r.lastTouch.utmMedium : r.utmMedium) ?? "",
+        (r.lastTouch ? r.lastTouch.utmCampaign : r.utmCampaign) ?? "",
+        (r.lastTouch ? r.lastTouch.utmContent : r.utmContent) ?? "",
+        r.contactedAt ? "yes" : "",
+        r.contactedAt ? iso(r.contactedAt) : "",
       ]
         .map(csvCell)
         .join(","),

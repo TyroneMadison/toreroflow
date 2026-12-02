@@ -78,8 +78,9 @@ assert.equal(leadMaySend({ unsubscribedAt: null }, "marketing"), true);
 const csv = leadsCsv([
   { createdAt: "2026-12-02T10:00:00.000Z", firstName: "Grok", lastName: "Test", email: "tye@mail.grokbot.com", heardAbout: "YouTube", heardAboutOther: null, videoTitle: "V", slug: "v", keyword: "GUIDE", platform: "youtube", utmSource: "youtube", utmMedium: "comment", utmCampaign: "v", utmContent: "GUIDE", referrer: null, emailStatus: "sent", emailError: null, repeat: true, touchCount: 2, lastTouchAt: "2026-12-02T11:00:00.000Z", verifiedAt: "2026-12-02T10:05:00.000Z", unsubscribedAt: null },
 ]);
-assert.ok(csv.split("\r\n")[0]!.endsWith("Status,Submits,Last submit"));
-assert.ok(csv.split("\r\n")[1]!.endsWith("yes,Verified,2,2026-12-02T11:00:00.000Z"));
+assert.ok(csv.split("\r\n")[0]!.endsWith("Status,Submits,Last submit,First touch,Last touch,Last touch utm_source,Last touch utm_medium,Last touch utm_campaign,Last touch utm_content,Contacted,Contacted at"));
+// L1: first and last touch (the newest submit when the touches were not loaded) and Contacted, after the L2 columns.
+assert.ok(csv.split("\r\n")[1]!.endsWith("yes,Verified,2,2026-12-02T11:00:00.000Z,2026-12-02T10:00:00.000Z,2026-12-02T11:00:00.000Z,youtube,comment,v,GUIDE,,"));
 
 // 11. SPF, DKIM and DMARC verdicts (torerone.com's live answers on 2026-12-02 pass).
 const live: SenderDns = {

@@ -80,3 +80,11 @@
   .lp-pages.ph .lp-next input{flex:1 1 100%;min-height:44px;font-size:16px;padding:0 12px}
   .lp-pages.ph .lp-next .ibx-btn{flex:1 1 100%;min-height:44px;font-size:15px}
 }
+/* Phone: L1 Leads filters in a sheet and the Contacted toggle (44px). */
+@media (max-width:768px){
+  .lp-filters.ph{grid-template-columns:1fr 1fr}
+  .lp-filters.ph>.mb-btn{min-height:44px;gap:8px}
+  .lp-filters.ph.lp-sheetbody{grid-template-columns:1fr}
+  .lp-sheetfoot .mb-btn{min-height:44px;width:100%}
+  .lp-lcard .lp-contacted{min-height:44px;font-size:14px;align-self:flex-start}
+}

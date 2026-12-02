@@ -99,7 +99,7 @@ const row: LeadRow = {
 const csv = leadsCsv([row]);
 const lines = csv.split("\r\n");
 assert.equal(lines[0]!.startsWith("Date,First name,Last name,Email,How they heard,Other,Video"), true);
-assert.equal(lines[1], '2026-12-02T08:00:00.000Z,Grok,Test,tye@mail.grokbot.com,Other,"live, test",Toreroflow landing page test,k1-live-test,TEST,instagram,instagram,dm,k1-live-test,,,No file attached,,yes,Unverified,1,');
+assert.equal(lines[1], '2026-12-02T08:00:00.000Z,Grok,Test,tye@mail.grokbot.com,Other,"live, test",Toreroflow landing page test,k1-live-test,TEST,instagram,instagram,dm,k1-live-test,,,No file attached,,yes,Unverified,1,,2026-12-02T08:00:00.000Z,2026-12-02T08:00:00.000Z,instagram,dm,k1-live-test,,,');
 assert.equal(lines[2], "");
 
 assert.equal(fileSizeLabel(2.4 * 1024 * 1024), "2.4 MB");

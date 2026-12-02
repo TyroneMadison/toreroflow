@@ -226,6 +226,25 @@ export async function ytCommentReply(accessToken: string, parentId: string, text
     body: JSON.stringify({ snippet: { parentId, textOriginal: text } }),
   });
   const data = (await res.json().catch(() => null)) as { id?: string; error?: { message?: string } } | null;
-  if (!res.ok) throw new Error(`YouTube comments.insert failed (${res.status}): ${data?.error?.message ?? "no detail"}`);
+  if (!res.ok) {
+    // L1: keep YouTube's own reason (quotaExceeded, commentNotFound...) so the failure can be classified.
+    const reason = (data?.error as { errors?: Array<{ reason?: string }> } | undefined)?.errors?.[0]?.reason;
+    throw new Error(`YouTube comments.insert failed (${res.status}): ${data?.error?.message ?? "no detail"}${reason ? ` [${reason}]` : ""}`);
+  }
   return { id: data?.id ?? null };
+}
+
+/**
+ * Whether YouTube shows a comment (L1, held-for-review check): comments.list
+ * by id, 1 unit. moderationStatus comes back only to the channel owner; a
+ * comment missing from the answer is not visible.
+ */
+export async function ytCommentStatus(accessToken: string, id: string): Promise<"visible" | "held" | "missing"> {
+  const res = await fetch(`https://www.googleapis.com/youtube/v3/comments?part=snippet&id=${encodeURIComponent(id)}`, { headers: { authorization: `Bearer ${accessToken}` } });
+  const data = (await res.json().catch(() => null)) as { items?: Array<{ snippet?: { moderationStatus?: string } }>; error?: { message?: string } } | null;
+  if (!res.ok) throw new Error(`YouTube comments.list failed (${res.status}): ${data?.error?.message ?? "no detail"}`);
+  const item = data?.items?.[0];
+  if (!item) return "missing";
+  const s = item.snippet?.moderationStatus;
+  return s === "heldForReview" || s === "likelySpam" || s === "rejected" ? "held" : "visible";
 }

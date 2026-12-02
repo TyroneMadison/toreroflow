@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { DM_TEMPLATES, dmAutomationConfigSchema, keywordHit, linkAllows, type DmAutomationConfig, type DmAutomationView } from "./automations";
+import { SAMPLE_MERGE, AUTO_PAUSE_DEFAULT, DELAY_DEFAULT, DELAY_MAX_SEC, entryFields, fillKeywordSlug, isReplyOnly, MAX_VARIANTS, pickRotating, replyPool, type QuotaState, type VideoIssue, type VideoStats } from "./replySafety";
 import { PLATFORM_LABELS } from "./types";
 
 /**
@@ -138,7 +139,7 @@ export function triggerProblems(c: DmAutomationConfig, ctx: { platform: string; 
   if (c.matchMode !== "any" && !c.keywords.length) out.push("Add at least one keyword, or pick Any.");
   if (!text.trim()) out.push(reply ? "Write the reply." : "Write the DM.");
   if (!reply && c.publicReplyOn && !c.publicReplies.some((r) => r.trim())) out.push("Add a public reply, or turn public replies off.");
-  const all = [text, ...(reply ? [] : c.publicReplies)].join(" ");
+  const all = [text, ...c.publicReplies].join(" ");
   if (usesVideoVars(all) && !ctx.linked) out.push("Link a calendar video to use {video_title} or {video_link}.");
   if (all.includes("{form_link}") && !ctx.formLink) out.push(ctx.linked ? "The linked video has no landing page yet, so {form_link} has nothing to point to. Take it out, or create the landing page first." : "Link a calendar video with a landing page to use {form_link}.");
   return out;
@@ -242,6 +243,8 @@ export interface TriggerTestResult {
   reason: string | null;
   delivery: Delivery;
   video: { title: string; link: string; bound: boolean } | null;
+  /** L1: which public reply variant it would post (YouTube, TikTok, X's fallback). */
+  variant: { index: number; of: number } | null;
   wouldSend: {
     /** What goes out first: the DM (Instagram, X) or the public reply (TikTok, YouTube). */
     text: string;
@@ -256,31 +259,45 @@ export interface TriggerTestResult {
 /** The dry run: the matcher on a sample comment, and what would go out. Nothing is sent. */
 export function simulateTrigger(
   c: DmAutomationConfig,
-  ctx: { platform: string; link: { bindStatus: string | null; boundPostId: string | null } | null; video: LinkedVideo | null; formLink?: string | null },
+  ctx: {
+    platform: string;
+    link: { bindStatus: string | null; boundPostId: string | null } | null;
+    video: LinkedVideo | null;
+    formLink?: string | null;
+    /** L1: the landing page slug for {slug}, the variant used last on this video, and the random pick (tests). */
+    slug?: string | null;
+    lastVariant?: number | null;
+    rand?: number;
+  },
   sample: { text: string; postId?: string | null; who?: { name?: string | null; username?: string | null } },
   fill: (text: string, who: { name?: string | null; username?: string | null }) => string,
 ): Omit<TriggerTestResult, "problems"> {
   const delivery = deliveryOf(ctx.platform);
   const video = ctx.video ? { ...ctx.video, bound: ctx.link?.bindStatus === "bound" } : null;
-  const base = { delivery, video };
+  const base = { delivery, video, variant: null };
   if (ctx.link?.bindStatus && sample.postId !== undefined && !linkAllows(ctx.link, sample.postId ?? null)) {
     return { ...base, matched: false, keyword: null, reason: ctx.link.bindStatus === "waiting" ? "the linked video is not published yet" : "a comment on another video", wouldSend: null };
   }
   const k = keywordHit(c, sample.text);
   if (k === null) return { ...base, matched: false, keyword: null, reason: "no keyword", wouldSend: null };
-  const who = sample.who ?? { name: "Maya Rivera", username: "maya.sample" };
-  const f = (t: string) => fillFormLink(fillVideo(fill(t, who), ctx.video), ctx.formLink ?? null, c.appendFormLink);
-  const first = f(c.steps[0]?.text ?? "");
+  const who = sample.who ?? { name: SAMPLE_MERGE.name, username: SAMPLE_MERGE.username };
+  const f = (t: string) => fillFormLink(fillVideo(fillKeywordSlug(fill(t, who), { keyword: k || c.keywords[0] || "", slug: ctx.slug ?? null }), ctx.video), ctx.formLink ?? null, c.appendFormLink);
+  // L1: public replies rotate through the variants; the dry run shows the one it would pick.
+  const pool = replyPool(c);
+  const variant = pickRotating(pool.length, ctx.lastVariant ?? null, ctx.rand);
+  const chosen = pool[variant] ?? null;
+  const first = delivery === "reply" ? f(chosen ?? "") : f(c.steps[0]?.text ?? "");
   const pub = c.publicReplies.find((r) => r.trim()) ?? null;
   return {
     ...base,
     matched: true,
     keyword: k,
     reason: null,
+    variant: delivery === "reply" || ctx.platform === "x" ? { index: variant, of: pool.length } : null,
     wouldSend: {
       text: first,
       publicReply: delivery === "dm" && c.publicReplyOn && pub ? f(pub) : null,
-      fallback: ctx.platform === "x" && c.replyIfDmFails ? f(pub ?? c.steps[0]?.text ?? "") : null,
+      fallback: ctx.platform === "x" && c.replyIfDmFails ? f(chosen ?? c.steps[0]?.text ?? "") : null,
     },
   };
 }
@@ -363,39 +380,77 @@ export const entryLabel = (p: string): string =>
  */
 export const X_ANY_POST = "X posts are not on the calendar, so this answers the keyword on any of your X posts, with this video's form link.";
 
+const word = z.string().trim().min(1).max(60);
+
 export const videoEntrySchema = z
   .object({
     keyword: z.string().trim().min(1, "Type the trigger keyword.").max(60),
-    message: z.string().trim().min(1, "Write the message.").max(1000),
+    /** The DM (Instagram, X). Empty is fine when only public-reply platforms are on (L1, item 9). */
+    message: z.string().trim().max(1000).default(""),
     appendFormLink: z.boolean().default(true),
     platforms: z.array(z.enum(ENTRY_PLATFORMS)).max(4),
+    /** L1: the public reply variants (YouTube, TikTok; X's fallback), one picked per reply. */
+    replies: z.array(z.string().trim().max(1000)).max(MAX_VARIANTS).default([]),
+    /** L1: more words that trigger it, and words that stop it. */
+    extraKeywords: z.array(word).max(10).default([]),
+    excludeWords: z.array(word).max(20).default([]),
+    /** L1: the random wait before each reply, and the auto-pause threshold. */
+    delayMinSec: z.number().int().min(0).max(DELAY_MAX_SEC).optional(),
+    delayMaxSec: z.number().int().min(0).max(DELAY_MAX_SEC).optional(),
+    autoPauseAfter: z.number().int().min(0).max(50).optional(),
   })
   .strict();
-export type VideoEntryInput = z.infer<typeof videoEntrySchema>;
+export type VideoEntryInput = z.input<typeof videoEntrySchema>;
 
 export const videoEntryTestSchema = videoEntrySchema.partial().extend({ text: z.string().max(1000).default("") }).strict();
 
+/**
+ * The reply variants the entry really uses: the list as typed (blanks
+ * dropped), else the message as the one variant (an older screen that only
+ * sends the message keeps working).
+ */
+export const entryReplies = (e: { message?: string; replies?: string[] }): string[] => {
+  const list = (e.replies ?? []).map((r) => r.trim()).filter(Boolean);
+  return list.length ? list : (e.message ?? "").trim() ? [(e.message ?? "").trim()] : [];
+};
+
 /** One platform's rule config from the entry. */
-export function entryConfig(p: string, e: Pick<VideoEntryInput, "keyword" | "message" | "appendFormLink">): DmAutomationConfig {
+export function entryConfig(p: string, e: Pick<VideoEntryInput, "keyword" | "message" | "appendFormLink" | "replies" | "extraKeywords" | "excludeWords">): DmAutomationConfig {
   const base = p === "instagram" ? null : triggerTemplate(p as NewTriggerPlatform, "comment_link");
+  const replies = entryReplies(e);
+  const message = (e.message ?? "").trim();
+  const extra = (e.extraKeywords ?? []).map((k) => k.trim()).filter((k) => k && k.toLowerCase() !== e.keyword.trim().toLowerCase());
   return {
     trigger: "comment",
-    keywords: [e.keyword.trim()],
-    matchMode: "contains",
-    excludeKeywords: [],
+    keywords: [e.keyword.trim(), ...new Set(extra)].slice(0, 20),
+    // L1: whole words after normalising case, punctuation and emoji ("link!", "Link." match LINK; "linkedin" does not).
+    matchMode: "word",
+    excludeKeywords: [...new Set((e.excludeWords ?? []).map((k) => k.trim()).filter(Boolean))].slice(0, 20),
     scope: "all",
     postIds: [],
-    steps: [{ type: "message", text: e.message, button: null }],
+    // YouTube and TikTok post a reply variant; Instagram and X send the DM.
+    steps: [{ type: "message", text: isReplyOnly(p) ? (replies[0] ?? "") : message, button: null }],
     publicReplyOn: false,
-    // X: the public reply it falls back to carries the same message.
-    publicReplies: p === "x" ? [e.message.slice(0, 300)] : [],
+    // The variants: YouTube and TikTok rotate through them; X falls back to them (else to the DM).
+    publicReplies: isReplyOnly(p) ? replies : p === "x" ? (replies.length ? replies : message ? [message] : []) : [],
+    // L1: every platform answers a commenter once per video (the worker dedupes by commenter and video).
     oncePerContact: deliveryOf(p) === "dm",
     followersOnly: false,
     trackLinks: p === "instagram",
     alsoDmKeyword: false,
     replyIfDmFails: base?.replyIfDmFails ?? false,
-    appendFormLink: e.appendFormLink,
+    appendFormLink: e.appendFormLink ?? true,
   };
+}
+
+/** What the entry needs before it saves, per entryFields: the DM when a DM platform is on, a variant when a reply platform is. */
+export function entryInputProblems(e: Pick<VideoEntryInput, "message" | "replies" | "platforms" | "delayMinSec" | "delayMaxSec">): string[] {
+  const f = entryFields(e.platforms);
+  const out: string[] = [];
+  if (e.platforms.length && f.dm && !(e.message ?? "").trim()) out.push("Write the DM message.");
+  if (f.replies === "required" && !entryReplies(e).length) out.push("Add at least one public reply.");
+  if (e.delayMinSec !== undefined && e.delayMaxSec !== undefined && e.delayMinSec > e.delayMaxSec) out.push("The shortest wait has to be less than the longest.");
+  return out;
 }
 
 export interface VideoEntryPlatform {
@@ -415,6 +470,29 @@ export interface VideoEntryPlatform {
   waiting: string | null;
   runs: number;
   sent: number;
+  /** L1: replies this channel may post per hour (TikTok, YouTube, X), null for Instagram. */
+  hourlyCap: number | null;
+  /** L1: set when the worker paused this platform's rule after failures in a row. */
+  autoPaused: { at: string; reason: string } | null;
+}
+
+/** L1: the reply safety settings an entry carries (the same on each of its platform rules). */
+export interface EntrySafety {
+  extraKeywords: string[];
+  excludeWords: string[];
+  delayMinSec: number;
+  delayMaxSec: number;
+  autoPauseAfter: number;
+}
+export const ENTRY_SAFETY_DEFAULT: EntrySafety = { extraKeywords: [], excludeWords: [], delayMinSec: DELAY_DEFAULT.min, delayMaxSec: DELAY_DEFAULT.max, autoPauseAfter: AUTO_PAUSE_DEFAULT };
+
+/** L1: what the video's card and entry show about its replies. */
+export interface VideoHealth {
+  issue: VideoIssue | null;
+  queued: number;
+  /** Why the oldest queued reply waits (quota, hourly cap, delay), or null. */
+  queuedReason: string | null;
+  needsApproval: number;
 }
 
 export interface VideoEntryView {
@@ -430,4 +508,13 @@ export interface VideoEntryView {
   /** L2: the tracked link per utm_source, what the entry's Copy copies. Null without a landing page. */
   trackedLinks: Record<UtmSource, string> | null;
   platforms: VideoEntryPlatform[];
+  /** L1: the public reply variants, the safety settings, replies and conversion, and problems. */
+  replies: string[];
+  safety: EntrySafety;
+  slug: string | null;
+  stats: VideoStats;
+  health: VideoHealth;
 }
+
+/** L1: GET /clients/:id/triggers/quota. */
+export type TriggerQuotaView = QuotaState & { line: string; queued: number; hasYouTube: boolean };

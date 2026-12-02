@@ -69,7 +69,20 @@ export interface LandingLead {
   openedAt?: string | null;
   unsubscribedAt?: string | null;
   emailDelivery?: string | null;
+  /** L1: when Tyrone marked them contacted, or null. */
+  contactedAt?: string | null;
 }
+
+/** L1: the Leads filters as the API's query (video, keyword, source, how they heard), "" when none. */
+export function leadsQuery(f: { pageId?: string; keyword?: string; source?: string; heard?: string }): string {
+  const q = new URLSearchParams();
+  for (const k of ["pageId", "keyword", "source", "heard"] as const) if (f[k]) q.set(k, f[k]!);
+  const s = q.toString();
+  return s ? `?${s}` : "";
+}
+
+/** L1: how many filters are set, for the phone's Filters button. */
+export const activeFilters = (f: Record<string, string | undefined>): number => Object.values(f).filter(Boolean).length;
 
 export interface LeadTouch {
   id: string;

@@ -112,7 +112,11 @@ fake("landingPage", {
     return row;
   },
   update: async ({ where, data }: Row) => Object.assign(pages.find((p) => p.id === where.id)!, data),
+  // L1: the entry's conversion badges read the video's page and its visits.
+  findMany: async ({ where }: Row) => pages.filter((p) => p.clientId === where.clientId && (!where.calendarPostId?.in || where.calendarPostId.in.includes(p.calendarPostId))).map((p) => ({ ...p, _count: { leads: 0 } })),
 });
+fake("dmAutomationRun", { findMany: async () => [], findFirst: async () => null, count: async () => 0 });
+fake("landingVisit", { findMany: async () => [] });
 const zcalls: Row[] = [];
 setZernio({
   listCommentAutomations: async () => [],
