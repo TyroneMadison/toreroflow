@@ -66,8 +66,9 @@ No auth. `:slug` is lower-case letters, digits and dashes, at most 80 characters
   page in Toreroflow, or `null`; hide it when `null`. The url is http(s).
 - No other ids or internal fields are returned.
 
-**404** `{ "error": "not_found" }` for an unknown slug, a malformed slug, or a
-page that is turned off. Never 500 for a bad slug.
+**404** `{ "error": "not_found" }` for an unknown slug, a malformed slug, a
+page that is turned off, or a page that was deleted (LD1: the same answer and
+CORS headers as a slug that never existed). Never 500 for a bad slug.
 
 Headers: `Cache-Control: no-store`, `X-Robots-Tag: noindex`.
 

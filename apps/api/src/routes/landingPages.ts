@@ -5,7 +5,9 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import dns from "node:dns/promises";
 import {
+  configOf,
   DEFAULT_FORM_DM,
+  FORM_LINK_VAR,
   evaluateSenderDns,
   fieldErrors,
   leadState,
@@ -190,6 +192,9 @@ type PageRow = Prisma.LandingPageGetPayload<object>;
 
 const pageSelectCounts = { _count: { select: { leads: true } } } as const;
 
+/** The page name a lead shows when its page is gone and no title was copied onto it (LD1). */
+const DELETED_PAGE_TITLE = "Deleted landing page";
+
 /** The page title a video gets: its calendar name without a file extension (public on torerone.com). */
 export function pageTitleOf(asset: Parameters<typeof videoTitle>[0], given?: string | null): string {
   return (given?.trim() || videoTitle(asset).replace(/\.(mp4|mov|m4v|webm|mkv)$/i, "").trim() || "Video").slice(0, 200);
@@ -219,6 +224,19 @@ async function copyThumb(clientId: string, pageId: string, asset: { id: string; 
   }
 }
 
+/** The calendar video a page belongs to, for the card (LD1). Null: none linked, or that post is gone. */
+export interface LinkedVideo {
+  id: string;
+  title: string;
+  thumbUrl: string | null;
+  /** The post's own status: draft | scheduled | publishing | posted | failed. */
+  status: string;
+  /** The earliest platform time it is scheduled for, and the first time it went out. */
+  scheduledAt: string | null;
+  publishedAt: string | null;
+  platforms: string[];
+}
+
 export interface LandingPageView {
   id: string;
   slug: string;
@@ -236,11 +254,13 @@ export interface LandingPageView {
   nextStep: { label: string; url: string } | null;
   file: { name: string; size: number | null; sizeLabel: string; type: string | null; url: string | null } | null;
   leads: number;
+  /** LD1: the linked calendar video; null when not linked or the post was deleted. */
+  video?: LinkedVideo | null;
   createdAt: string;
   updatedAt: string;
 }
 
-export function pageView(p: PageRow & { _count?: { leads: number } }): LandingPageView {
+export function pageView(p: PageRow & { _count?: { leads: number } }, video?: LinkedVideo | null): LandingPageView {
   return {
     id: p.id,
     slug: p.slug,
@@ -255,6 +275,7 @@ export function pageView(p: PageRow & { _count?: { leads: number } }): LandingPa
     nextStep: nextStepOf(p),
     file: p.fileKey ? { name: p.fileName ?? "file", size: p.fileSize, sizeLabel: fileSizeLabel(p.fileSize), type: p.fileType, url: fileLink(p.fileKey) } : null,
     leads: p._count?.leads ?? 0,
+    ...(video !== undefined ? { video } : {}),
     createdAt: p.createdAt.toISOString(),
     updatedAt: p.updatedAt.toISOString(),
   };
@@ -322,6 +343,128 @@ export async function ensureCaptionLanding(input: { clientId: string; postId: st
   return page.slug === slug ? input.caption : swapLandingSlug(input.caption, slug, page.slug);
 }
 
+const firstIso = (ds: Array<Date | null>): string | null => ds.filter((d): d is Date => !!d).sort((a, b) => +a - +b)[0]?.toISOString() ?? null;
+
+/**
+ * The linked calendar videos of a brand's pages (LD1), in one query whatever
+ * the number of pages. Only that brand's posts that are not deleted: a page
+ * whose post is gone (or another brand's id) gets nothing, the card's "Not
+ * linked" state.
+ */
+export async function linkedVideos(clientId: string, postIds: Array<string | null>): Promise<Map<string, LinkedVideo>> {
+  const ids = [...new Set(postIds.filter((x): x is string => !!x))];
+  if (!ids.length) return new Map();
+  const posts = await getPrisma().post.findMany({
+    where: { id: { in: ids }, clientId, deletedAt: null },
+    select: {
+      id: true,
+      clientId: true,
+      status: true,
+      mediaAsset: { select: { id: true, draftCopy: true, originalName: true, coverKey: true, thumbDeletedAt: true } },
+      targets: { select: { platform: true, scheduledAt: true, publishedAt: true } },
+    },
+  });
+  return new Map(
+    posts.map((p) => {
+      const a = p.mediaAsset;
+      const video: LinkedVideo = {
+        id: p.id,
+        title: pageTitleOf(a),
+        thumbUrl: a && !a.thumbDeletedAt ? fileLink(a.coverKey ?? `${p.clientId}/${a.id}/thumb.jpg`) : null,
+        status: String(p.status),
+        scheduledAt: firstIso(p.targets.map((t) => t.scheduledAt)),
+        publishedAt: firstIso(p.targets.map((t) => t.publishedAt)),
+        platforms: [...new Set(p.targets.map((t) => String(t.platform)))],
+      };
+      return [p.id, video];
+    }),
+  );
+}
+
+/** Pages as the management routes show them, with their linked videos (one extra query in all). */
+export async function pageViews(clientId: string, rows: Array<PageRow & { _count?: { leads: number } }>): Promise<LandingPageView[]> {
+  const videos = await linkedVideos(clientId, rows.map((r) => r.calendarPostId));
+  return rows.map((r) => pageView(r, (r.calendarPostId && videos.get(r.calendarPostId)) || null));
+}
+
+/** Why a rule was paused when its video's landing page was deleted (LD1). */
+export const PAGE_DELETED_PAUSE = "Its landing page was deleted, so {form_link} has nothing to point to. Take {form_link} out of the message or create the landing page again, then resume.";
+
+export interface LandingDeleteSummary {
+  deleted: true;
+  pageId: string;
+  slug: string;
+  title: string;
+  /** Leads kept as history: their page link is cleared and the page's title and slug copied onto them. */
+  leadsKept: number;
+  /** Of those, emails still queued for the file, marked skipped (the file goes with the page). */
+  emailsSkipped: number;
+  /** Live keyword rules on the page's video whose message uses {form_link}, paused (they would send it blank). */
+  rulesPaused: number;
+  /** Page views (the Workflows "clicks") removed with the page. */
+  visitsRemoved: number;
+  /** Whether the attached file was found in storage and removed. */
+  fileRemoved: boolean;
+}
+
+/**
+ * Delete one landing page for good (LD1), in one transaction: its leads stay
+ * (page link set to null, title and slug copied onto them, their touches
+ * kept), emails still waiting for its file are skipped, live keyword rules
+ * whose message needs {form_link} are paused (the link would go out blank),
+ * its daily view rows go with it. The stored file and thumbnail are removed
+ * after the commit, best effort: a missing file is fine and a storage error
+ * is logged, never undoing the delete. Null when there is no such page for
+ * this brand, including the second of two deletes racing (P2025).
+ */
+export async function deleteLandingPage(clientId: string, pageId: string, log: (o: object, m: string) => void = () => undefined): Promise<LandingDeleteSummary | null> {
+  const prisma = getPrisma();
+  let gone: { summary: Omit<LandingDeleteSummary, "fileRemoved">; fileKey: string | null; thumbKey: string | null } | null;
+  try {
+    gone = await prisma.$transaction(async (tx) => {
+      const p = await tx.landingPage.findFirst({ where: { id: pageId, clientId } });
+      if (!p) return null;
+      const leadsKept = (await tx.landingLead.updateMany({ where: { landingPageId: p.id }, data: { pageTitle: p.title, pageSlug: p.slug } })).count;
+      const emailsSkipped = (
+        await tx.landingLead.updateMany({ where: { landingPageId: p.id, emailStatus: "queued" }, data: { emailStatus: "skipped_no_file", emailError: "The landing page was deleted before the email went" } })
+      ).count;
+      const visitsRemoved = (await tx.landingVisit.aggregate({ where: { landingPageId: p.id }, _sum: { count: true } }))._sum.count ?? 0;
+      const live = p.calendarPostId
+        ? await tx.dmAutomation.findMany({ where: { clientId, linkedPostId: p.calendarPostId, status: "live", deletedAt: null }, select: { id: true, published: true } })
+        : [];
+      const needLink = live.filter((r) => {
+        const c = configOf((r.published ?? {}) as Record<string, unknown>);
+        return [c.steps[0]?.text ?? "", ...c.publicReplies].join(" ").includes(FORM_LINK_VAR);
+      });
+      if (needLink.length) {
+        await tx.dmAutomation.updateMany({ where: { id: { in: needLink.map((r) => r.id) } }, data: { status: "paused", autoPausedAt: new Date(), pauseReason: PAGE_DELETED_PAUSE } });
+      }
+      // Leads: SET NULL (kept). Visits: CASCADE. Already deleted by a racing call: P2025.
+      await tx.landingPage.delete({ where: { id: p.id } });
+      return { summary: { deleted: true as const, pageId: p.id, slug: p.slug, title: p.title, leadsKept, emailsSkipped, rulesPaused: needLink.length, visitsRemoved }, fileKey: p.fileKey, thumbKey: p.thumbKey };
+    });
+  } catch (e) {
+    if ((e as { code?: string }).code === "P2025") return null;
+    throw e;
+  }
+  if (!gone) return null;
+  const rm = async (key: string | null): Promise<boolean> => {
+    if (!key) return false;
+    try {
+      await fs.rm(path.join(env.STORAGE_DIR, key));
+      return true;
+    } catch (e) {
+      if ((e as { code?: string }).code !== "ENOENT") log({ err: String(e), key }, "landing page file could not be removed");
+      return false;
+    }
+  };
+  const fileRemoved = await rm(gone.fileKey);
+  await rm(gone.thumbKey);
+  // The page's own folder, once nothing else is in it.
+  await fs.rmdir(path.join(env.STORAGE_DIR, clientId, "landing", gone.summary.pageId)).catch(() => undefined);
+  return { ...gone.summary, fileRemoved };
+}
+
 /**
  * Which keyword a create may use. A keyword the transcript asked for (the
  * best CTA or one of the others) is always fine; anything else needs
@@ -368,10 +511,11 @@ export async function landingPageRoutes(app: FastifyInstance): Promise<void> {
   app.addHook("onRequest", landingWriteGuard);
 
   const owned = (clientId: string, pid: string) => prisma.landingPage.findFirst({ where: { id: pid, clientId }, include: pageSelectCounts });
+  const oneView = async (clientId: string, row: PageRow & { _count?: { leads: number } }) => (await pageViews(clientId, [row]))[0]!;
 
   app.get<{ Params: { id: string } }>("/clients/:id/landing-pages", async (request) => {
     const rows = await prisma.landingPage.findMany({ where: { clientId: request.params.id }, include: pageSelectCounts, orderBy: { createdAt: "desc" }, take: 500 });
-    return { pages: rows.map(pageView), base: env.LANDING_PAGE_BASE_URL, fileHint: LANDING_FILE_HINT, fileMaxBytes: LANDING_FILE_MAX_BYTES };
+    return { pages: await pageViews(request.params.id, rows), base: env.LANDING_PAGE_BASE_URL, fileHint: LANDING_FILE_HINT, fileMaxBytes: LANDING_FILE_MAX_BYTES };
   });
 
   /**
@@ -385,13 +529,25 @@ export async function landingPageRoutes(app: FastifyInstance): Promise<void> {
     const keyword = parsedBody.data.keyword ? normalizeKeyword(parsedBody.data.keyword) : "";
     if (parsedBody.data.keyword && !keyword) return reply.status(400).send({ error: "That keyword cannot be used. Use one to three words of letters and digits.", reason: "bad_keyword" });
     const { page, created } = await ensureLandingPage({ clientId: request.params.id, postId: parsedBody.data.postId, keyword: keyword || null, title: parsedBody.data.title, createdById: await actingUserId(request) });
-    return reply.status(created ? 201 : 200).send({ page: pageView((await owned(request.params.id, page.id))!), created });
+    return reply.status(created ? 201 : 200).send({ page: await oneView(request.params.id, (await owned(request.params.id, page.id))!), created });
   });
 
   app.get<{ Params: { id: string; pid: string } }>("/clients/:id/landing-pages/:pid", async (request, reply) => {
     const p = await owned(request.params.id, request.params.pid);
     if (!p) return reply.status(404).send({ error: "landing page not found" });
-    return { page: pageView(p) };
+    return { page: await oneView(request.params.id, p) };
+  });
+
+  /**
+   * Delete a page for good (LD1). Owner and Polly; viewers 403 (the write
+   * guard); another brand's page id is 404, never told apart from a missing
+   * one. 200 with what happened (deleteLandingPage); a second call is 404.
+   */
+  app.delete<{ Params: { id: string; pid: string } }>("/clients/:id/landing-pages/:pid", async (request, reply) => {
+    const r = await deleteLandingPage(request.params.id, request.params.pid, (o, m) => request.log.warn(o, m));
+    if (!r) return reply.status(404).send({ error: "landing page not found" });
+    request.log.info({ landingPageId: r.pageId, leadsKept: r.leadsKept, rulesPaused: r.rulesPaused, visitsRemoved: r.visitsRemoved, fileRemoved: r.fileRemoved }, "landing page deleted");
+    return r;
   });
 
   app.patch<{ Params: { id: string; pid: string } }>("/clients/:id/landing-pages/:pid", async (request, reply) => {
@@ -417,7 +573,7 @@ export async function landingPageRoutes(app: FastifyInstance): Promise<void> {
       },
       include: pageSelectCounts,
     });
-    return { page: pageView(updated) };
+    return { page: await oneView(request.params.id, updated) };
   });
 
   /**
@@ -460,7 +616,7 @@ export async function landingPageRoutes(app: FastifyInstance): Promise<void> {
     const updated = await prisma.landingPage.update({ where: { id: p.id }, data: { fileKey: key, fileName: name, fileSize: bytes, fileType: file.mimetype }, include: pageSelectCounts });
     if (p.fileKey && p.fileKey !== key) await fs.rm(path.join(env.STORAGE_DIR, p.fileKey), { force: true });
     request.log.info({ landingPageId: p.id, bytes }, "landing page file attached");
-    return { page: pageView(updated) };
+    return { page: await oneView(request.params.id, updated) };
   });
 
   app.delete<{ Params: { id: string; pid: string } }>("/clients/:id/landing-pages/:pid/file", async (request, reply) => {
@@ -468,7 +624,7 @@ export async function landingPageRoutes(app: FastifyInstance): Promise<void> {
     if (!p) return reply.status(404).send({ error: "landing page not found" });
     const updated = await prisma.landingPage.update({ where: { id: p.id }, data: { fileKey: null, fileName: null, fileSize: null, fileType: null }, include: pageSelectCounts });
     if (p.fileKey) await fs.rm(path.join(env.STORAGE_DIR, p.fileKey), { force: true });
-    return { page: pageView(updated) };
+    return { page: await oneView(request.params.id, updated) };
   });
 
   /**
@@ -517,8 +673,10 @@ export async function landingPageRoutes(app: FastifyInstance): Promise<void> {
         heardAbout: l.heardAbout,
         heardAboutOther: l.heardAboutOther,
         landingPageId: l.landingPageId,
-        videoTitle: l.page.title,
-        slug: l.page.slug,
+        // LD1: a deleted page's leads keep its title and slug.
+        videoTitle: l.page?.title ?? l.pageTitle ?? DELETED_PAGE_TITLE,
+        slug: l.page?.slug ?? l.pageSlug ?? "",
+        pageDeleted: !l.page,
         keyword: l.keyword,
         platform: l.platform,
         utmSource: l.utmSource,
@@ -593,8 +751,8 @@ export async function landingPageRoutes(app: FastifyInstance): Promise<void> {
           email: l.email,
           heardAbout: l.heardAbout,
           heardAboutOther: l.heardAboutOther,
-          videoTitle: l.page.title,
-          slug: l.page.slug,
+          videoTitle: l.page?.title ?? l.pageTitle ?? DELETED_PAGE_TITLE,
+          slug: l.page?.slug ?? l.pageSlug ?? "",
           keyword: l.keyword,
           platform: l.platform,
           utmSource: l.utmSource,
@@ -745,10 +903,10 @@ export async function landingPageRoutes(app: FastifyInstance): Promise<void> {
     const createdById = await actingUserId(request);
     const { page, created } = await ensureLandingPage({ clientId: request.params.id, postId: post.id, keyword: pick.keyword, title: body.title, createdById });
     const { rules, problems } = await ensureKeywordRules({ clientId: request.params.id, postId: post.id, keyword: pick.keyword, dmText, createdById });
-    const fresh = (await owned(request.params.id, page.id))!;
+    const fresh = await oneView(request.params.id, (await owned(request.params.id, page.id))!);
     request.log.info({ landingPageId: page.id, created, rules: rules.length }, "one-click landing page and keyword rules");
     return reply.status(created || rules.some((r) => r.created) ? 201 : 200).send({
-      page: pageView(fresh),
+      page: fresh,
       created: { page: created, rules: rules.filter((r) => r.created).length },
       keyword: pick.keyword,
       detected: pick.detected,

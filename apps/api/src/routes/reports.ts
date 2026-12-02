@@ -169,7 +169,7 @@ export async function reportRoutes(app: FastifyInstance): Promise<void> {
     ]);
     return {
       pages: pages.map((p) => ({ id: p.id, slug: p.slug, title: p.title, thumbUrl: absoluteFileLink(p.thumbKey) })),
-      leads: leads.map((l) => ({ pageId: l.landingPageId, createdAt: l.createdAt, source: l.utmSource ?? l.platform ?? null })),
+      leads: leads.map((l) => ({ pageId: l.landingPageId!, createdAt: l.createdAt, source: l.utmSource ?? l.platform ?? null })),
       visits: visits.map((v) => ({ pageId: v.landingPageId, day: v.day, count: v.count })),
     };
   };

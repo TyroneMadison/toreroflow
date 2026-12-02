@@ -57,21 +57,25 @@ export async function publicLeadRoutes(app: FastifyInstance): Promise<void> {
   const leadFor = async (token: unknown, purpose: "verify" | "unsub") => {
     const id = readLeadLinkToken(token, purpose, env.JWT_SECRET);
     if (!id) return null;
-    return prisma.landingLead.findUnique({
+    const lead = await prisma.landingLead.findUnique({
       where: { id },
       select: { id: true, clientId: true, email: true, verifiedAt: true, unsubscribedAt: true, page: { select: { fileKey: true, destinationUrl: true, client: { select: { name: true } } } } },
     });
+    if (!lead) return null;
+    // LD1: the lead of a deleted page keeps working links; its brand comes from the lead itself.
+    const brand = lead.page?.client.name ?? (await prisma.client.findUnique({ where: { id: lead.clientId }, select: { name: true } }))?.name ?? null;
+    return { ...lead, brand };
   };
 
   app.get<{ Querystring: { t?: string } }>("/public/leads/verify", async (request, reply) => {
     const lead = await leadFor(request.query.t, "verify");
     if (!lead) return page(reply, 404, "Link not valid", "This link is not valid. Use the newest email, or fill in the form again.");
-    if (!isOwnBrand(lead.page.client.name)) return page(reply, 403, "Link not valid", "This link is not valid.");
+    if (!isOwnBrand(lead.brand)) return page(reply, 403, "Link not valid", "This link is not valid.");
     if (!lead.verifiedAt) {
       await prisma.landingLead.update({ where: { id: lead.id }, data: { verifiedAt: new Date() } });
       request.log.info({ leadId: lead.id }, "lead verified from the email link");
     }
-    const target = lead.page.fileKey ? absoluteFileLink(lead.page.fileKey) : lead.page.destinationUrl;
+    const target = lead.page?.fileKey ? absoluteFileLink(lead.page.fileKey) : (lead.page?.destinationUrl ?? null);
     if (!target) return page(reply, 410, "File not available", "The file is not available any more. Thanks for confirming your email.");
     return reply.header("Cache-Control", "no-store").header("Referrer-Policy", "no-referrer").redirect(target, 302);
   });
@@ -79,7 +83,7 @@ export async function publicLeadRoutes(app: FastifyInstance): Promise<void> {
   app.get<{ Querystring: { t?: string } }>("/public/unsubscribe", async (request, reply) => {
     const lead = await leadFor(request.query.t, "unsub");
     if (!lead) return page(reply, 404, "Link not valid", "This unsubscribe link is not valid. Reply to the email and ask to be taken off the list.");
-    if (!isOwnBrand(lead.page.client.name)) return page(reply, 403, "Link not valid", "This link is not valid.");
+    if (!isOwnBrand(lead.brand)) return page(reply, 403, "Link not valid", "This link is not valid.");
     if (lead.unsubscribedAt) return page(reply, 200, "You are unsubscribed", `${esc(maskEmail(lead.email))} gets no more emails from Tyrone, only files you ask for again.`);
     return page(reply, 200, "Unsubscribe?", `Stop emails from Tyrone to ${esc(maskEmail(lead.email))}. Files you ask for on torerone.com still arrive.`, {
       action: `/public/unsubscribe?t=${encodeURIComponent(String(request.query.t))}`,
@@ -90,7 +94,7 @@ export async function publicLeadRoutes(app: FastifyInstance): Promise<void> {
   app.post<{ Querystring: { t?: string } }>("/public/unsubscribe", async (request, reply) => {
     const lead = await leadFor(request.query.t, "unsub");
     if (!lead) return page(reply, 404, "Link not valid", "This unsubscribe link is not valid.");
-    if (!isOwnBrand(lead.page.client.name)) return page(reply, 403, "Link not valid", "This link is not valid.");
+    if (!isOwnBrand(lead.brand)) return page(reply, 403, "Link not valid", "This link is not valid.");
     // Every lead row of this brand with this address: one person, one choice.
     const r = await prisma.landingLead.updateMany({ where: { clientId: lead.clientId, email: lead.email, unsubscribedAt: null }, data: { unsubscribedAt: new Date() } });
     request.log.info({ leadId: lead.id, rows: r.count }, "lead unsubscribed");

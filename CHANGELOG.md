@@ -5,6 +5,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Every change ships to both surfaces: the web app at app.torerone.com and the
 desktop app (a `v*` tag publishes it through auto-update).
 
+## [0.3.88] - 2026-12-02
+
+### Changed - Landing page cards: Delete, the connected video, room above the dock (LD1, Torerone only)
+
+- **Delete replaces the On/Off switch** on each landing page card in Create > Workflows > Automations: a red Delete (never coral) opens a confirmation that names the page and its torerone.com/v/ address, says it is permanent and lists what goes with it. Cancel has the focus, Tab stays inside, Escape closes; only Delete for good calls the API, with a Deleting... state and an error message if it fails. The card leaves the list with a toast. Viewers see no Delete. Replace and Remove still act on the attached file only
+- **New route `DELETE /clients/:id/landing-pages/:pid`**: one transaction. Leads are kept as history (the page's title and slug are copied onto them, so Leads, the CSV, Measure and the monthly report keep working), emails still queued for the file are skipped, live keyword rules on the video whose message uses {form_link} are paused with the reason, the page's views go with it, and the stored file is removed after the commit (best effort). Viewers 403, other brands 403, another brand's page id 404, a second delete 404, and torerone.com/v/<slug> answers not found like a page that never existed
+- **Connected video on each card**: the linked calendar video's thumbnail, title (two lines at most), its status and date, and its platforms, read in one query for the whole list; "Not linked to a calendar video" when there is none or its post was deleted
+- **Nothing under the dock**: the Workflows page now grows with its content, so the last landing page card stops a dock's height plus 24px above the floating dock, and the card's hidden labels no longer make the whole window scroll. The phone tab bar sits below the page and is unchanged
+- The page's On/Off setting still exists on the server (a turned-off page answers not found); the card no longer shows the switch
+
 ## [0.3.87] - 2026-12-02
 
 ### Added - TikTok DMs in the Workflows Inbox and AI replies (TT1, every brand with TikTok at Zernio)

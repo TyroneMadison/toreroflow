@@ -38,6 +38,15 @@
   .lp-pages.ph .lp-linkrow .ibx-btn{flex:1 1 0;min-height:44px;font-size:15px}
   .lp-pages.ph .lp-facts .ibx-btn{flex:1 1 0;min-height:44px;font-size:15px}
   .lp-pages.ph .lp-fname{font-size:14px}
+  /* LD1: Delete, the connected video, the confirmation sheet */
+  .lp-pages.ph .lp-del{min-height:44px;min-width:44px;padding:0 14px;font-size:14px;color:var(--c-bad,#F0506E)}
+  .lp-pages.ph .lp-vrow{background:rgba(255,255,255,.03)}
+  .lp-pages.ph .lp-vtitle{font-size:14px}
+  .lp-pages.ph .lp-vmeta{font-size:13px}
+  .lp-pages.ph .lp-vnone{font-size:13px}
+  .au-sheet .lp-delsum{font-size:14px}
+  .au-sheet .lp-delname b{font-size:15px}
+  .au-sheet .lp-delname span{font-size:13.5px}
 
   .lp-leads.ph{gap:12px}
   .lp-filters.ph{display:grid;grid-template-columns:1fr;gap:10px;align-items:stretch}

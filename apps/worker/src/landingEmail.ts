@@ -124,6 +124,12 @@ export async function landingEmailTick(deps: LandingEmailDeps = {}): Promise<{ s
     if (!lead) continue;
     const done = (data: { emailStatus: string; emailError?: string | null; emailSentAt?: Date | null; emailMessageId?: string | null; emailDelivery?: string | null }) =>
       prisma.landingLead.update({ where: { id }, data: { emailError: null, ...data } });
+    // LD1: the page (and its file) was deleted after the lead was queued.
+    if (!lead.page) {
+      await done({ emailStatus: "skipped_no_file", emailError: "The landing page was deleted before the email went" });
+      log(`[landing-email] skipped lead=${id}: landing page deleted`);
+      continue;
+    }
 
     if (!isOwnBrand(lead.page.client.name)) {
       await done({ emailStatus: "failed", emailError: "Landing page emails are Torerone only" });

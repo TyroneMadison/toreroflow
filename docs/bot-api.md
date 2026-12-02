@@ -71,13 +71,34 @@ curl -s -X POST "https://api.torerone.com/clients/<toreroneId>/landing-pages/one
 Optional body fields: `postId` (instead of `assetId`), `keyword`,
 `manualKeyword`, `transcript` (text to scan instead of the stored one),
 `dmText` (must keep `{form_link}`), `title`. Also open to Polly on Torerone:
-`GET /clients/:id/landing-pages`, `PATCH .../landing-pages/:pid`,
-`PUT|DELETE .../landing-pages/:pid/file`, `GET .../landing-pages/leads`
+`GET /clients/:id/landing-pages` (LD1: each page carries `video`, its linked
+calendar video, or null), `PATCH .../landing-pages/:pid`,
+`DELETE .../landing-pages/:pid` (LD1, see below), `PUT|DELETE .../landing-pages/:pid/file`, `GET .../landing-pages/leads`
 (and `leads.csv`), `POST .../landing-pages/scan`, `GET|PUT /clients/:id/sender-email`,
 and (L2) `GET .../landing-pages/leads/:leadId/touches`, `GET /clients/:id/sender-health`,
 `POST /clients/:id/sender-email/test` (five an hour) and `GET /clients/:id/sender-email/tests`.
 `apps/api/src/routes/landingPages.check.ts` drives each one with Dud Rents and
 Caleb as owner and as Polly (all 403) and with a viewer (writes 403).
+
+`DELETE /clients/:id/landing-pages/:pid` (LD1) deletes the page for good, in one
+transaction. Owner and Polly; viewers 403; other brands 403 (torerone_only); a
+page id of another brand 404, the same answer as a missing one. **200**:
+
+```json
+{ "deleted": true, "pageId": "...", "slug": "studio-tour", "title": "Studio Tour",
+  "leadsKept": 3, "emailsSkipped": 1, "rulesPaused": 1, "visitsRemoved": 58, "fileRemoved": true }
+```
+
+- Leads are kept (their page link is set to null and the page's title and slug
+  copied onto them), so Leads, the CSV, Measure and the monthly report keep
+  working; their touches stay. Emails still queued for the file are skipped.
+- Live keyword rules on the page's video whose message uses `{form_link}` are
+  paused with the reason (the link would go out blank); other rules stay as they are.
+- The page's daily views go with it. The attached file and thumbnail are removed
+  from storage after the commit, best effort (`fileRemoved` false when there was
+  no file or it was already gone; a storage error is logged, never a failed delete).
+- A second call, or the loser of two at once, is **404**. Afterwards
+  `GET /public/landing-pages/<slug>` is the unknown-slug 404.
 
 Mint one (as the operator, with your normal app login token; viewers are
 refused):
