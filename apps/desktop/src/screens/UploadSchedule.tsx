@@ -31,6 +31,10 @@ import BestTimes from "../components/BestTimes";
 import QuotaCard from "../components/QuotaCard";
 import { useToast } from "../components/Toasts";
 import { Empty, ErrorState, Loading } from "../components/states";
+import TranscriptCheck from "../components/landing/TranscriptCheck";
+import LandingSuccess, { type SuccessState } from "../components/landing/LandingSuccess";
+import LandingVideoCard from "../components/landing/LandingVideoCard";
+import { showLanding, type CtaChoice, type OneClickResult } from "../lib/landing";
 
 const fmtWhen = (iso: string | null): string =>
   iso
@@ -131,6 +135,13 @@ export default function UploadSchedule({ onPreview, onOpenConnect }: UploadSched
     if (open) setOpenAsset(open);
   }, []);
   const departTimer = useRef<number | null>(null);
+  // Landing pages (K1, Torerone only): each video's transcript check result,
+  // the video whose one-click is waiting on Schedule, and the after-schedule cards.
+  const landingOn = showLanding(selectedClient);
+  const ctaChoice = useRef<Record<string, CtaChoice | null>>({});
+  const pendingOneClick = useRef<string | null>(null);
+  const [landingDone, setLandingDone] = useState<Record<string, SuccessState & { assetId: string }>>({});
+  useEffect(() => setLandingDone({}), [selectedClient?.id]);
 
   const connectedCount = (selectedClient?.accounts ?? []).filter(
     (a) => a.status === "connected",
@@ -537,6 +548,41 @@ export default function UploadSchedule({ onPreview, onOpenConnect }: UploadSched
       })
       .finally(() => setSchedBusy(null));
   };
+  /**
+   * One click (K1): the landing page and its keyword rules for a video that
+   * is on the calendar. The server finds the calendar post by the upload and
+   * re-checks the keyword against the transcript before it makes anything.
+   */
+  const runOneClick = (assetId: string) => {
+    const choice = landingDone[assetId]?.choice;
+    if (!choice) return;
+    setLandingDone((d) => ({ ...d, [assetId]: { ...d[assetId]!, status: "busy", error: undefined } }));
+    void runOneClickFor(assetId, choice);
+  };
+  /** Right after a video is scheduled: finish a waiting one-click, or offer the button. */
+  const afterScheduled = (asset: MediaAssetInfo) => {
+    const choice = ctaChoice.current[asset.id];
+    const pressed = pendingOneClick.current === asset.id;
+    pendingOneClick.current = null;
+    if (!landingOn || !choice) return;
+    setLandingDone((d) => ({ ...d, [asset.id]: { assetId: asset.id, status: pressed ? "busy" : "offer", choice, title: videoLabel(asset) } }));
+    if (pressed) window.setTimeout(() => void runOneClickFor(asset.id, choice), 0);
+  };
+  /** The same as runOneClick, with the choice handed over (state may not have landed yet). */
+  const runOneClickFor = async (assetId: string, choice: CtaChoice) => {
+    if (!selectedClient) return;
+    try {
+      const result = await api.post<OneClickResult>(`/clients/${selectedClient.id}/landing-pages/one-click`, {
+        assetId,
+        keyword: choice.keyword,
+        manualKeyword: choice.manual,
+        ...(choice.transcript.trim() ? { transcript: choice.transcript } : {}),
+      });
+      setLandingDone((d) => (d[assetId] ? { ...d, [assetId]: { ...d[assetId]!, status: "done", result } } : d));
+    } catch (err) {
+      setLandingDone((d) => (d[assetId] ? { ...d, [assetId]: { ...d[assetId]!, status: "error", error: err instanceof Error ? err.message : "Could not make the landing page." } } : d));
+    }
+  };
   const openId = openAsset && assets.some((a) => a.id === openAsset) ? openAsset : (assets[0]?.id ?? null);
   const openOne = assets.find((a) => a.id === openId) ?? null;
 
@@ -744,6 +790,24 @@ export default function UploadSchedule({ onPreview, onOpenConnect }: UploadSched
               />
             )}
 
+            {landingOn &&
+              Object.values(landingDone).map((s) => (
+                <LandingSuccess
+                  key={s.assetId}
+                  state={s}
+                  phone={isPhone}
+                  card={<LandingVideoCard posts={posts.filter((p) => p.mediaAssetId === s.assetId)} title={s.title} phone={isPhone} />}
+                  onCreate={() => runOneClick(s.assetId)}
+                  onDismiss={() =>
+                    setLandingDone((d) => {
+                      const next = { ...d };
+                      delete next[s.assetId];
+                      return next;
+                    })
+                  }
+                />
+              ))}
+
             {uploadingNames.map((name) => (
               <div className="job glass-sm" key={`up-${name}`}>
                 <div className="thumb" />
@@ -919,6 +983,21 @@ export default function UploadSchedule({ onPreview, onOpenConnect }: UploadSched
                               </span>
                             ))}
                           </div>
+                        )}
+                        {landingOn && asset.kind !== "carousel" && (
+                          <TranscriptCheck
+                            asset={asset}
+                            phone={isPhone}
+                            busy={schedBusy === asset.id}
+                            onChoice={(c) => {
+                              ctaChoice.current[asset.id] = c;
+                            }}
+                            onCreate={(c) => {
+                              ctaChoice.current[asset.id] = c;
+                              pendingOneClick.current = asset.id;
+                              startSchedule(asset);
+                            }}
+                          />
                         )}
                       </>
                     )}
@@ -1290,7 +1369,10 @@ export default function UploadSchedule({ onPreview, onOpenConnect }: UploadSched
       {scheduling && (
         <ScheduleModal
           asset={scheduling}
-          onClose={() => setScheduling(null)}
+          onClose={() => {
+            pendingOneClick.current = null;
+            setScheduling(null);
+          }}
           onScheduled={() => {
             // The modal calls this and then closes, so `scheduling` still
             // holds the asset that just went out. The queue refreshes at
@@ -1300,6 +1382,7 @@ export default function UploadSchedule({ onPreview, onOpenConnect }: UploadSched
             const departingId = scheduling?.id ?? null;
             void loadPosts();
             if (!departingId) return;
+            afterScheduled(scheduling!);
             setDeparting(departingId);
             if (departTimer.current !== null) window.clearTimeout(departTimer.current);
             const timer = window.setTimeout(() => {
@@ -1319,11 +1402,15 @@ export default function UploadSchedule({ onPreview, onOpenConnect }: UploadSched
       {longForm && (
         <LongFormModal
           asset={longForm}
-          onClose={() => setLongForm(null)}
+          onClose={() => {
+            pendingOneClick.current = null;
+            setLongForm(null);
+          }}
           onScheduled={() => {
             const departingId = longForm?.id ?? null;
             void loadPosts();
             if (!departingId) return;
+            afterScheduled(longForm!);
             setDeparting(departingId);
             if (departTimer.current !== null) window.clearTimeout(departTimer.current);
             const timer = window.setTimeout(() => {

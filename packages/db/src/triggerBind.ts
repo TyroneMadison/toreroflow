@@ -40,23 +40,14 @@ export function videoTitle(asset: { draftCopy?: unknown; originalName?: string |
 }
 
 /**
- * The landing page slug for a calendar post, from K1's per-video landing pages
- * (model landingPage: slug, calendarPostId, enabled) once that model exists in
- * this build. Until then, and for a post without an enabled page, null: the
- * screen says "Landing page not created yet" and nothing links anywhere.
- * ponytail: one dynamic lookup instead of a hard dependency on a table that is
- * not merged yet; replace with a typed query once K1 is on main.
+ * The landing page slug for a calendar post: its enabled K1 landing page
+ * (one per video). No enabled page: null, the screen says "Landing page not
+ * created yet" and nothing links anywhere.
  */
 export async function landingSlugFor(prisma: Db, postId: string | null | undefined): Promise<string | null> {
   if (!postId) return null;
-  const pages = (prisma as unknown as { landingPage?: { findFirst(args: unknown): Promise<{ slug?: string } | null> } }).landingPage;
-  if (!pages?.findFirst) return null;
-  try {
-    const row = await pages.findFirst({ where: { calendarPostId: postId, enabled: true }, select: { slug: true } });
-    return typeof row?.slug === "string" ? row.slug : null;
-  } catch {
-    return null;
-  }
+  const row = await prisma.landingPage.findFirst({ where: { calendarPostId: postId, enabled: true }, select: { slug: true } });
+  return row?.slug ?? null;
 }
 
 export const landingBase = (): string => process.env.LANDING_PAGE_BASE_URL || LANDING_BASE_DEFAULT;

@@ -1,6 +1,5 @@
 import Fastify, { type FastifyInstance } from "fastify";
 import { MAX_VIDEO_UPLOAD_BYTES } from "./uploadLimits";
-import cors from "@fastify/cors";
 import jwt from "@fastify/jwt";
 import multipart from "@fastify/multipart";
 import fastifyStatic from "@fastify/static";
@@ -64,6 +63,8 @@ import { repurposeRoutes } from "./routes/repurpose";
 import { xPostedRoutes } from "./routes/xPosted";
 import { pauseRoutes } from "./routes/pause";
 import { driveSourceRoutes } from "./routes/driveSource";
+import { landingPageRoutes, publicLandingRoutes } from "./routes/landingPages";
+import { registerCors } from "./cors";
 
 // Typed JWT payload so app.jwt.sign(...) and request.user are strict.
 declare module "@fastify/jwt" {
@@ -89,27 +90,8 @@ export async function buildServer(
 ): Promise<FastifyInstance> {
   const app = Fastify({ logger: options.logger === false ? false : { serializers: { req: logReq } } });
 
-  /*
-   * Who may make a cross-site request.
-   *
-   * This used to reflect whatever origin asked, which on 127.0.0.1 is a
-   * shrug and on a public domain means any website a browser visits can call
-   * this API with the operator's cookies and credentials attached.
-   *
-   * The desktop's own origin is not a fixed string: Tauri serves the webview
-   * from tauri.localhost on Windows and from localhost:1420 in dev, and a
-   * request from the webview may carry no Origin header at all. A request with
-   * no origin is not a cross-site request, so it is allowed; a request that
-   * names an origin has to be on the list.
-   */
-  await app.register(cors, {
-    origin(origin, cb) {
-      if (!origin) return cb(null, true);
-      if (!env.IS_PRODUCTION) return cb(null, true);
-      cb(null, env.ALLOWED_ORIGINS.includes(origin.replace(/\/+$/, "")));
-    },
-    credentials: true,
-  });
+  // Cross-site rules, the app's and torerone.com's landing page JSON (cors.ts).
+  await registerCors(app);
   await app.register(jwt, { secret: env.JWT_SECRET });
   await app.register(multipart, {
     // Ten files, because that is how many images Instagram takes in one
@@ -248,6 +230,8 @@ await app.register(dmAiRoutes);
   await app.register(xPostedRoutes);
   await app.register(pauseRoutes);
   await app.register(driveSourceRoutes);
+  await app.register(landingPageRoutes);
+  await app.register(publicLandingRoutes);
 
   return app;
 }

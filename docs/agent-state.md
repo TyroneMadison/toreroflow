@@ -97,6 +97,23 @@ Step 3 `videotriggers.step3` (`videotriggers.try`, `videotriggers.test`,
 `automations.platform.<instagram|tiktok|youtube|x>`. Other brands never render
 any of it.
 
+Landing pages (K1), Torerone only as well. In Upload & Schedule each ready
+video card has the transcript check `landing.check.<assetId>` (`landing.check.found`,
+`landing.check.none`, `landing.check.warning`, `landing.check.hit`,
+`landing.check.text`, `landing.check.keyword`, `landing.check.manual`,
+`landing.check.manual-keyword`, `landing.check.transcribe`, `landing.check.file`,
+`landing.check.rescan`), the one-click button `landing.oneclick` and its reason
+`landing.oneclick.reason` (always on screen, not a tooltip). After scheduling,
+`landing.success` (`data-state` offer, busy, done or error) shows
+`landing.success.link`, `landing.success.copy`, `landing.success.rules` and
+`landing.success.entry`. In Automations, J1's entry carries `landing.extras`
+(`landing.file.<pageId>` with `.attach` and `.remove`, `landing.extras.leads`,
+`landing.extras.create`), the side column `landing.pages` (`landing.page.<pageId>`,
+`landing.page.<pageId>.copy`, `landing.leads.open`), and
+`/create/workflows/automations/leads` opens `leads` (`leads.filter.video`,
+`leads.filter.keyword`, `leads.export`, rows `leads.row.<leadId>`).
+`/create/workflows/automations?video=<postId>` opens a calendar video's entry.
+Settings > Connected Accounts, Torerone's card: `settings.sender-email`.
 The Inbox area (`dm-inbox`, with `data-state` loading, error, empty or ready)
 lists Instagram and Messenger threads (`dm-thread-<threadId>`) and polls every
 4 seconds while the page is visible. The open conversation is `dm-thread`

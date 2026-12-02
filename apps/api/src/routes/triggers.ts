@@ -72,6 +72,23 @@ function toColumns(c: Partial<DmAutomationConfig>): Prisma.DmAutomationUnchecked
 
 const testSchema = z.object({ text: z.string().max(1000).default(""), postId: z.string().max(80).nullable().optional() }).strict();
 
+/**
+ * A calendar video's entry, read and saved: the one create/validate/publish
+ * path for calendar-linked keyword rules. The entry PUT below uses it, and so
+ * does K1's one-click (routes/landingPages.ts), which runs it for Polly too
+ * after its own Torerone and viewer checks. Set when this plugin registers.
+ */
+export interface VideoEntryApi {
+  get(clientId: string, postId: string): Promise<VideoEntryView | null>;
+  save(
+    clientId: string,
+    postId: string,
+    body: z.infer<typeof videoEntrySchema>,
+    createdById: string | null,
+  ): Promise<{ ok: true; entry: VideoEntryView } | { ok: false; status: 400 | 404; error: string; problems?: string[] }>;
+}
+export let videoEntry: VideoEntryApi | null = null;
+
 export async function triggerRoutes(app: FastifyInstance): Promise<void> {
   const prisma = getPrisma();
   app.addHook("onRequest", requireAuth);
@@ -478,20 +495,32 @@ export async function triggerRoutes(app: FastifyInstance): Promise<void> {
   });
 
   /** Save the entry: each platform switched on gets its rule (created, linked, published); each switched off is turned off. */
+  videoEntry = {
+    get: entryOf,
+    async save(clientId, postId, body, createdById) {
+      const before = await entryOf(clientId, postId);
+      if (!before) return { ok: false, status: 404, error: "calendar video not found" };
+      const slug = await landingSlugFor(prisma, before.postId);
+      const problems: string[] = [];
+      for (const p of body.platforms) {
+        const row = before.platforms.find((x) => x.platform === p)!;
+        if (!row.available) problems.push(`${row.label}: ${row.reason}`);
+        const formLink = formLinkUrl(landingBase(), slug, { keyword: body.keyword, platform: p, medium: deliveryOf(p) === "reply" ? "comment" : "dm" });
+        for (const why of triggerProblems(entryConfig(p, body), { platform: p, linked: true, formLink })) problems.push(`${row.label}: ${why}`);
+      }
+      if (problems.length) return { ok: false, status: 400, error: problems.join(" "), problems };
+      await saveRules(clientId, before, body, createdById);
+      return { ok: true, entry: (await entryOf(clientId, postId))! };
+    },
+  };
   app.put<{ Params: { id: string; postId: string } }>("/clients/:id/triggers/video/:postId", async (request, reply) => {
     const body = videoEntrySchema.parse(request.body ?? {});
-    const before = await entryOf(request.params.id, request.params.postId);
-    if (!before) return reply.status(404).send({ error: "calendar video not found" });
-    const slug = await landingSlugFor(prisma, before.postId);
-    const problems: string[] = [];
-    for (const p of body.platforms) {
-      const row = before.platforms.find((x) => x.platform === p)!;
-      if (!row.available) problems.push(`${row.label}: ${row.reason}`);
-      const formLink = formLinkUrl(landingBase(), slug, { keyword: body.keyword, platform: p, medium: deliveryOf(p) === "reply" ? "comment" : "dm" });
-      for (const why of triggerProblems(entryConfig(p, body), { platform: p, linked: true, formLink })) problems.push(`${row.label}: ${why}`);
-    }
-    if (problems.length) return reply.status(400).send({ error: problems.join(" "), problems, reason: "incomplete" });
-    const createdById = await actingUserId(request);
+    const r = await videoEntry!.save(request.params.id, request.params.postId, body, await actingUserId(request));
+    if (!r.ok) return reply.status(r.status).send(r.status === 404 ? { error: r.error } : { error: r.error, problems: r.problems, reason: "incomplete" });
+    return r.entry;
+  });
+
+  async function saveRules(clientId: string, before: VideoEntryView, body: z.infer<typeof videoEntrySchema>, createdById: string | null): Promise<void> {
     for (const row of before.platforms) {
       const on = body.platforms.includes(row.platform);
       if (!on) {
@@ -504,7 +533,7 @@ export async function triggerRoutes(app: FastifyInstance): Promise<void> {
       if (!id) {
         const created = await prisma.dmAutomation.create({
           data: {
-            clientId: request.params.id,
+            clientId,
             socialAccountId: row.accountId!,
             name: `${before.title} (${row.label})`.slice(0, 120),
             createdById,
@@ -521,8 +550,7 @@ export async function triggerRoutes(app: FastifyInstance): Promise<void> {
       }
       await prisma.dmAutomation.update({ where: { id }, data: { status: "live", published: cfg as unknown as Prisma.InputJsonValue, publishedAt: new Date() } });
     }
-    return entryOf(request.params.id, request.params.postId);
-  });
+  }
 
   /** Test the entry as typed (saved or not): what each platform would send for a sample comment. Nothing is sent. */
   app.post<{ Params: { id: string; postId: string } }>("/clients/:id/triggers/video/:postId/test", async (request, reply) => {

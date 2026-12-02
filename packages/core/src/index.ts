@@ -64,3 +64,5 @@ export * from "./automations";
 export * from "./triggers";
 export * from "./dmAi";
 export * from "./dmMetrics";
+export * from "./ctaScan";
+export * from "./landing";

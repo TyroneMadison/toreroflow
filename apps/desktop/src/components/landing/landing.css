@@ -1,0 +1,98 @@
+/* Landing pages (K1, Torerone only): the upload Transcript check, the
+   after-schedule card, Workflows' landing pages card and the Leads page.
+   Solid look on the existing tokens; coral only on the one primary button
+   (Create landing page & keyword rule, Copy) and the matched keyword.
+   Phone rules live in styles/mobile/landing.css, inside the phone query. */
+
+/* Upload: the Transcript check inside a video card */
+.lp-tc{margin-top:14px;padding:14px 16px;border-radius:16px;background:rgba(255,255,255,.03);box-shadow:inset 0 0 0 1px var(--hair-soft);display:flex;flex-direction:column;gap:10px;min-width:0}
+[data-theme="light"] .lp-tc{background:rgba(0,0,0,.025)}
+.lp-tch{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
+.lp-tch h4{margin:0;font-size:13px;font-weight:700;letter-spacing:.02em}
+.lp-tch .lp-x{margin-left:auto}
+.lp-found{font-weight:700}
+.lp-none{color:var(--text-3)}
+.lp-src{margin:0;font-size:12.5px;color:var(--text-3);line-height:1.45}
+.lp-src b{color:var(--text)}
+.lp-tools{display:flex;flex-wrap:wrap;gap:8px}
+.lp-tools .btn.ghost{font-size:12px}
+.lp-text textarea{min-height:96px}
+.lp-hit{display:flex;flex-direction:column;gap:10px;min-width:0}
+.lp-snip{margin:0;padding:10px 12px;border-radius:12px;background:rgba(255,255,255,.04);font-size:13px;line-height:1.5;color:var(--text-2);overflow-wrap:anywhere}
+[data-theme="light"] .lp-snip{background:rgba(0,0,0,.04)}
+.lp-snip mark{background:rgba(250,97,75,.18);color:var(--text);font-weight:800;border-radius:4px;padding:0 3px;box-shadow:inset 0 -2px 0 var(--accent)}
+.lp-alts{display:flex;flex-wrap:wrap;gap:6px}
+.lp-chip{height:30px;padding:0 12px;border-radius:999px;font:inherit;font-size:12px;font-weight:700;letter-spacing:.04em;color:var(--text-2);background:transparent;box-shadow:inset 0 0 0 1px var(--hair);cursor:pointer}
+.lp-chip.on{color:var(--text);box-shadow:inset 0 0 0 1.5px var(--accent)}
+.lp-kw{display:flex;align-items:center;gap:10px;font-size:12px;color:var(--text-3)}
+.lp-kw .field-in{max-width:220px;text-transform:uppercase;font-weight:700;letter-spacing:.04em}
+.lp-warn{margin:0;padding:10px 12px;border-radius:12px;font-size:13px;line-height:1.45;color:var(--amber,#E0A458);background:rgba(224,164,88,.12);box-shadow:inset 0 0 0 1px rgba(224,164,88,.28)}
+.lp-manual{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--text-2);cursor:pointer;width:fit-content}
+.lp-manual input{width:16px;height:16px;accent-color:#fff}
+.lp-go{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.lp-go .lp-oneclick{flex:none}
+.lp-go .lp-oneclick:disabled{opacity:.45;cursor:not-allowed;box-shadow:none}
+.lp-why{flex:1 1 220px;font-size:12px;line-height:1.45;color:var(--text-3)}
+.lp-why.off{color:var(--amber,#E0A458)}
+
+/* After scheduling */
+.lp-done{margin-bottom:14px;display:flex;flex-direction:column;gap:12px;padding:16px 18px}
+.lp-card{min-width:0}
+.lp-vcard{display:flex;align-items:center;gap:12px;padding:10px;border-radius:14px;background:rgba(255,255,255,.04);box-shadow:inset 0 0 0 1px var(--hair-soft);min-width:0}
+.lp-linkrow{display:flex;align-items:center;gap:8px;min-width:0}
+.lp-linkrow input{flex:1 1 auto;min-width:0;font-size:12.5px}
+.lp-linkrow .lp-copy{flex:none}
+.lp-rules{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
+.lp-rules li{display:flex;align-items:center;gap:10px;justify-content:space-between;font-size:12.5px;color:var(--text-2);flex-wrap:wrap}
+
+/* The calendar's own card for the video (J1's CalendarCard), as the keyword entry shows it */
+.lp-calcard{max-width:280px;border-radius:12px}
+.lp-calcard .ev{cursor:default!important}
+.lp-calcard .ev .evthumb{height:96px}
+
+/* Inside J1's keyword entry (VideoTriggers extras) */
+.lp-extras{display:flex;flex-direction:column;gap:8px}
+.lp-leadscount{width:fit-content}
+
+/* Workflows: landing pages card */
+.lp-pages{display:flex;flex-direction:column;gap:10px}
+.lp-pages .lp-ph{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.lp-plist{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}
+.lp-prow{display:flex;flex-direction:column;gap:10px;padding:12px;border-radius:16px;background:var(--ibx-p2,#141414);box-shadow:var(--ibx-ring);min-width:0}
+.lp-prow.off{opacity:.72}
+.lp-ptop{display:flex;align-items:center;gap:10px;min-width:0}
+.lp-pthumb{flex:none;width:44px;height:44px;border-radius:10px;overflow:hidden;background:linear-gradient(160deg,#2a2a2a,#111)}
+.lp-pthumb img{width:100%;height:100%;object-fit:cover;display:block}
+.lp-pt{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:3px}
+.lp-pt b{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lp-pt small{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:11.5px;color:var(--text-3)}
+.lp-pt small a{color:var(--text-2);text-decoration:underline;text-underline-offset:2px}
+.lp-link{font-size:12px;color:var(--text-2);min-height:30px;border:0;outline:0;font-family:inherit;text-overflow:ellipsis}
+.lp-prow .lp-copy{background:var(--accent);color:#fff;box-shadow:none;font-weight:700}
+.lp-file{display:flex;flex-direction:column;gap:6px;min-width:0}
+.lp-flab{font-size:10.5px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:var(--text-3)}
+.lp-frow{display:flex;align-items:center;gap:10px;justify-content:space-between;padding:8px 12px;border-radius:12px;border:1px dashed var(--ibx-h,rgba(255,255,255,.18));min-width:0}
+.lp-fname{font-size:12.5px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lp-fok{flex:none;font-size:12px;font-weight:700;color:var(--ibx-ok,#4ADE9A)}
+.lp-fnone{font-size:12px;color:var(--text-3)}
+.lp-facts{display:flex;gap:8px;flex-wrap:wrap}
+
+/* Leads */
+.lp-leads{display:flex;flex-direction:column;gap:14px;min-width:0}
+.lp-back{width:fit-content}
+.lp-filters{display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap}
+.lp-sel{display:flex;flex-direction:column;gap:4px;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--text-3);min-width:0}
+.lp-sel select{min-height:34px;max-width:280px;padding:0 10px;border-radius:12px;border:0;background:var(--ibx-p2,#141414);box-shadow:var(--ibx-ring);color:var(--text);font:inherit;font-size:13px;text-transform:none;letter-spacing:0}
+.lp-table{overflow-x:auto}
+.lp-table table{width:100%;border-collapse:collapse;font-size:12.5px}
+.lp-table th{text-align:left;font-size:10.5px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:var(--text-3);padding:12px 14px;border-bottom:1px solid var(--ibx-hs,rgba(255,255,255,.1))}
+.lp-table td{padding:11px 14px;border-bottom:1px solid var(--ibx-hs,rgba(255,255,255,.08));vertical-align:top;color:var(--text-2)}
+.lp-table td b{color:var(--text)}
+.lp-table td a{color:var(--text-2)}
+.lp-vt{max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lp-when{white-space:nowrap}
+.lp-rep{color:var(--text-3)}
+.lp-err{display:block;margin-top:4px;color:var(--ibx-bad,#F0506E);font-size:11px;max-width:220px}
+
+/* Settings: sender email */
+.lp-sendnote{display:block;margin-top:4px;font-size:11.5px;color:var(--text-3)}

@@ -5,6 +5,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Every change ships to both surfaces: the web app at app.torerone.com and the
 desktop app (a `v*` tag publishes it through auto-update).
 
+## [0.3.79] - 2026-12-02
+
+### Added - Upload CTA check, per-video landing pages, leads and the one-click keyword rule (K1, Torerone only)
+
+- **Upload & Schedule, Transcript check** (Torerone brand only): each ready video says whether its transcript asks people to comment a keyword ("comment the word SYSTEM below", "drop GUIDE in the comments", "type X below"), highlights the keyword in the line it came from, lists any other keywords to pick from and lets the keyword be edited. It reads the stored transcript, or a pasted one, a .txt/.srt/.vtt file, or **Transcribe video** (the local transcriber, no AI spend), and re-scans as the text changes and on **Re-scan**. Prompts that are not a comment keyword never count: "comment below", "leave a comment", "follow for more", "DM me", "send me a DM", "link in bio", "subscribe", "like and share"
+- **Create landing page & keyword rule**, one click: makes the video's torerone.com form page and its calendar-linked keyword rules (Instagram DM, TikTok and YouTube public replies, X DM, whichever the video is scheduled to) through the same save path as Workflows' video keyword entry, waiting for publish until the video goes up. The message starts as "Thanks for commenting! Fill out this quick form and I will email you the file: {form_link}". Pressed before scheduling it opens Schedule and finishes the moment the video is on the calendar; scheduled the normal way, the card that follows offers the button. Pressing again makes nothing new. Off, with the reason next to it, when the transcript asks for no keyword (unless "Type my own keyword" is ticked). Polly can call it too
+- **Per-video landing pages**: one per calendar video at https://torerone.com/v/<slug>. Toreroflow serves the page's JSON and takes its four-field form (first name, last name, email, how they heard about me with an "Other" text box) from torerone.com only (docs/landing-pages-public-api.md). Every lead is saved with its video, keyword, platform and UTM tags
+- **Per-video file, emailed on submit**: in Workflows' video keyword entry (and the Landing pages card) attach one file per video, replace or remove it. A lead gets it by email within seconds (attached up to 8 MB, always with a 7 day download link), From the sender set in **Settings > Connected Accounts** on Torerone's card (default tyrone@torerone.com). Each lead shows where its email stands: queued, sent, failed with the reason, no file, or email not set up
+- **Leads** (Automations > Landing pages > Leads): every lead with name, email, video, keyword, platform, how they heard and email status, filtered by video and keyword, with **Export CSV**. Cards on a phone, a table on desktop
+- Every new route answers 403 for any other brand (Polly included), viewers can read but not change anything, and none of it renders for another brand. The calendar, Upload, Workflows and Settings look and behave exactly as before for every brand; LinkedIn replies are not offered
 ## [0.3.78] - 2026-12-02
 
 ### Added - Video keyword triggers on Instagram, TikTok, YouTube and X (J1, Torerone only)

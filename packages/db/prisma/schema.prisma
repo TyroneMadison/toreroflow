@@ -294,6 +294,10 @@ model Client {
   ideaCreators          String[]       @default([])
   /// Most a single Super generate run may spend on the model, in US cents.
   superGenCapCents      Int            @default(200)
+  /// Landing pages (K1, Torerone only): the From address of every email the
+  /// torerone.com form and workflow emails send. Null means the default,
+  /// tyrone@torerone.com (DEFAULT_SENDER_EMAIL in @toreroflow/core). Read at send time.
+  senderEmail           String?
   revenueEntries        RevenueEntry[]
   invoices              Invoice[]
   createdAt             DateTime       @default(now())
@@ -340,6 +344,7 @@ model Client {
   dmAccounts        DmAccount[]
   dmTags            DmTag[]
   dmAutomations     DmAutomation[]
+  landingPages      LandingPage[]
 
   @@index([agencyId])
 }
@@ -2589,4 +2594,78 @@ model DmAiDraft {
   @@index([dmAccountId, createdAt])
   @@index([threadId, createdAt])
   @@index([status, sendAt])
+}
+
+/// A per-video landing page (K1, Torerone only): the torerone.com/v/<slug>
+/// form a keyword DM links to. One per calendar video. The public page is
+/// built on torerone.com from GET /public/landing-pages/:slug.
+model LandingPage {
+  id             String        @id @default(cuid())
+  clientId       String
+  /// The path on torerone.com: /v/<slug>. Unique across every brand.
+  slug           String        @unique
+  /// The calendar video (Post.id) this page belongs to. One page per video.
+  calendarPostId String?       @unique
+  title          String
+  /// The video thumbnail, copied into storage when the page was made so the
+  /// month-after-posting sweep of the video's own images cannot break it.
+  thumbKey       String?
+  /// Where the form sends someone after a submit when no file is attached.
+  destinationUrl String?
+  /// The comment keyword the video asks for (normalized, upper case).
+  keyword        String?
+  enabled        Boolean       @default(true)
+  /// The one downloadable file, emailed to every lead. Storage key under /files.
+  fileKey        String?
+  fileName       String?
+  fileSize       Int?
+  fileType       String?
+  createdById    String?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  client Client        @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  leads  LandingLead[]
+
+  @@index([clientId, createdAt])
+}
+
+/// Someone who filled in a landing page form.
+model LandingLead {
+  id              String      @id @default(cuid())
+  landingPageId   String
+  clientId        String
+  firstName       String
+  lastName        String
+  /// Trimmed and lower case.
+  email           String
+  /// Instagram | TikTok | YouTube | X | LinkedIn | Friend / Referral | Other
+  heardAbout      String
+  heardAboutOther String?
+  /// Snapshot of the page's calendar video and keyword when the lead came in.
+  calendarPostId  String?
+  keyword         String?
+  /// From the link's platform or utm_source (instagram, tiktok, youtube, x, linkedin, facebook).
+  platform        String?
+  utmSource       String?
+  utmMedium       String?
+  utmCampaign     String?
+  utmContent      String?
+  referrer        String?
+  /// The same email already submitted this page before.
+  repeat          Boolean     @default(false)
+  /// queued | sending | sent | failed | skipped_no_file | not_configured
+  emailStatus     String      @default("queued")
+  emailError      String?
+  emailAttempts   Int         @default(0)
+  emailSentAt     DateTime?
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  page LandingPage @relation(fields: [landingPageId], references: [id], onDelete: Cascade)
+
+  @@index([landingPageId, createdAt])
+  @@index([landingPageId, email])
+  @@index([clientId, createdAt])
+  @@index([emailStatus])
 }

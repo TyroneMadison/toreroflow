@@ -204,6 +204,15 @@ export interface Env {
   META_APP_SECRET: string;
   /** "1" once Meta approved the Human Agent feature: replies up to 7 days after a message. */
   META_IG_HUMAN_AGENT: boolean;
+  /**
+   * Landing pages (K1). Where the per-video form lives: DM links are
+   * <LANDING_PAGE_BASE_URL>/v/<slug>. Empty means https://torerone.com.
+   */
+  LANDING_PAGE_BASE_URL: string;
+  /** This API's own public origin (https://<API_DOMAIN>, else PUBLIC_API_URL), for absolute file links in public JSON. */
+  PUBLIC_API_URL: string;
+  /** Resend, the sender the worker uses. Read here only to tell a form submit whether an email can go. */
+  RESEND_API_KEY: string;
 }
 
 export const env: Env = {
@@ -252,6 +261,10 @@ export const env: Env = {
   META_VERIFY_TOKEN: (process.env.META_VERIFY_TOKEN ?? "").trim(),
   META_APP_SECRET: (process.env.META_APP_SECRET ?? "").trim(),
   META_IG_HUMAN_AGENT: process.env.META_IG_HUMAN_AGENT === "1",
+  LANDING_PAGE_BASE_URL: (process.env.LANDING_PAGE_BASE_URL ?? "").trim().replace(/\/+$/, "") || "https://torerone.com",
+  // The API's own domain (api.torerone.com) first: PUBLIC_API_URL on the server is the Tailscale name.
+  PUBLIC_API_URL: /^[a-z0-9.-]+$/i.test(process.env.API_DOMAIN ?? "") ? `https://${process.env.API_DOMAIN}` : (process.env.PUBLIC_API_URL ?? "").trim().replace(/\/+$/, ""),
+  RESEND_API_KEY: (process.env.RESEND_API_KEY ?? "").trim(),
 };
 
 /**
