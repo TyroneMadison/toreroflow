@@ -20,6 +20,8 @@
   .wa-status .bt b{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;font-size:17px;font-weight:700;line-height:1.3;color:var(--mb-ink)}
   .wa-status .bt small{display:block;font-size:13.5px;color:var(--mb-muted);margin-top:3px;line-height:1.4}
   .wa-status .au-linkrow{border-top:1px solid var(--mb-hair) !important}
+  .wa-status .wa-power{height:auto;min-height:48px;padding:0 16px 0 12px;border-radius:14px;font-size:15px;background:var(--mb-raised);box-shadow:none;color:var(--mb-ink)}
+  .wa-status .wa-power.on{background:var(--mb-ok-soft);color:var(--c-ok)}
   .wa-status .au-pill,.wa.ph .au-pill{height:24px;font-size:12px}
   .wa-st4{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
   .wa-st4 .stat{padding:10px 12px;border-radius:var(--mb-r-tile);background:var(--mb-raised);min-width:0}
@@ -123,6 +125,8 @@
   .au-sheet .au-check{min-height:52px}
   .au-sheet .au-optrow .au-swbtn{width:52px;height:44px}
   .au-sheet .au-optrow>button.lt{min-height:44px;justify-content:center;text-align:left}
+  .au-sheet .wa-keyrow{min-height:44px;font-size:15px;color:var(--mb-muted)}
+  .au-sheet .wa-check .mb-btn{min-height:44px}
 
   /* the AI draft above the phone composer: 44px targets */
   .ibx-pcomp .ibx-repl.ai{padding:8px 4px 8px 12px}

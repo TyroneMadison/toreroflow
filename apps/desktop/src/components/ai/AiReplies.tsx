@@ -3,15 +3,21 @@ import {
   centsText,
   DM_AI_DELAYS,
   DM_AI_RESUME,
+  DM_AI_SOURCE_INFO,
+  DM_AI_SOURCE_KINDS,
   DM_AI_TOPIC_INFO,
   DM_AI_TOPICS,
   DM_STAGE_LABEL,
   DM_STAGES,
+  dmAiDisclosureText,
   type DmAiAccountView,
+  type DmAiBrandPatch,
+  type DmAiBrandView,
   type DmAiOverview,
   type DmAiQueueRow,
   type DmAiSettings,
   type DmAiSettingsPatch,
+  type DmAiSource,
   type DmStage,
 } from "@toreroflow/core";
 import Pf from "../Pf";
@@ -21,7 +27,7 @@ import { useIsPhone } from "../../lib/phone";
 import { usePageHead } from "../../lib/pageHead";
 import { PF_ID } from "../../lib/platforms";
 import { tone, who } from "../../lib/inbox";
-import { aiBand, delayChip, delayPreset, delaySummary, handoffSummary, knowsSummary, neverSummary, queueNote, resumeLabel, waitText } from "../../lib/aiMetrics";
+import { aiBand, delayChip, delayPreset, delaySummary, handoffSummary, knowsSummary, neverSummary, queueNote, resumeLabel, sourcesSummary, waitText } from "../../lib/aiMetrics";
 import { useAppState } from "../../state/AppState";
 import { CouldNotLoad, Dialog, I, KwBox, Skeleton, Switch } from "../automations/parts";
 import { Avatar, Channel } from "../inbox/parts";
@@ -52,7 +58,7 @@ const STAGE_COLOR: Record<DmStage, string> = {
   link: "var(--ibx-warn)",
   won: "var(--ibx-ok)",
 };
-type Editor = "timing" | "knows" | "never" | "handoff" | "test" | null;
+type Editor = "timing" | "knows" | "sources" | "never" | "handoff" | "test" | null;
 
 export default function AiReplies({ client, onOpenThread }: { client: ClientSummary; onOpenThread(threadId: string): void }) {
   const isPhone = useIsPhone();
@@ -69,6 +75,7 @@ export default function AiReplies({ client, onOpenThread }: { client: ClientSumm
   const [menuFor, setMenuFor] = useState<DmAiQueueRow | null>(null);
   const [acctSheet, setAcctSheet] = useState(false);
   const [more, setMore] = useState(false);
+  const [powerBusy, setPowerBusy] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -112,6 +119,22 @@ export default function AiReplies({ client, onOpenThread }: { client: ClientSumm
         ? `AI replies are on for ${label(a)}: ${a.settings.mode === "autopilot" ? "it answers on its own" : "it writes drafts, a person sends them"}.`
         : `AI replies are off for ${label(a)}.`,
     );
+  // The brand-wide switch: every account of the brand on or off, one toast.
+  const power = async (on: boolean) => {
+    setPowerBusy(true);
+    try {
+      const rs = await Promise.all(
+        (data?.accounts ?? []).filter((a) => a.settings.enabled !== on).map((a) => api.put<{ account: DmAiAccountView }>(`/clients/${client.id}/dm/ai/${a.accountId}`, { enabled: on })),
+      );
+      setData((d) => d && { ...d, accounts: d.accounts.map((x) => rs.find((r) => r.account.accountId === x.accountId)?.account ?? x) });
+      toast.success(on ? `AI replies are on for every ${client.name} account.` : `AI replies are off for every ${client.name} account.`);
+    } catch (e) {
+      toast.fail("Could not change it", e);
+      void load();
+    } finally {
+      setPowerBusy(false);
+    }
+  };
   const kill = async (stopped: boolean) => {
     try {
       const r = await api.post<{ killedAt: string | null }>(`/clients/${client.id}/dm/ai/kill`, { stopped });
@@ -189,6 +212,13 @@ export default function AiReplies({ client, onOpenThread }: { client: ClientSumm
   const anyAuto = accounts.some((a) => a.settings.enabled && a.settings.mode === "autopilot");
   const label = (a: DmAiAccountView) => (a.platform === "facebook" ? "Messenger" : `@${a.handle}`);
   const s = acct?.settings ?? null;
+  const anyOn = accounts.some((a) => a.settings.enabled);
+  const powerBtn = (
+    <button type="button" role="switch" aria-checked={anyOn} className={`wa-power${anyOn ? " on" : ""}`} disabled={viewer || powerBusy} onClick={() => void power(!anyOn)} data-testid="ai.power">
+      <span className={`au-tog${anyOn ? " on" : ""}`} aria-hidden="true" />
+      {anyOn ? "AI replies ON" : "AI replies OFF"}
+    </button>
+  );
 
   const notices = (
     <>
@@ -216,13 +246,24 @@ export default function AiReplies({ client, onOpenThread }: { client: ClientSumm
   const answerRows: Array<{ id: Exclude<Editor, "test" | null>; icon: string; b: string; s: string }> = s
     ? [
         { id: "knows", icon: "i-bulb", b: "What the AI knows", s: knowsSummary(s, isPhone) },
+        { id: "sources", icon: "i-globe", b: "Live sources", s: sourcesSummary(data.brand) },
         { id: "timing", icon: "i-clock", b: "Reply timing", s: s.mode === "autopilot" ? delaySummary(s, isPhone) : "Drafts only: a person sends each reply" },
         { id: "never", icon: "i-shield", b: "Never auto-reply to", s: neverSummary(data.never, isPhone) },
         { id: "handoff", icon: "i-hand", b: "When it hands off", s: handoffSummary(s) },
       ]
     : [];
 
-  const editor = editing && acct && (
+  const editor = editing === "sources" ? (
+    <SourcesDialog
+      phone={isPhone}
+      clientId={client.id}
+      brandName={client.name}
+      brand={data.brand}
+      viewer={viewer}
+      onSaved={(brand) => setData((d) => d && { ...d, brand })}
+      onClose={() => setEditing(null)}
+    />
+  ) : editing && acct && (
     <EditorDialog
       kind={editing}
       phone={isPhone}
@@ -269,6 +310,7 @@ export default function AiReplies({ client, onOpenThread }: { client: ClientSumm
               <small>{band.state === "off" ? "Off for every account until you turn it on." : "Says it is an assistant if asked. Never pretends to be a person."}</small>
             </span>
           </div>
+          {powerBtn}
           <button type="button" className="au-linkrow" onClick={() => setAcctSheet(true)} data-testid="ai.accounts">
             <span className="k">Answers on</span>
             <span className="v">
@@ -336,7 +378,7 @@ export default function AiReplies({ client, onOpenThread }: { client: ClientSumm
         </div>
         <section className="mb-card list">
           {answerRows.map((r) => (
-            <button key={r.id} type="button" className="mb-lrow au-basicrow" onClick={() => setEditing(r.id)} disabled={viewer && r.id !== "knows"} data-testid={`ai.edit.${r.id}`}>
+            <button key={r.id} type="button" className="mb-lrow au-basicrow" onClick={() => setEditing(r.id)} disabled={viewer && r.id !== "knows" && r.id !== "sources"} data-testid={`ai.edit.${r.id}`}>
               <span className="au-lic">
                 <I name={r.icon} />
               </span>
@@ -394,6 +436,7 @@ export default function AiReplies({ client, onOpenThread }: { client: ClientSumm
             </span>
           )}
         </div>
+        {powerBtn}
         <div className="wa-accts">
           {accounts.map((a) => (
             <span key={a.accountId} className={`wa-atog${a.settings.enabled ? "" : " off"}`} title={a.settings.enabled ? (a.settings.mode === "autopilot" ? "Sends on its own" : "Drafts only") : "Off"}>
@@ -626,6 +669,13 @@ function QueueMenu({ row, phone, viewer, onClose, onOpen, onAction }: { row: DmA
 // -----------------------------------------------------------------------------
 
 const HOURS = Array.from({ length: 24 }, (_, h) => h);
+const fieldOf = (phone: boolean) => (labelText: string, body: ReactNode, help?: string) => (
+  <div className={phone ? "mb-field" : "au-field"}>
+    <span className={phone ? "mb-flab" : "flab"}>{labelText}</span>
+    {body}
+    {help && <span className="au-help">{help}</span>}
+  </div>
+);
 const hourText = (h: number) => new Date(Date.UTC(2026, 0, 1, h)).toLocaleTimeString("en-US", { hour: "numeric", timeZone: "UTC" });
 
 function EditorDialog({
@@ -640,7 +690,7 @@ function EditorDialog({
   onSave,
   onChanged,
 }: {
-  kind: Exclude<Editor, null>;
+  kind: Exclude<Editor, null | "sources">;
   phone: boolean;
   clientId: string;
   account: DmAiAccountView;
@@ -659,13 +709,7 @@ function EditorDialog({
   const [busy, setBusy] = useState(false);
   const set = <K extends keyof DmAiSettings>(k: K, v: DmAiSettings[K]) => setF((x) => ({ ...x, [k]: v }));
   const name = account.platform === "facebook" ? "Messenger" : `@${account.handle}`;
-  const field = (labelText: string, body: ReactNode, help?: string) => (
-    <div className={phone ? "mb-field" : "au-field"}>
-      <span className={phone ? "mb-flab" : "flab"}>{labelText}</span>
-      {body}
-      {help && <span className="au-help">{help}</span>}
-    </div>
-  );
+  const field = fieldOf(phone);
   const pickAccount =
     accounts.length > 1 && kind !== "never" ? (
       field(
@@ -986,10 +1030,221 @@ function NeverDialog({ phone, clientId, overview, viewer, onClose, onChanged }: 
   );
 }
 
+// -----------------------------------------------------------------------------
+// Live sources: the brand's read-only data, the contact email, the
+// automated-assistant line and its own Claude key (keys are write-only)
+// -----------------------------------------------------------------------------
+
+/** A saved key is never shown, only its last 4. v: undefined keeps it, null removes it, text replaces it. */
+function KeyField({ phone, saved, last4, v, set, viewer, label, placeholder }: { phone: boolean; saved: boolean; last4: string | null; v: string | null | undefined; set(v: string | null | undefined): void; viewer: boolean; label: string; placeholder: string }) {
+  if (saved && v === undefined) {
+    return (
+      <div className="wa-keyrow">
+        <span className="grow">Saved, ends in {last4}</span>
+        {!viewer && (
+          <>
+            <button type="button" className="au-lnk" onClick={() => set("")}>
+              Replace
+            </button>
+            <button type="button" className="au-lnk" onClick={() => set(null)}>
+              Remove
+            </button>
+          </>
+        )}
+      </div>
+    );
+  }
+  if (v === null) {
+    return (
+      <div className="wa-keyrow">
+        <span className="grow">Removed when you save</span>
+        <button type="button" className="au-lnk" onClick={() => set(undefined)}>
+          Undo
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div className="wa-keyrow">
+      <input className={phone ? "mb-input mono grow" : "au-input mono grow"} type="password" autoComplete="new-password" spellCheck={false} value={v ?? ""} maxLength={500} placeholder={placeholder} disabled={viewer} aria-label={label} onChange={(e) => set(e.target.value)} />
+      {saved && (
+        <button type="button" className="au-lnk" onClick={() => set(undefined)}>
+          Cancel
+        </button>
+      )}
+    </div>
+  );
+}
+
+type SourceCheck = { kind: string; label: string; url: string; ok: boolean; error: string | null; count: number | null };
+
+function SourcesDialog({ phone, clientId, brandName, brand, viewer, onSaved, onClose }: { phone: boolean; clientId: string; brandName: string; brand: DmAiBrandView; viewer: boolean; onSaved(b: DmAiBrandView): void; onClose(): void }) {
+  const toast = useToast();
+  const [sources, setSources] = useState<DmAiSource[]>(brand.sources);
+  const [header, setHeader] = useState(brand.sourceHeader);
+  const [sourceKey, setSourceKey] = useState<string | null | undefined>(undefined);
+  const [email, setEmail] = useState(brand.contactEmail ?? "");
+  const [disclose, setDisclose] = useState(brand.disclose);
+  const [discloseText, setDiscloseText] = useState(brand.discloseText);
+  const [claudeKey, setClaudeKey] = useState<string | null | undefined>(undefined);
+  const [busy, setBusy] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [checks, setChecks] = useState<SourceCheck[] | null>(null);
+  const field = fieldOf(phone);
+  const setSource = (i: number, patch: Partial<DmAiSource>) => setSources(sources.map((x, k) => (k === i ? { ...x, ...patch } : x)));
+  const keyPatch = (v: string | null | undefined) => (v === null ? null : v?.trim() || undefined);
+
+  // Only what changed goes up; a key goes up only when typed or removed.
+  const commit = async () => {
+    const next: DmAiBrandPatch = {
+      sources: sources.map((x) => ({ kind: x.kind, url: x.url.trim() })).filter((x) => x.url && x.url !== "https://"),
+      sourceHeader: header.trim() || "Authorization",
+      sourceKey: keyPatch(sourceKey),
+      contactEmail: email.trim() || null,
+      disclose,
+      discloseText: discloseText.trim(),
+      anthropicKey: keyPatch(claudeKey),
+    };
+    const was: Record<string, unknown> = { sources: brand.sources, sourceHeader: brand.sourceHeader, contactEmail: brand.contactEmail, disclose: brand.disclose, discloseText: brand.discloseText };
+    const patch = Object.fromEntries(Object.entries(next).filter(([k, v]) => v !== undefined && JSON.stringify(v) !== JSON.stringify(was[k])));
+    if (!Object.keys(patch).length) return onClose();
+    setBusy(true);
+    try {
+      const r = await api.put<{ brand: DmAiBrandView }>(`/clients/${clientId}/dm/ai/brand`, patch);
+      onSaved(r.brand);
+      toast.success("Live sources saved. The next reply uses them.");
+      setBusy(false);
+      onClose();
+    } catch (e) {
+      toast.fail("Could not save", e);
+      setBusy(false);
+    }
+  };
+  const check = async () => {
+    setChecking(true);
+    try {
+      setChecks((await api.post<{ results: SourceCheck[] }>(`/clients/${clientId}/dm/ai/brand/check`)).results);
+    } catch (e) {
+      toast.fail("Could not check the sources", e);
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  return (
+    <Dialog
+      phone={phone}
+      title="Live sources"
+      sub={`${brandName}, every account. Read-only data the AI checks before it answers.`}
+      onClose={onClose}
+      foot={
+        viewer ? (
+          <button type="button" className={phone ? "mb-btn block" : "au-hbtn"} onClick={onClose}>
+            Close
+          </button>
+        ) : (
+          <>
+            <button type="button" className={phone ? "mb-btn ghost" : "au-hbtn"} onClick={onClose}>
+              Cancel
+            </button>
+            <button type="button" className={phone ? "mb-btn pri" : "au-hbtn pri"} disabled={busy} onClick={() => void commit()} data-testid="ai.save">
+              {busy ? "Saving..." : "Save"}
+            </button>
+          </>
+        )
+      }
+      testId="ai.sources"
+    >
+      <div className="au-sheetform wa-srcform">
+        {field(
+          "Sources",
+          <div className="au-optlist">
+            {!sources.length && <p className="au-help">None yet. The AI answers from the notes only.</p>}
+            {sources.map((x, i) => (
+              <div key={i} className="wa-lnkrow src">
+                <label className="au-select">
+                  <select value={x.kind} disabled={viewer} aria-label="What it holds" onChange={(e) => setSource(i, { kind: e.target.value as DmAiSource["kind"] })}>
+                    {DM_AI_SOURCE_KINDS.map((k) => (
+                      <option key={k} value={k}>
+                        {DM_AI_SOURCE_INFO[k].label}
+                      </option>
+                    ))}
+                  </select>
+                  <I name="i-chev" className="chev" />
+                </label>
+                <input className={phone ? "mb-input mono" : "au-input mono"} value={x.url} maxLength={500} placeholder="https://" inputMode="url" disabled={viewer} aria-label="Source address" onChange={(e) => setSource(i, { url: e.target.value })} />
+                {!viewer && (
+                  <button type="button" className="ibx-btn icon ghost" aria-label="Remove source" onClick={() => setSources(sources.filter((_, k) => k !== i))}>
+                    <I name="i-x" />
+                  </button>
+                )}
+              </div>
+            ))}
+            {!viewer && sources.length < 10 && (
+              <button type="button" className="au-lnk" onClick={() => setSources([...sources, { kind: DM_AI_SOURCE_KINDS.find((k) => !sources.some((y) => y.kind === k)) ?? "page", url: "https://" }])}>
+                <I name="i-plus" />
+                Add source
+              </button>
+            )}
+          </div>,
+          "Read once a minute at most. Links inside them are the only extra links a reply may send.",
+        )}
+        {field(
+          "Source key",
+          <>
+            <input className={phone ? "mb-input mono" : "au-input mono"} value={header} maxLength={60} placeholder="Authorization" disabled={viewer} aria-label="Header name" onChange={(e) => setHeader(e.target.value)} />
+            <KeyField phone={phone} saved={brand.hasSourceKey} last4={brand.sourceKeyLast4} v={sourceKey} set={setSourceKey} viewer={viewer} label="Source key" placeholder="Paste the key" />
+          </>,
+          "Sent in this header with every read. Authorization sends it as Bearer.",
+        )}
+        {field(
+          "Contact email",
+          <input className={phone ? "mb-input" : "au-input"} type="email" inputMode="email" value={email} maxLength={200} placeholder="name@example.com" disabled={viewer} aria-label="Contact email" onChange={(e) => setEmail(e.target.value)} />,
+          "Shared when someone asks how to email.",
+        )}
+        <div className={phone ? "mb-card list au-optlist" : "au-optlist"}>
+          <div className="au-optrow">
+            <span className="lt">
+              <b>Say it is an automated assistant at the start of a chat</b>
+              <small>And again after a person took over</small>
+            </span>
+            <Switch on={disclose} label="Say it is an automated assistant at the start of a chat" disabled={viewer} onChange={setDisclose} />
+          </div>
+        </div>
+        {field(
+          "What it says",
+          <input className={phone ? "mb-input" : "au-input"} value={discloseText} maxLength={300} placeholder={dmAiDisclosureText(brandName, "")} disabled={viewer || !disclose} aria-label="What it says" onChange={(e) => setDiscloseText(e.target.value)} />,
+          "Required in California and Germany, recommended everywhere.",
+        )}
+        {field(
+          "Claude API key for this brand",
+          <KeyField phone={phone} saved={brand.hasAnthropicKey} last4={brand.anthropicKeyLast4} v={claudeKey} set={setClaudeKey} viewer={viewer} label="Claude API key for this brand" placeholder="sk-ant-..." />,
+          "Replies for this brand are written on this key. Empty uses the agency key.",
+        )}
+        {!viewer && (
+          <div className="wa-check">
+            <button type="button" className={phone ? "mb-btn" : "au-hbtn"} disabled={checking || !brand.sources.length} onClick={() => void check()} data-testid="ai.sources.check">
+              <I name="i-refresh" />
+              {checking ? "Checking..." : "Check sources"}
+            </button>
+            <span className="au-help">Reads the saved sources now. Save first to check new ones.</span>
+            {checks?.map((r, i) => (
+              <p key={i} className={`wa-okline ${r.ok ? "ok" : "bad"}`}>
+                <I name={r.ok ? "i-check-circle" : "i-alert"} />
+                {r.label}: {r.ok ? (r.count === null ? "OK" : `OK, ${r.count} ${r.count === 1 ? "item" : "items"}`) : r.error}
+              </p>
+            ))}
+          </div>
+        )}
+      </div>
+    </Dialog>
+  );
+}
+
 function TestDialog({ phone, clientId, account, accounts, onPick, onClose, toast }: { phone: boolean; clientId: string; account: DmAiAccountView; accounts: DmAiAccountView[]; onPick(id: string): void; onClose(): void; toast: ReturnType<typeof useToast> }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
-  const [out, setOut] = useState<{ action: string; bubbles: string[]; reason: string; rule?: boolean } | null>(null);
+  const [out, setOut] = useState<{ action: string; bubbles: string[]; reason: string; rule?: boolean; optOut?: boolean; sources?: Array<{ kind: string; label: string; ok: boolean }> } | null>(null);
   const ask = async () => {
     if (!text.trim()) return;
     setBusy(true);
@@ -1044,9 +1299,14 @@ function TestDialog({ phone, clientId, account, accounts, onPick, onClose, toast
             ))
           ) : (
             <p className="au-help warn">
-              {out.action === "stop" ? "No reply needed" : out.rule ? `A handoff rule matched: ${out.reason}` : `It would hand this to your team: ${out.reason}`}
+              {out.optOut ? "Opted out: the AI stays quiet in this chat" : out.action === "stop" ? "No reply needed" : out.rule ? `A handoff rule matched: ${out.reason}` : `It would hand this to your team: ${out.reason}`}
             </p>
           ))}
+        {out?.sources && (
+          <p className="au-help">
+            Live sources: {out.sources.filter((x) => x.ok).length} of {out.sources.length} read
+          </p>
+        )}
       </div>
     </Dialog>
   );
