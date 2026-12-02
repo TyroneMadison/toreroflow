@@ -4,6 +4,9 @@
 // drafts only; autopilot is refused where the AI cannot send (Messenger,
 // Instagram through Zernio); turning it off drops what was queued; the kill
 // switch; Try a test message; the per-chat switch; Metrics and the rail summary.
+// Per brand: the live sources, keys encrypted and never sent back, Check
+// sources, and Try a test message through the same steps as a real chat
+// (opt-out, a source that is down, the disclosure line, the brand's key).
 import assert from "node:assert/strict";
 
 process.env.TOKEN_ENCRYPTION_KEY = Buffer.alloc(32, 9).toString("base64");
@@ -12,7 +15,8 @@ process.env.ANTHROPIC_API_KEY = "sk-check";
 
 const { default: Fastify } = await import("fastify");
 const { default: jwt } = await import("@fastify/jwt");
-const { getPrisma } = await import("@toreroflow/db");
+const { decryptSecret, getPrisma } = await import("@toreroflow/db");
+const { clearDmKnowledgeCache } = await import("@toreroflow/core");
 const { env } = await import("../env");
 const { dmAiRoutes, setTestWriter } = await import("../routes/dmAi");
 Object.assign(env, { ANTHROPIC_API_KEY: "sk-check" });
@@ -31,6 +35,7 @@ const SOCIALS: Row[] = [
 let settings: Row[] = [];
 let drafts: Row[] = [];
 const kill: { row: Row | null } = { row: null };
+let brandRow: Row | null = null;
 const thread: Row = {
   id: "t1",
   dmAccountId: "dm-ig",
@@ -107,13 +112,22 @@ fake("appSetting", {
   upsert: async ({ create }: Row) => (kill.row = create),
   deleteMany: async () => ((kill.row = null), { count: 1 }),
 });
+fake("dmAiBrand", {
+  findUnique: async ({ where }: Row) => (brandRow && brandRow.clientId === where.clientId ? brandRow : null),
+  // Like Prisma: a field left undefined is not written.
+  upsert: async ({ create, update }: Row) => {
+    const data = Object.fromEntries(Object.entries(brandRow ? update : create).filter(([, v]) => v !== undefined));
+    brandRow = { ...(brandRow ?? {}), ...data, updatedAt: new Date() };
+    return brandRow;
+  },
+});
 fake("dmMessage", { findMany: async () => [] });
 fake("dmAutomationRun", { findMany: async () => [] });
 fake("dmAutomation", { findMany: async () => [], count: async () => 2 });
 fake("workflow", { count: async () => 3 });
-let written: Array<{ system: string; user: string }> = [];
-setTestWriter(async (system, user) => {
-  written.push({ system, user });
+let written: Array<{ system: string; user: string; apiKey?: string }> = [];
+setTestWriter(async (system, user, apiKey) => {
+  written.push({ system, user, apiKey });
   return { text: JSON.stringify({ action: "reply", bubbles: ["We are open Sundays 9 to 5."], stage: "engaged", note: "", reason: "hours" }), refused: false };
 });
 
@@ -144,6 +158,8 @@ for (const expected of [
   "POST /clients/:id/dm/threads/:threadId/ai",
   "POST /clients/:id/dm/threads/:threadId/ai-draft",
   "POST /clients/:id/dm/ai/drafts/:draftId/discard",
+  "PUT /clients/:id/dm/ai/brand",
+  "POST /clients/:id/dm/ai/brand/check",
 ]) {
   assert.ok(writes.some((r) => `${r.method} ${r.url}` === expected), `${expected} is registered and covered`);
 }
@@ -154,6 +170,7 @@ for (const r of writes) {
   }
 }
 assert.equal(settings.length, 0, "nothing was saved by a refused caller");
+assert.equal(brandRow, null, "no brand row from a refused caller");
 assert.equal(kill.row, null);
 assert.equal((await call("GET", "/clients/c1/dm/ai", VIEWER)).statusCode, 200, "a viewer reads the page");
 assert.equal((await call("GET", "/clients/c1/dm/ai")).statusCode, 401);
@@ -207,7 +224,10 @@ assert.equal(res.json().action, "handoff");
 assert.equal(res.json().rule, true);
 assert.equal(written.length, 0);
 res = await call("POST", "/clients/c1/dm/ai/test", OWNER, { accountId: "sa-ig", text: "Are you open on Sundays?" });
-assert.deepEqual(res.json().bubbles, ["We are open Sundays 9 to 5."]);
+// A test message counts as the start of a chat: the automated-assistant line (on by default) comes first.
+const DISCLOSURE = "Hi, you are chatting with Sample Client's automated assistant. Ask for a real person anytime.";
+assert.deepEqual(res.json().bubbles, [DISCLOSURE, "We are open Sundays 9 to 5."]);
+assert.equal(res.json().sources, undefined, "no live sources yet");
 assert.match(written[0]!.system, /assistant for Sample Client/);
 
 // 6. The per-chat switch and Let the AI answer again.
@@ -238,6 +258,98 @@ assert.equal(m.partial, true, "Zernio accounts make the message counts partial")
 assert.equal((await call("GET", "/clients/c1/dm/metrics?range=bogus", OWNER)).json().range, "7", "an unknown range reads as 7 days");
 res = await call("GET", "/clients/c1/dm/summary", VIEWER);
 assert.deepEqual(res.json(), { unread: 3, liveAutomations: 2, contacts: 12, ai: { on: 1, autopilot: 0 }, autoPost: { tone: "off", label: "Off" }, fanoutRules: 3 });
+
+// 8. The brand: live sources, keys encrypted and never sent back, Check sources, Try a test message.
+clearDmKnowledgeCache();
+const FLEET = "https://dudrents.biz/api/bot/fleet-availability";
+const PROMOS = "https://dudrents.biz/api/bot/knowledge/promos";
+const SOURCE_KEY = "bot-key-SECRET-5678";
+const CLAUDE_KEY = "sk-ant-brand-SECRET-abcdefghijklmnop";
+const fetched: Array<{ url: string; auth: string | null }> = [];
+globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
+  const url = String(input);
+  fetched.push({ url, auth: new Headers(init?.headers).get("authorization") });
+  if (url === FLEET) return new Response(JSON.stringify({ url: "https://dudrents.com/fleet", days: 30, cars: [{ slug: "urus", name: "Urus", dailyRate: 899, status: { label: "Available now" }, openDates: [], bookingUrl: "https://dudrents.com/fleet/urus" }, {}, {}] }), { status: 200, headers: { "content-type": "application/json" } });
+  if (url === PROMOS) return new Response("boom", { status: 500 });
+  throw new Error(`unexpected fetch ${url}`);
+}) as typeof fetch;
+res = await call("GET", "/clients/c1/dm/ai", OWNER);
+assert.deepEqual(res.json().brand, { sources: [], sourceHeader: "Authorization", hasSourceKey: false, sourceKeyLast4: null, contactEmail: null, disclose: true, discloseText: "", hasAnthropicKey: false, anthropicKeyLast4: null, updatedAt: null }, "no row: the defaults");
+assert.equal(res.json().configured, true);
+res = await call("PUT", "/clients/c1/dm/ai/brand", OWNER, {
+  sources: [{ kind: "fleet", url: FLEET }, { kind: "promos", url: PROMOS }],
+  sourceKey: SOURCE_KEY,
+  contactEmail: "tyrone@torerone.com",
+  anthropicKey: CLAUDE_KEY,
+});
+assert.equal(res.statusCode, 200);
+const saved = res.json().brand;
+assert.equal(saved.hasSourceKey, true);
+assert.equal(saved.sourceKeyLast4, "5678");
+assert.equal(saved.hasAnthropicKey, true);
+assert.equal(saved.anthropicKeyLast4, "mnop");
+assert.equal(saved.sources.length, 2);
+assert.ok(brandRow!.sourceKeyEnc.startsWith("v1.") && !brandRow!.sourceKeyEnc.includes(SOURCE_KEY), "the source key is stored encrypted");
+assert.equal(decryptSecret(brandRow!.anthropicKeyEnc), CLAUDE_KEY, "the Claude key is stored encrypted");
+for (const secret of [SOURCE_KEY, CLAUDE_KEY, brandRow!.sourceKeyEnc, brandRow!.anthropicKeyEnc]) {
+  assert.ok(!res.body.includes(secret), "the view never holds a key or its ciphertext");
+}
+const blobBefore = brandRow!.sourceKeyEnc;
+res = await call("PUT", "/clients/c1/dm/ai/brand", OWNER, { discloseText: "Automated assistant here." });
+assert.equal(res.statusCode, 200);
+assert.equal(brandRow!.sourceKeyEnc, blobBefore, "a key left out is kept");
+assert.equal((await call("PUT", "/clients/c1/dm/ai/brand", OWNER, { sources: [{ kind: "fleet", url: "http://dudrents.biz/x" }] })).statusCode, 400, "https only");
+assert.equal((await call("PUT", "/clients/c1/dm/ai/brand", OWNER, { anthropicKey: "not-a-claude-key" })).statusCode, 400);
+assert.equal((await call("PUT", "/clients/c9/dm/ai/brand", OWNER, { contactEmail: null })).statusCode, 404, "another agency's client");
+res = await call("GET", "/clients/c1/dm/ai", VIEWER);
+assert.equal(res.json().brand.contactEmail, "tyrone@torerone.com");
+for (const secret of [SOURCE_KEY, CLAUDE_KEY, brandRow!.sourceKeyEnc, brandRow!.anthropicKeyEnc]) assert.ok(!res.body.includes(secret), "the page never holds a key");
+// configured: the agency key, or the brand's own.
+Object.assign(env, { ANTHROPIC_API_KEY: "" });
+assert.equal((await call("GET", "/clients/c1/dm/ai", OWNER)).json().configured, true, "the brand's key is enough");
+// Check sources: per source, fresh, never the data or a key.
+res = await call("POST", "/clients/c1/dm/ai/brand/check", OWNER);
+assert.equal(res.statusCode, 200);
+assert.deepEqual(res.json().results, [
+  { kind: "fleet", label: "Fleet and availability", url: FLEET, ok: true, error: null, count: 3 },
+  { kind: "promos", label: "Specials and promo codes", url: PROMOS, ok: false, error: "HTTP 500", count: null },
+]);
+assert.ok(!res.body.includes("dailyRate") && !res.body.includes(SOURCE_KEY), "no data, no key");
+assert.equal(fetched.at(-1)!.auth, `Bearer ${SOURCE_KEY}`);
+const before = fetched.length;
+await call("POST", "/clients/c1/dm/ai/brand/check", OWNER);
+assert.equal(fetched.length, before + 2, "Check sources always reads fresh");
+// Try a test message: an opt-out stops it before the model.
+written = [];
+res = await call("POST", "/clients/c1/dm/ai/test", OWNER, { accountId: "sa-ig", text: "STOP" });
+assert.deepEqual({ action: res.json().action, reason: res.json().reason, optOut: res.json().optOut }, { action: "stop", reason: "They asked not to be messaged", optOut: true });
+// A source it depends on is down: handed off, no model call.
+res = await call("POST", "/clients/c1/dm/ai/test", OWNER, { accountId: "sa-ig", text: "Any specials this weekend?" });
+assert.equal(res.json().action, "handoff");
+assert.equal(res.json().reason, "Specials and promo codes could not be read just now, so the team should answer");
+assert.equal(res.json().rule, false);
+assert.deepEqual(res.json().sources, [
+  { kind: "fleet", label: "Fleet and availability", ok: true },
+  { kind: "promos", label: "Specials and promo codes", ok: false },
+]);
+assert.equal(written.length, 0, "neither reached the model");
+// Otherwise the model, with the live sources, on the brand's key, the brand's own line first.
+res = await call("POST", "/clients/c1/dm/ai/test", OWNER, { accountId: "sa-ig", text: "What are your hours?" });
+assert.equal(res.statusCode, 200);
+assert.deepEqual(res.json().bubbles, ["Automated assistant here.", "We are open Sundays 9 to 5."]);
+assert.equal(res.json().sources.length, 2);
+assert.equal(written[0]!.apiKey, CLAUDE_KEY, "written on the brand's key");
+assert.match(written[0]!.system, /LIVE SOURCE: Fleet and availability \(from https:\/\/dudrents\.com\/fleet\)/);
+assert.match(written[0]!.system, /These live sources could not be read just now: Specials and promo codes\./);
+// No key anywhere: the AI cannot write.
+await call("PUT", "/clients/c1/dm/ai/brand", OWNER, { anthropicKey: null });
+assert.equal(brandRow!.anthropicKeyEnc, null, "null removes the key");
+assert.equal((await call("GET", "/clients/c1/dm/ai", OWNER)).json().configured, false);
+assert.equal((await call("POST", "/clients/c1/dm/ai/test", OWNER, { accountId: "sa-ig", text: "hi" })).json().reason, "ai_not_configured");
+settings.find((s) => s.dmAccountId === "dm-ig")!.enabled = true;
+assert.equal((await call("POST", "/clients/c1/dm/threads/t1/ai-draft", OWNER)).statusCode, 503);
+Object.assign(env, { ANTHROPIC_API_KEY: "sk-check" });
+clearDmKnowledgeCache();
 
 await app.close();
 console.log("ai.check: ok");

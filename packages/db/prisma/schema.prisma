@@ -351,6 +351,7 @@ model Client {
   dmTags            DmTag[]
   dmAutomations     DmAutomation[]
   landingPages      LandingPage[]
+  dmAiBrand         DmAiBrand?
 
   @@index([agencyId])
 }
@@ -2547,8 +2548,8 @@ model DmAiSettings {
   /// No autopilot sends between these hours (BUSINESS_TIMEZONE); null is none.
   quietStartHour   Int?
   quietEndHour     Int?
-  /// Handoff rules: topics (price | refund | complaint | person) and own words.
-  handoffTopics    String[] @default(["price", "refund", "complaint", "person"])
+  /// Handoff rules: topics (price | refund | complaint | person | custom) and own words.
+  handoffTopics    String[] @default(["price", "refund", "complaint", "person", "custom"])
   handoffWords     String[] @default([])
   /// Most AI replies sent per account per day; past it they stay drafts.
   dailyCap         Int      @default(50)
@@ -2557,6 +2558,27 @@ model DmAiSettings {
   updatedAt        DateTime @updatedAt
 
   dmAccount DmAccount @relation(fields: [dmAccountId], references: [id], onDelete: Cascade)
+}
+
+/// AI replies, per brand (client): live knowledge sources, the contact email,
+/// the automated-assistant disclosure and the brand's own Anthropic key.
+model DmAiBrand {
+  id              String   @id @default(cuid())
+  clientId        String   @unique
+  /// Read-only JSON sources: [{ kind, url }]
+  sources         Json     @default("[]")
+  /// Header the source key goes in. Authorization sends "Bearer <key>".
+  sourceHeader    String   @default("Authorization")
+  sourceKeyEnc    String?
+  contactEmail    String?
+  /// The automated-assistant line at the start of a thread (and after a person took over).
+  disclose        Boolean  @default(true)
+  discloseText    String   @default("")
+  anthropicKeyEnc String?
+  updatedById     String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  client Client @relation(fields: [clientId], references: [id], onDelete: Cascade)
 }
 
 /// One AI reply (F5): written for the newest message of a chat, then either

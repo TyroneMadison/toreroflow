@@ -7,14 +7,16 @@ import {
   DM_AI_WAITING_MS,
   DM_METRIC_RANGES,
   DM_STAGES,
-  dmAiHandoffMatch,
+  dmAiBrandOf,
+  dmAiBrandPatchSchema,
+  dmAiBrandViewOf,
   dmAiSettingsOf,
   dmAiSettingsPatchSchema,
-  dmAiSystemPrompt,
   dmAiTranscript,
+  dmAiTurn,
   dmMetricsWindow,
   driveRunState,
-  readDmAiDecision,
+  fetchDmKnowledge,
   readDriveSource,
   type DmAiAccountView,
   type DmAiDraftView,
@@ -23,7 +25,7 @@ import {
   type DmMetricRange,
   type DmStage,
 } from "@toreroflow/core";
-import { enqueue, getPrisma, Prisma, type DmAiDraft } from "@toreroflow/db";
+import { decryptSecret, encryptSecret, enqueue, getPrisma, Prisma, type DmAiDraft } from "@toreroflow/db";
 import { actingUserId } from "../auth/actingUser";
 import { dmWriteGuard } from "../dm/guard";
 import { dmSocialAccounts, ownedClient, threadInclude, threadView, transportOf, type DmSocial } from "../dm/service";
@@ -64,9 +66,9 @@ export function draftView(d: DmAiDraft): DmAiDraftView {
   };
 }
 
-/** The model the repo writes captions and ideas with. */
-async function writeOnce(system: string, user: string): Promise<{ text: string; refused: boolean }> {
-  const r = await new Anthropic({ apiKey: env.ANTHROPIC_API_KEY }).messages.create({
+/** The model the repo writes captions and ideas with, on the brand's own key when it has one. */
+async function writeOnce(system: string, user: string, apiKey?: string): Promise<{ text: string; refused: boolean }> {
+  const r = await new Anthropic({ apiKey: apiKey || env.ANTHROPIC_API_KEY }).messages.create({
     model: env.SUGGESTIONS_MODEL,
     max_tokens: 2048,
     thinking: { type: "adaptive" },
@@ -93,6 +95,11 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
     const at = (row?.value as { at?: string } | null)?.at;
     return at ? new Date(at) : null;
   };
+
+  const brandRow = (clientId: string) => prisma.dmAiBrand.findUnique({ where: { clientId } });
+  /** Main array length of a source's JSON: the cars, the posts, the codes. */
+  const countOf = (d: unknown): number | null =>
+    Array.isArray(d) ? d.length : d && typeof d === "object" ? ((Object.values(d).find(Array.isArray) as unknown[] | undefined)?.length ?? null) : null;
 
   const canAutopilot = (s: DmSocial) => s.platform === "instagram" && transportOf(s) === "native" && s.dmAccount?.status === "active";
 
@@ -133,7 +140,7 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
     const monthFrom = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
     const scope = { dmAccount: { clientId: client.id } };
 
-    const [handoffs, waitingNative, waitingZernio, drafts, monthCost, stageGroups, friends, offs, killed] = await Promise.all([
+    const [handoffs, waitingNative, waitingZernio, drafts, monthCost, stageGroups, friends, offs, killed, brandSaved] = await Promise.all([
       prisma.dmThread.findMany({ where: { ...scope, aiHandoffAt: { not: null }, status: { not: "done" } }, include: threadInclude, orderBy: { aiHandoffAt: "desc" }, take: 50 }),
       prisma.dmThread.findMany({
         where: { ...scope, source: "native", aiHandoffAt: null, status: { not: "done" }, lastDirection: "in", lastInboundAt: { lt: new Date(now.getTime() - DM_AI_WAITING_MS) }, windowEndsAt: { gt: now } },
@@ -158,6 +165,7 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
       }),
       prisma.dmThread.findMany({ where: { ...scope, aiOff: true }, include: threadInclude, take: 200 }),
       killedAt(request.user.agencyId),
+      brandRow(client.id),
     ]);
 
     const row = (t: (typeof handoffs)[number], why: "waiting" | "handoff"): DmAiQueueRow => {
@@ -181,8 +189,10 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
     const sent = drafts.filter((d) => d.status === "sent");
     const stages = Object.fromEntries(DM_STAGES.map((s) => [s, 0])) as Record<DmStage, number>;
     for (const g of stageGroups) if (g.stage in stages) stages[g.stage as DmStage] = g._count._all;
+    const brand = dmAiBrandViewOf(brandSaved, decryptSecret);
     const out: DmAiOverview = {
-      configured: !!env.ANTHROPIC_API_KEY,
+      configured: !!env.ANTHROPIC_API_KEY || brand.hasAnthropicKey,
+      brand,
       killedAt: killed?.toISOString() ?? null,
       timezone: env.BUSINESS_TIMEZONE,
       accounts,
@@ -229,6 +239,32 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
       },
     };
     return out;
+  });
+
+  /** The brand's live sources, contact email, disclosure and Claude key. Keys are encrypted and never sent back. */
+  app.put<{ Params: { id: string } }>("/clients/:id/dm/ai/brand", async (request, reply) => {
+    const patch = dmAiBrandPatchSchema.parse(request.body ?? {});
+    const client = await ownedClient(request.params.id, request.user.agencyId);
+    if (!client) return reply.status(404).send({ error: "client not found" });
+    const { sources, sourceKey, anthropicKey, ...rest } = patch;
+    const enc = (v: string | null | undefined) => (v === undefined ? undefined : v === null ? null : encryptSecret(v));
+    const data = {
+      ...rest,
+      ...(sources ? { sources: sources as unknown as Prisma.InputJsonValue } : {}),
+      sourceKeyEnc: enc(sourceKey),
+      anthropicKeyEnc: enc(anthropicKey),
+      updatedById: await actingUserId(request),
+    };
+    const row = await prisma.dmAiBrand.upsert({ where: { clientId: client.id }, create: { clientId: client.id, ...data }, update: data });
+    return { brand: dmAiBrandViewOf(row, decryptSecret) };
+  });
+
+  /** Check sources: every source read now, fresh. Only whether it worked and how many rows, never the data or a key. */
+  app.post<{ Params: { id: string } }>("/clients/:id/dm/ai/brand/check", async (request, reply) => {
+    const client = await ownedClient(request.params.id, request.user.agencyId);
+    if (!client) return reply.status(404).send({ error: "client not found" });
+    const k = await fetchDmKnowledge(client.id, dmAiBrandOf(await brandRow(client.id), decryptSecret), { fresh: true });
+    return { results: k.results.map((r) => ({ kind: r.kind, label: r.label, url: r.url, ok: r.ok, error: r.error, count: r.ok ? countOf(r.data) : null })) };
   });
 
   /** One account's settings. Autopilot only where the AI can actually send: Instagram through our Meta app. */
@@ -291,27 +327,42 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
     return { killedAt: (await killedAt(agencyId))?.toISOString() ?? null };
   });
 
-  /** Try a test message: what the AI would answer, from the account's current settings. Nothing is sent or saved. */
+  /**
+   * Try a test message: what the AI would answer, through the same steps as a
+   * real chat (core dmAiTurn), counted as the start of a chat. Nothing is sent or saved.
+   */
   app.post<{ Params: { id: string } }>("/clients/:id/dm/ai/test", async (request, reply) => {
     const body = testSchema.parse(request.body ?? {});
     const client = await ownedClient(request.params.id, request.user.agencyId);
     if (!client) return reply.status(404).send({ error: "client not found" });
     const s = (await dmSocialAccounts(client.id)).find((x) => x.id === body.accountId);
     if (!s) return reply.status(404).send({ error: "account not found" });
-    if (!env.ANTHROPIC_API_KEY) return reply.status(503).send({ error: "The server has no ANTHROPIC_API_KEY, so the AI cannot write.", reason: "ai_not_configured" });
+    const brand = dmAiBrandOf(await brandRow(client.id), decryptSecret);
+    if (!env.ANTHROPIC_API_KEY && !brand.anthropicKey) return reply.status(503).send({ error: "The server has no ANTHROPIC_API_KEY, so the AI cannot write.", reason: "ai_not_configured" });
     const row = s.dmAccount ? await prisma.dmAiSettings.findUnique({ where: { dmAccountId: s.dmAccount.id } }) : null;
     const settings = dmAiSettingsOf(row as unknown as Record<string, unknown> | null);
-    const rule = dmAiHandoffMatch(body.text, settings);
-    if (rule) return { action: "handoff", bubbles: [], reason: rule.why, rule: true };
     const name = await prisma.client.findUnique({ where: { id: client.id }, select: { name: true } });
     try {
-      const w = await writer(
-        dmAiSystemPrompt(name?.name ?? "this brand", s.handle, settings, s.platform === "facebook" ? "Messenger" : "Instagram"),
-        dmAiTranscript("Test", [{ direction: "in", text: body.text }]),
-      );
-      if (w.refused) return { action: "handoff", bubbles: [], reason: "The AI declined to answer this", rule: false };
-      const d = readDmAiDecision(w.text, settings);
-      return { action: d.action, bubbles: d.bubbles, reason: d.reason, note: d.note, rule: false };
+      const r = await dmAiTurn({
+        clientId: client.id,
+        brandName: name?.name ?? "this brand",
+        handle: s.handle,
+        channel: s.platform === "facebook" ? "Messenger" : "Instagram",
+        settings,
+        brand,
+        text: body.text,
+        transcript: dmAiTranscript("Test", [{ direction: "in", text: body.text }]),
+        now: new Date(),
+        timeZone: env.BUSINESS_TIMEZONE,
+        rules: true,
+        write: writer,
+        needsDisclosure: () => true,
+      });
+      const sources = r.sources.length ? r.sources.map((x) => ({ kind: x.kind, label: x.label, ok: x.ok })) : undefined;
+      if (r.step === "optout") return { action: "stop", bubbles: [], reason: r.reason, optOut: true, rule: false };
+      if (r.step !== "model") return { action: "handoff", bubbles: [], reason: r.reason, rule: r.step === "rule", sources };
+      const d = r.decision;
+      return { action: d.action, bubbles: d.bubbles, reason: d.reason, note: d.note, rule: false, sources };
     } catch (e) {
       return reply.status(502).send({ error: `The AI could not answer: ${e instanceof Error ? e.message : "request failed"}` });
     }
@@ -343,7 +394,9 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
     if (!dmAiSettingsOf(row as unknown as Record<string, unknown> | null).enabled) {
       return reply.status(409).send({ error: "AI replies are off for this account. Turn them on in Workflows, AI replies.", reason: "ai_off" });
     }
-    if (!env.ANTHROPIC_API_KEY) return reply.status(503).send({ error: "The server has no ANTHROPIC_API_KEY, so the AI cannot write.", reason: "ai_not_configured" });
+    if (!env.ANTHROPIC_API_KEY && !dmAiBrandOf(await brandRow(request.params.id), decryptSecret).anthropicKey) {
+      return reply.status(503).send({ error: "The server has no ANTHROPIC_API_KEY, so the AI cannot write.", reason: "ai_not_configured" });
+    }
     await enqueue("dm", { kind: "ai-draft", threadId: t.id, by: await actingUserId(request) });
     return reply.status(202).send({ queued: true });
   });

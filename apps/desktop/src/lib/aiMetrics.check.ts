@@ -53,7 +53,7 @@ eq(knowsSummary(s), "Nothing yet: add what it should know", "empty");
 const never = (off: number, friends: number): DmAiOverview["never"] => ({ off, friends, list: [] });
 eq(neverSummary(never(3, 6)), "3 people and 6 more tagged friend", "Never auto-reply to");
 eq(neverSummary(never(0, 0)), "Nobody yet. Anyone tagged friend is skipped", "nobody");
-eq(handoffSummary(s), "Prices and discounts, refunds and money back, complaints and asking for a person", "handoff rules");
+eq(handoffSummary(s), "Prices and discounts, refunds and money back, complaints, asking for a person and custom quotes and negotiation", "handoff rules");
 
 const acct = (patch: Partial<DmAiAccountView>, set: Record<string, unknown> = {}): DmAiAccountView => ({
   accountId: "a",
