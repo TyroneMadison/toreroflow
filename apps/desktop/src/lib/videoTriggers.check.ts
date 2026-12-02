@@ -11,7 +11,8 @@ const assert = {
     if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${m}: expected ${JSON.stringify(b)}, got ${JSON.stringify(a)}`);
   },
 };
-import { cardGroup, deliveryLines, entryDirty, hasFormLinkVar, insertToken, pickerList, previewMessage, type PickerVideo } from "./videoTriggers";
+import { badgeItems, cardGroup, deliveryLines, entryDirty, hasFormLinkVar, insertToken, moveItem, parseWords, pickerList, pipelineLines, previewMessage, quotaPct, safetySummary, type PickerVideo } from "./videoTriggers";
+import { entryFields } from "@toreroflow/core";
 
 const t = (postId: string, platform: string, status: string, scheduledAt: string) => ({
   id: `${postId}-${platform}`, postId, platform, socialAccountId: `sa-${platform}`, linkable: true, accountHandle: "torerone", status, scheduledAt, publishedAt: null, error: null,
@@ -72,5 +73,39 @@ const saved = { keyword: "SYSTEM", message: "Hi", appendFormLink: true, platform
 assert.equal(entryDirty(saved, { keyword: "SYSTEM ", message: "Hi", appendFormLink: true, platforms: ["tiktok"] }), false);
 assert.equal(entryDirty(saved, { keyword: "SYSTEM", message: "Hi", appendFormLink: true, platforms: ["tiktok", "instagram"] }), true);
 assert.equal(entryDirty(saved, { keyword: "SYSTEM", message: "Hi", appendFormLink: false, platforms: ["tiktok"] }), true);
+
+// ---- L1 reply safety ----
+// Item 9: a YouTube (or TikTok) only video hides the DM box; Instagram and X keep it.
+assert.deepEqual(entryFields(["youtube"]), { dm: false, replies: "required" }, "YouTube shows only the public reply variants");
+assert.equal(entryFields(["instagram", "x"]).dm, true);
+assert.equal(entryDirty(saved, { keyword: "SYSTEM", message: "changed while hidden", appendFormLink: true, platforms: ["tiktok"] }), false, "a hidden DM box never makes it dirty");
+// Item 1: the variants make it dirty; blanks do not.
+const savedL1 = { ...(saved as object), replies: ["A", "B"], safety: { extraKeywords: [], excludeWords: [], delayMinSec: 20, delayMaxSec: 90, autoPauseAfter: 5 }, platforms: [{ platform: "tiktok", on: true, accountId: "sa-tt", hourlyCap: 30 }] } as never;
+const S = { extraKeywords: [], excludeWords: [], delayMinSec: 20, delayMaxSec: 90, autoPauseAfter: 5 };
+assert.equal(entryDirty(savedL1, { keyword: "SYSTEM", message: "", appendFormLink: true, platforms: ["tiktok"], replies: ["A", "B", " "], safety: S, caps: { "sa-tt": 30 } }), false);
+assert.equal(entryDirty(savedL1, { keyword: "SYSTEM", message: "", appendFormLink: true, platforms: ["tiktok"], replies: ["B", "A"], safety: S, caps: { "sa-tt": 30 } }), true, "reordered");
+assert.equal(entryDirty(savedL1, { keyword: "SYSTEM", message: "", appendFormLink: true, platforms: ["tiktok"], replies: ["A", "B"], safety: { ...S, delayMaxSec: 120 }, caps: { "sa-tt": 30 } }), true, "a safety setting");
+assert.equal(entryDirty(savedL1, { keyword: "SYSTEM", message: "", appendFormLink: true, platforms: ["tiktok"], replies: ["A", "B"], safety: S, caps: { "sa-tt": 12 } }), true, "a channel's cap");
+assert.deepEqual(moveItem(["a", "b", "c"], 0, 1), ["b", "a", "c"]);
+assert.deepEqual(moveItem(["a", "b", "c"], 2, -1), ["a", "c", "b"]);
+assert.deepEqual(moveItem(["a", "b"], 0, -1), ["a", "b"], "the first cannot go up");
+assert.deepEqual(parseWords("guide, Link\nfree guide,, LINK, "), ["guide", "Link", "free guide"]);
+// Item 7: the preview fills the merge fields with sample values.
+assert.equal(previewMessage("{commenter_name} said {keyword} for /v/{slug}", { title: "T", formLink: null, appendFormLink: false, keyword: "LINK", slug: "my-video" }), "Jordan Reyes said LINK for /v/my-video");
+assert.equal(previewMessage("{keyword} {slug}", { title: "T", formLink: null, appendFormLink: false }), "LINK sample-video", "sample values before a keyword is typed");
+assert.deepEqual(
+  pipelineLines({ variant: { index: 1, of: 5 }, pipeline: { link: "https://torerone.com/v/x?utm_source=youtube", delaySec: 47, hourly: { used: 3, cap: 30, wouldQueue: false }, quota: { repliesLeft: 180, wouldQueue: false, resetsAt: "", line: "180 replies left today, resets at midnight Pacific" }, posted: false } }),
+  ["Variant 2 of 5", "Waits 47 s first", "This hour: 3 of 30 replies", "YouTube quota: 180 replies left today, resets at midnight Pacific", "Link: https://torerone.com/v/x?utm_source=youtube"],
+);
+assert.equal(/midnight Pacific/.test(pipelineLines({ variant: null, pipeline: { link: null, delaySec: null, hourly: null, quota: { repliesLeft: 0, wouldQueue: true, resetsAt: "", line: "" }, posted: false } })[0]!), true);
+// Items 2, 5, 8: the quota bar, the safety summary, the card's badges (compact, no rate without clicks).
+assert.equal(quotaPct({ units: 2500, budget: 10000 }), 25);
+assert.equal(quotaPct({ units: 12000, budget: 10000 }), 100);
+assert.equal(safetySummary(S, 30), "Waits 20 to 90 s, 30 replies an hour, pauses after 5 failures");
+assert.equal(safetySummary({ ...S, autoPauseAfter: 0 }, null), "Waits 20 to 90 s, never pauses itself");
+assert.deepEqual(badgeItems({ replies: 12, visits: 40, leads: 5, rate: 0.125 }).map((b) => b.text), ["12 replies", "40 clicks", "5 leads", "13%"]);
+assert.deepEqual(badgeItems({ replies: 1, visits: 0, leads: 1, rate: null }).map((b) => b.text), ["1 reply", "0 clicks", "1 lead"]);
+assert.deepEqual(badgeItems(undefined), [], "an older API: no badges");
+assert.equal(badgeItems({ replies: 1234, visits: 5678, leads: 90, rate: 0.016 }).every((b) => b.text.length <= 14), true, "short enough for a 360px card");
 
 console.log("videoTriggers.check ok");

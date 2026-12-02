@@ -67,6 +67,10 @@ const pick = <T extends Row>(row: T, select?: Row) => (select ? Object.fromEntri
 function matches(row: Row, where: Row = {}): boolean {
   for (const [k, cond] of Object.entries(where)) {
     if (cond === undefined) continue;
+    if (k === "OR") {
+      if (!(cond as Row[]).some((c) => matches(row, c))) return false;
+      continue;
+    }
     if (k === "client") {
       const c = CLIENTS.find((x) => x.id === row.clientId);
       if (!c || (cond.deletedAt === null && c.deletedAt !== null) || (cond.agencyId && c.agencyId !== cond.agencyId)) return false;
@@ -132,7 +136,9 @@ fake("landingLead", {
   findMany: async ({ where, distinct, include }: Row) => {
     let rows = leads.filter((l) => matches(l, where));
     if (distinct) rows = [...new Map(rows.map((r) => [r.keyword, r])).values()];
-    return rows.map((l) => (include?.page ? { ...l, page: pages.find((p) => p.id === l.landingPageId) } : l));
+    return rows.map((l) =>
+      include?.page ? { ...l, page: pages.find((p) => p.id === l.landingPageId), touches: touches.filter((t) => t.leadId === l.id).slice(-1) } : l,
+    );
   },
   create: async ({ data }: Row) => {
     const row = { id: nid("ld"), createdAt: new Date(), updatedAt: new Date(), emailSentAt: null, emailError: null, repeat: false, touchCount: 1, lastTouchAt: new Date(), verifiedAt: null, openedAt: null, unsubscribedAt: null, emailMessageId: null, emailDelivery: null, emailAttempts: 0, ...data };
@@ -162,6 +168,17 @@ fake("emailSend", {
   findUnique: async ({ where }: Row) => emailSends.find((e) => (where.providerId ? e.providerId === where.providerId : e.id === where.id)) ?? null,
   findMany: async ({ where, take }: Row) => emailSends.filter((e) => e.clientId === where.clientId && e.kind === where.kind).reverse().slice(0, take),
   update: async ({ where, data }: Row) => applyData(emailSends.find((e) => e.id === where.id)!, data),
+});
+// L1: page views of each landing page (the "clicks" on the Workflows card).
+const visits: Row[] = [];
+fake("landingVisit", {
+  upsert: async ({ where, create }: Row) => {
+    const k = where.landingPageId_day_source;
+    const v = visits.find((x) => x.landingPageId === k.landingPageId && x.day === k.day && x.source === k.source);
+    if (v) v.count++;
+    else visits.push({ ...create });
+    return {};
+  },
 });
 fake("rateLimitBucket", {
   upsert: async ({ where }: Row) => {
@@ -288,6 +305,10 @@ const ROUTES: Array<[string, string, unknown?]> = [
   ["PUT", "/clients/:c/sender-email", { senderEmail: "x@example.com" }],
   ["POST", "/clients/:c/landing-pages/one-click", { postId: "p3" }],
   ["POST", "/clients/:c/landing-pages", { postId: "p3" }],
+  // L1: the Contacted toggle and the new filters.
+  ["PATCH", "/clients/:c/landing-pages/leads/ld-any", { contacted: true }],
+  ["GET", "/clients/:c/landing-pages/leads?source=youtube&heard=YouTube"],
+  ["GET", "/clients/:c/landing-pages/leads.csv?source=youtube"],
 ];
 for (const brand of ["dud", "caleb"]) {
   for (const who of ["owner", "polly"] as const) {
@@ -516,6 +537,57 @@ const submit = (slug: string, body: unknown, ip = "203.0.113.1") =>
   assert.ok(csv.body.includes("Date,First name,Last name,Email,How they heard,Other,Video,Landing page,Keyword,Platform"));
   assert.ok(csv.body.includes("Grok,Test,tye@mail.example.com,Other,live test,How I Run a 50-Video System"));
   assert.ok(!csv.body.includes("ab@example.com"), "filtered to the page");
+}
+
+// ---------------------------------------------------------------------------
+// L1 (item 10): Source and How they heard filters, Contacted, the fuller CSV;
+// (item 8) page views counted per landing page
+// ---------------------------------------------------------------------------
+{
+  const all = (await call("GET", "/clients/toro/landing-pages/leads", "owner")).json();
+  assert.ok(Array.isArray(all.sources) && all.sources.length > 0, "the Source filter's choices");
+  assert.ok(all.heard.includes("Other"), "the How they heard filter's choices");
+  const src = all.sources[0] as string;
+  const bySource = (await call("GET", `/clients/toro/landing-pages/leads?source=${src.toUpperCase()}`, "owner")).json();
+  assert.ok(bySource.leads.length >= 1 && bySource.leads.every((l: Row) => l.platform === src || l.utmSource === src), "source is the platform or utm_source, any case");
+  const byHeard = (await call("GET", "/clients/toro/landing-pages/leads?heard=Other", "owner")).json();
+  assert.ok(byHeard.leads.length >= 1 && byHeard.leads.every((l: Row) => l.heardAbout === "Other"));
+
+  const target = all.leads.find((l: Row) => l.heardAboutOther === "live test");
+  assert.equal(target.contactedAt, null);
+  assert.equal((await call("PATCH", `/clients/toro/landing-pages/leads/${target.id}`, "viewer", { contacted: true })).statusCode, 403, "viewers cannot mark");
+  assert.equal((await call("PATCH", `/clients/toro/landing-pages/leads/${target.id}`, "owner", { contacted: "yes" })).statusCode, 400);
+  assert.equal((await call("PATCH", "/clients/toro/landing-pages/leads/missing", "owner", { contacted: true })).statusCode, 404);
+  const on = await call("PATCH", `/clients/toro/landing-pages/leads/${target.id}`, "owner", { contacted: true });
+  assert.equal(on.statusCode, 200, on.body);
+  const at = on.json().contactedAt;
+  assert.ok(at);
+  assert.equal((await call("PATCH", `/clients/toro/landing-pages/leads/${target.id}`, "owner", { contacted: true })).json().contactedAt, at, "marking again keeps the first time");
+  const listed = (await call("GET", `/clients/toro/landing-pages/leads?pageId=${pageA.id}`, "owner")).json().leads.find((l: Row) => l.id === target.id);
+  assert.equal(listed.contactedAt, at);
+
+  // A name that looks like a formula and a comma in a field, to prove the escaping.
+  leads.find((l) => l.id === target.id)!.lastName = "=HYPERLINK(1)";
+  touches.push({ id: "lt-last", leadId: target.id, utmSource: "youtube", utmMedium: "comment", utmCampaign: "x,y", utmContent: "SYSTEM", createdAt: new Date("2026-12-02T09:30:00Z") });
+  const csv = await call("GET", `/clients/toro/landing-pages/leads.csv?pageId=${pageA.id}`, "owner");
+  const lines = csv.body.replace(/^\uFEFF/, "").split("\r\n");
+  const header = lines[0]!.split(",");
+  for (const h of ["utm_source", "utm_medium", "utm_campaign", "utm_content", "Email status", "Status", "First touch", "Last touch", "Last touch utm_source", "Last touch utm_campaign", "Contacted", "Contacted at"]) assert.ok(header.includes(h), `CSV has ${h}`);
+  const row = lines.find((l) => l.includes("live test"))!;
+  assert.ok(row.includes("'=HYPERLINK(1)"), "a formula-looking cell is neutralised");
+  assert.ok(row.includes(`2026-12-02T09:30:00.000Z,youtube,comment,"x,y",SYSTEM,yes,${at}`), `last touch and Contacted columns: ${row}`);
+  assert.equal((await call("PATCH", `/clients/toro/landing-pages/leads/${target.id}`, "owner", { contacted: false })).json().contactedAt, null, "unmarked");
+
+  // Each public JSON load is one page view for the card's clicks.
+  const before = visits.reduce((n, v) => n + v.count, 0);
+  await call("GET", `/public/landing-pages/${pageA.slug}`, null);
+  await call("GET", `/public/landing-pages/${pageA.slug}?utm_source=youtube`, null);
+  await call("GET", `/public/landing-pages/${pageA.slug}?utm_source=evil`, null);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(visits.reduce((n, v) => n + v.count, 0) - before, 3);
+  assert.deepEqual([...new Set(visits.filter((v) => v.landingPageId === pageA.id).map((v) => v.source))].sort(), ["", "youtube"], "only known sources are kept");
+  await call("GET", "/public/landing-pages/no-such-page", null);
+  assert.equal(visits.reduce((n, v) => n + v.count, 0) - before, 3, "an unknown page counts nothing");
 }
 
 // ---------------------------------------------------------------------------

@@ -2223,6 +2223,9 @@ model DmAccount {
   /// The per-account kill switch (F4): set, and no automation on this
   /// account sends anything until it is cleared.
   automationsPausedAt  DateTime?
+  /// L1: most keyword-trigger replies (TikTok, YouTube, X) this channel posts
+  /// in any hour; the rest wait in the queue.
+  replyHourlyCap       Int       @default(30)
   createdAt            DateTime  @default(now())
   updatedAt            DateTime  @updatedAt
 
@@ -2457,6 +2460,15 @@ model DmAutomation {
   bindError            String?
   /// Reserved: a provider-side automation id. None is used today: the worker answers every comment itself (J1).
   providerAutomationId String?
+  /// L1 reply safety (TikTok, YouTube, X): a random wait before each reply, in seconds.
+  replyDelayMinSec     Int       @default(20)
+  replyDelayMaxSec     Int       @default(90)
+  /// Pause the rule after this many failures in a row (0: never).
+  autoPauseAfter       Int       @default(5)
+  consecutiveFailures  Int       @default(0)
+  /// Set when the worker paused it after too many failures; cleared by Resume.
+  autoPausedAt         DateTime?
+  pauseReason          String?
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
 
@@ -2505,6 +2517,14 @@ model DmAutomationRun {
   linkUrl           String?
   clicks            Int       @default(0)
   clickedAt         DateTime?
+  /// L1: which public reply variant went out (index in the rule's pool), and its text.
+  variant           Int?
+  replyText         String?
+  /// L1: comment_deleted | token | held | quota | rate_limited | unknown
+  failKind          String?
+  /// L1: when to look again whether YouTube shows the reply (held for review), and when it was looked at.
+  checkAt           DateTime?
+  checkedAt         DateTime?
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
 
@@ -2655,10 +2675,38 @@ model LandingPage {
   createdAt      DateTime      @default(now())
   updatedAt      DateTime      @updatedAt
 
-  client Client        @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  client Client         @relation(fields: [clientId], references: [id], onDelete: Cascade)
   leads  LandingLead[]
+  visits LandingVisit[]
 
   @@index([clientId, createdAt])
+}
+
+/// L1: page views of a landing page per day (UTC) and utm_source ("" when the
+/// page did not say), counted when torerone.com loads its JSON. The "clicks"
+/// on the Workflows video cards. Views, not unique people.
+model LandingVisit {
+  id            String      @id @default(cuid())
+  landingPageId String
+  day           String
+  source        String      @default("")
+  count         Int         @default(0)
+  updatedAt     DateTime    @updatedAt
+
+  page LandingPage @relation(fields: [landingPageId], references: [id], onDelete: Cascade)
+
+  @@unique([landingPageId, day, source])
+}
+
+/// L1: YouTube Data API units this app spent per Pacific day (YouTube resets
+/// the project quota at midnight America/Los_Angeles), and how many of them
+/// were keyword-trigger replies. One row per day for the whole project.
+model YouTubeQuotaDay {
+  /// YYYY-MM-DD in America/Los_Angeles.
+  day       String   @id
+  units     Int      @default(0)
+  replies   Int      @default(0)
+  updatedAt DateTime @updatedAt
 }
 
 /// Someone who filled in a landing page form.
@@ -2704,6 +2752,8 @@ model LandingLead {
   emailError      String?
   emailAttempts   Int         @default(0)
   emailSentAt     DateTime?
+  /// L1: set when Tyrone marks the lead as contacted in the Leads list.
+  contactedAt     DateTime?
   createdAt       DateTime    @default(now())
   updatedAt       DateTime    @updatedAt
 

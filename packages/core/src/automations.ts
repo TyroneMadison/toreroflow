@@ -72,7 +72,8 @@ export const dmAutomationConfigSchema = z.object({
   postIds: z.array(instagramPostId).max(10),
   steps: z.array(dmStepSchema).max(1),
   publicReplyOn: z.boolean(),
-  publicReplies: z.array(z.string().trim().min(1).max(300)).max(5),
+  /** Variants, one picked per reply (L1: up to 20, so YouTube does not see the same words). */
+  publicReplies: z.array(z.string().trim().min(1).max(1000)).max(20),
   oncePerContact: z.boolean(),
   followersOnly: z.boolean(),
   trackLinks: z.boolean(),
@@ -233,19 +234,33 @@ export function publishProblems(c: DmAutomationConfig): string[] {
 // Matching
 // ---------------------------------------------------------------------------
 
-/** Lower case, letters and digits only, padded, so " guide " finds a whole word. */
-const words = (s: string) => ` ${s.toLowerCase().normalize("NFKC").replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
+/**
+ * Lower case, accents dropped, letters and digits only (punctuation, emoji and
+ * extra spaces become one space): "LINK!", "Link." and "🔗 link" all read "link" (L1).
+ */
+export const matchText = (s: string): string =>
+  s.normalize("NFKD").replace(/\p{M}+/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+/** Padded, so " guide " finds a whole word. */
+const words = (s: string) => ` ${matchText(s)} `;
+/** A keyword made only of emoji or punctuation is matched as typed. */
+const rawHas = (t: string, k: string) => !!k.trim() && t.includes(k.trim());
 
 /** The keyword that matched, "" for Any, or null. */
 export function keywordHit(c: Pick<DmAutomationConfig, "keywords" | "matchMode" | "excludeKeywords">, text: string | null | undefined): string | null {
   const t = text ?? "";
-  if (c.excludeKeywords.some((x) => words(t).includes(words(x)))) return null;
+  const tw = words(t);
+  if (c.excludeKeywords.some((x) => (matchText(x) ? tw.includes(words(x)) : rawHas(t, x)))) return null;
   if (c.matchMode === "any") return "";
   for (const k of c.keywords) {
     if (!k.trim()) continue;
-    if (c.matchMode === "contains" && t.toLowerCase().includes(k.toLowerCase())) return k;
-    if (c.matchMode === "word" && words(t).includes(words(k)) && words(k).trim()) return k;
-    if (c.matchMode === "exact" && words(t).trim() === words(k).trim()) return k;
+    const kn = matchText(k);
+    if (!kn) {
+      if (c.matchMode === "contains" && rawHas(t, k)) return k;
+      continue;
+    }
+    if (c.matchMode === "contains" && tw.includes(kn)) return k;
+    if (c.matchMode === "word" && tw.includes(` ${kn} `)) return k;
+    if (c.matchMode === "exact" && tw.trim() === kn) return k;
   }
   return null;
 }
@@ -341,11 +356,13 @@ export function canStillSend(ev: { kind: "comment" | "message"; at: Date }, now 
   return age <= (ev.kind === "comment" ? PRIVATE_REPLY_MS : DM_WINDOW_MS);
 }
 
-/** {first_name} and {username} in a message, for one person. */
+/** {first_name}, {commenter_name} (L1: the full name, else the handle) and {username} in a message, for one person. */
 export function fillText(text: string, who: { name?: string | null; username?: string | null }): string {
-  const first = (who.name ?? "").trim().split(/\s+/)[0] || (who.username ?? "").replace(/^@/, "") || "there";
-  const handle = who.username ? `@${who.username.replace(/^@/, "")}` : "";
-  return text.replace(/\{first_name\}/g, first).replace(/\{username\}/g, handle).replace(/\s{2,}/g, " ").trim();
+  const bare = (who.username ?? "").replace(/^@/, "");
+  const first = (who.name ?? "").trim().split(/\s+/)[0] || bare || "there";
+  const full = (who.name ?? "").trim() || bare || "there";
+  const handle = bare ? `@${bare}` : "";
+  return text.replace(/\{first_name\}/g, first).replace(/\{commenter_name\}/g, full).replace(/\{username\}/g, handle).replace(/\s{2,}/g, " ").trim();
 }
 
 /** One of the public reply variants, so they do not all read the same. */

@@ -6,6 +6,7 @@ import {
   fillFormLink,
   fillText,
   fillVideo,
+  NEW_TRIGGER_PLATFORMS,
   pickAutomation,
   pickVariant,
   RETRYABLE_SEND,
@@ -367,7 +368,8 @@ export async function handleMessage(account: DmAccount, m: InboundMessage, now =
  */
 export async function drainAutomations(now = new Date()): Promise<number> {
   const due = await prisma.dmAutomationRun.findMany({
-    where: { status: "queued", retryAt: { lte: now } },
+    // Instagram and Messenger only: TikTok, YouTube and X replies have their own queue (commentTriggers.ts, L1).
+    where: { status: "queued", retryAt: { lte: now }, dmAccount: { platform: { notIn: [...NEW_TRIGGER_PLATFORMS] } } },
     orderBy: { eventAt: "asc" },
     take: 40,
     include: { dmAccount: true, automation: true },

@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, type ClientSummary } from "../../lib/api";
-import { deliveryLabel, emailPill, heardLabel, leadName, leadStatePill, showLanding, submitsLabel, type LandingLead, type LandingPage, type LeadTouch } from "../../lib/landing";
+import { activeFilters, deliveryLabel, emailPill, heardLabel, leadName, leadsQuery, leadStatePill, showLanding, submitsLabel, type LandingLead, type LandingPage, type LeadTouch } from "../../lib/landing";
 import { usePageHead } from "../../lib/pageHead";
 import { usePhoneBar } from "../../lib/phoneBar";
 import { linkProps, navigate } from "../../lib/routes";
-import { I } from "../automations/parts";
+import { Dialog, I } from "../automations/parts";
+import { useAppState } from "../../state/AppState";
 import { useToast } from "../Toasts";
 import "./landing.css";
 
@@ -14,7 +15,8 @@ const PLATFORM: Record<string, string> = { instagram: "Instagram", tiktok: "TikT
 /**
  * Leads (K1, Torerone only): everyone who filled in a landing page form, with
  * the video, keyword, platform, how they heard and where their email stands.
- * Filter by video and keyword, export CSV. A deeper page of Automations
+ * Filter by video, keyword, source and how they heard (L1), mark who was
+ * contacted (L1), export CSV with the same filters. A deeper page of Automations
  * (/create/workflows/automations/leads), like the automation editor: no new
  * tab or nav item. Cards on a phone, a table on desktop.
  */
@@ -23,6 +25,14 @@ export default function Leads({ client, phone }: { client: ClientSummary; phone:
   const initialPage = new URLSearchParams(window.location.search).get("page") ?? "";
   const [pageId, setPageId] = useState(initialPage);
   const [keyword, setKeyword] = useState("");
+  // L1: the source (platform or utm_source) and How did you hear filters, the phone's filter sheet.
+  const [source, setSource] = useState("");
+  const [heard, setHeard] = useState("");
+  const [sources, setSources] = useState<string[]>([]);
+  const [heardOpts, setHeardOpts] = useState<string[]>([]);
+  const [sheet, setSheet] = useState(false);
+  const { user } = useAppState();
+  const viewer = user?.role === "viewer";
   const [leads, setLeads] = useState<LandingLead[] | null>(null);
   const [keywords, setKeywords] = useState<string[]>([]);
   const [pages, setPages] = useState<LandingPage[]>([]);
@@ -44,19 +54,16 @@ export default function Leads({ client, phone }: { client: ClientSummary; phone:
   usePageHead(phone ? null : { title: "Leads", sub: `People who filled in a ${client.name} landing page form.` });
   usePhoneBar(phone ? { title: "Leads", back: () => navigate("workflows", "automations") } : null);
 
-  const query = useMemo(() => {
-    const q = new URLSearchParams();
-    if (pageId) q.set("pageId", pageId);
-    if (keyword) q.set("keyword", keyword);
-    const s = q.toString();
-    return s ? `?${s}` : "";
-  }, [pageId, keyword]);
+  const query = useMemo(() => leadsQuery({ pageId, keyword, source, heard }), [pageId, keyword, source, heard]);
+  const nFilters = activeFilters({ pageId, keyword, source, heard });
 
   const load = useCallback(async () => {
     try {
-      const r = await api.get<{ leads: LandingLead[]; keywords: string[] }>(`/clients/${client.id}/landing-pages/leads${query}`);
+      const r = await api.get<{ leads: LandingLead[]; keywords: string[]; sources?: string[]; heard?: string[] }>(`/clients/${client.id}/landing-pages/leads${query}`);
       setLeads(r.leads);
       setKeywords(r.keywords);
+      setSources(r.sources ?? []);
+      setHeardOpts(r.heard ?? []);
       setFailed(false);
     } catch {
       setFailed(true);
@@ -92,8 +99,38 @@ export default function Leads({ client, phone }: { client: ClientSummary; phone:
     }
   };
 
-  const filters = (
-    <div className={`lp-filters${phone ? " ph" : ""}`}>
+  /** L1: the Contacted toggle (optimistic; put back if the save fails). */
+  const toggleContacted = async (l: LandingLead) => {
+    const next = !l.contactedAt;
+    const at = next ? new Date().toISOString() : null;
+    setLeads((ls) => ls?.map((x) => (x.id === l.id ? { ...x, contactedAt: at } : x)) ?? ls);
+    try {
+      const r = await api.patch<{ contactedAt: string | null }>(`/clients/${client.id}/landing-pages/leads/${l.id}`, { contacted: next });
+      setLeads((ls) => ls?.map((x) => (x.id === l.id ? { ...x, contactedAt: r.contactedAt } : x)) ?? ls);
+    } catch (err) {
+      setLeads((ls) => ls?.map((x) => (x.id === l.id ? { ...x, contactedAt: l.contactedAt ?? null } : x)) ?? ls);
+      toast.fail("Could not save Contacted", err);
+    }
+  };
+  const contacted = (l: LandingLead) => (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={!!l.contactedAt}
+      aria-label={`Contacted ${leadName(l)}`}
+      className={`lp-contacted${l.contactedAt ? " on" : ""}`}
+      disabled={viewer}
+      title={l.contactedAt ? `Contacted ${when(l.contactedAt)}` : "Mark as contacted"}
+      onClick={() => void toggleContacted(l)}
+      data-testid={`leads.contacted.${l.id}`}
+    >
+      <span className={`au-tog${l.contactedAt ? " on" : ""}`} aria-hidden="true" />
+      <span>{l.contactedAt ? "Contacted" : "Not yet"}</span>
+    </button>
+  );
+  const SOURCE_LABEL: Record<string, string> = { ...PLATFORM, direct: "Direct" };
+  const filterFields = (
+    <>
       <label className="lp-sel">
         <span>Video</span>
         <select value={pageId} onChange={(e) => setPageId(e.target.value)} data-testid="leads.filter.video">
@@ -116,9 +153,68 @@ export default function Leads({ client, phone }: { client: ClientSummary; phone:
           ))}
         </select>
       </label>
-      <button type="button" className={phone ? "mb-btn" : "ibx-btn"} disabled={exporting || !leads?.length} onClick={() => void exportCsv()} data-testid="leads.export">
-        {exporting ? "Exporting..." : "Export CSV"}
+      <label className="lp-sel">
+        <span>Source</span>
+        <select value={source} onChange={(e) => setSource(e.target.value)} data-testid="leads.filter.source">
+          <option value="">All sources</option>
+          {sources.map((s) => (
+            <option key={s} value={s}>
+              {SOURCE_LABEL[s] ?? s}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="lp-sel">
+        <span>How they heard</span>
+        <select value={heard} onChange={(e) => setHeard(e.target.value)} data-testid="leads.filter.heard">
+          <option value="">Any answer</option>
+          {heardOpts.map((h) => (
+            <option key={h} value={h}>
+              {h}
+            </option>
+          ))}
+        </select>
+      </label>
+    </>
+  );
+  const exportBtn = (
+    <button type="button" className={phone ? "mb-btn" : "ibx-btn"} disabled={exporting || !leads?.length} onClick={() => void exportCsv()} data-testid="leads.export">
+      {exporting ? "Exporting..." : "Export CSV"}
+    </button>
+  );
+  // Desktop: the filters in a row. Phone: one Filters button and a sheet (L1), Export beside it.
+  const filters = phone ? (
+    <div className="lp-filters ph">
+      <button type="button" className="mb-btn" aria-haspopup="dialog" onClick={() => setSheet(true)} data-testid="leads.filters">
+        <I name="i-filter" />
+        {nFilters ? `Filters (${nFilters})` : "Filters"}
       </button>
+      {exportBtn}
+      {sheet && (
+        <Dialog
+          phone
+          title="Filter leads"
+          onClose={() => setSheet(false)}
+          testId="leads.sheet"
+          foot={
+            <div className="lp-sheetfoot">
+              <button type="button" className="mb-btn" disabled={!nFilters} onClick={() => (setPageId(""), setKeyword(""), setSource(""), setHeard(""))} data-testid="leads.filters.clear">
+                Clear
+              </button>
+              <button type="button" className="mb-btn pri" onClick={() => setSheet(false)} data-testid="leads.filters.done">
+                Show {leads?.length ?? 0} {leads?.length === 1 ? "lead" : "leads"}
+              </button>
+            </div>
+          }
+        >
+          <div className="lp-filters ph lp-sheetbody">{filterFields}</div>
+        </Dialog>
+      )}
+    </div>
+  ) : (
+    <div className="lp-filters">
+      {filterFields}
+      {exportBtn}
     </div>
   );
 
@@ -180,7 +276,7 @@ export default function Leads({ client, phone }: { client: ClientSummary; phone:
         <p className="au-empty-side">Loading...</p>
       ) : !leads.length ? (
         <p className="au-empty-side" data-testid="leads.empty">
-          {pageId || keyword ? "No leads match these filters." : "No leads yet. They appear here as soon as someone fills in a landing page form."}
+          {nFilters ? "No leads match these filters." : "No leads yet. They appear here as soon as someone fills in a landing page form."}
         </p>
       ) : phone ? (
         <ul className="lp-lcards" aria-label="Leads">
@@ -191,6 +287,7 @@ export default function Leads({ client, phone }: { client: ClientSummary; phone:
                 {pill(l)}
               </div>
               {state(l)}
+              {contacted(l)}
               <a className="lp-mail" href={`mailto:${l.email}`}>
                 {l.email}
               </a>
@@ -225,6 +322,7 @@ export default function Leads({ client, phone }: { client: ClientSummary; phone:
                 <th scope="col">Heard via</th>
                 <th scope="col">Email sent</th>
                 <th scope="col">Lead</th>
+                <th scope="col">Contacted</th>
                 <th scope="col">Date</th>
               </tr>
             </thead>
@@ -249,6 +347,7 @@ export default function Leads({ client, phone }: { client: ClientSummary; phone:
                     {deliveryLabel(l.emailDelivery) && <small className="lp-deliv">{deliveryLabel(l.emailDelivery)}</small>}
                   </td>
                   <td>{state(l)}</td>
+                  <td>{contacted(l)}</td>
                   <td className="lp-when">{when(l.createdAt)}</td>
                 </tr>
               ))}

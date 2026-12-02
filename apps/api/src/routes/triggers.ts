@@ -35,8 +35,22 @@ import {
   type TriggerLinkView,
   type TriggerTestResult,
   type TriggerView,
+  entryInputProblems,
+  ENTRY_SAFETY_DEFAULT,
+  HOURLY_CAP_DEFAULT,
+  HOURLY_CAP_MAX,
+  isReplyOnly,
+  pickDelaySec,
+  quotaLine,
+  replyPool,
+  videoIssue,
+  videoStats,
+  type EntrySafety,
+  type TriggerQuotaView,
+  type VideoHealth,
+  type VideoStats,
 } from "@toreroflow/core";
-import { formLinkFor, getPrisma, landingBase, landingSlugFor, linkedVideoFor, Prisma, resolveBind, videoTitle, type DmAutomation } from "@toreroflow/db";
+import { formLinkFor, getPrisma, landingBase, landingSlugFor, linkedVideoFor, Prisma, resolveBind, videoTitle, youtubeQuota, type DmAutomation } from "@toreroflow/db";
 import { actingUserId } from "../auth/actingUser";
 import { dmWriteGuard } from "../dm/guard";
 import { zernio } from "../dm/service";
@@ -72,6 +86,8 @@ function toColumns(c: Partial<DmAutomationConfig>): Prisma.DmAutomationUnchecked
 }
 
 const testSchema = z.object({ text: z.string().max(1000).default(""), postId: z.string().max(80).nullable().optional() }).strict();
+/** What Resume (or turning a rule back on) clears: the auto-pause and its failure streak (L1). */
+const RESUMED = { autoPausedAt: null, pauseReason: null, consecutiveFailures: 0 } as const;
 
 /**
  * A calendar video's entry, read and saved: the one create/validate/publish
@@ -84,7 +100,7 @@ export interface VideoEntryApi {
   save(
     clientId: string,
     postId: string,
-    body: z.infer<typeof videoEntrySchema>,
+    body: z.input<typeof videoEntrySchema>,
     createdById: string | null,
   ): Promise<{ ok: true; entry: VideoEntryView } | { ok: false; status: 400 | 404; error: string; problems?: string[] }>;
 }
@@ -100,7 +116,7 @@ export async function triggerRoutes(app: FastifyInstance): Promise<void> {
   const socialsOf = (clientId: string) =>
     prisma.socialAccount.findMany({
       where: { clientId, deletedAt: null, platform: { in: ["instagram", ...NEW_TRIGGER_PLATFORMS] } },
-      select: { id: true, platform: true, handle: true, status: true, providerAccountId: true, dmAccount: { select: { automationsPausedAt: true, transport: true, status: true } } },
+      select: { id: true, platform: true, handle: true, status: true, providerAccountId: true, dmAccount: { select: { id: true, automationsPausedAt: true, transport: true, status: true, replyHourlyCap: true } } },
       orderBy: { createdAt: "asc" },
     });
   type Social = Awaited<ReturnType<typeof socialsOf>>[number];
@@ -124,6 +140,48 @@ export async function triggerRoutes(app: FastifyInstance): Promise<void> {
       boundUrl: r.boundUrl,
       bindError: r.bindError,
     };
+  }
+
+  /**
+   * L1: what each calendar video's card shows: replies sent, landing page
+   * visits (clicks), leads and the conversion, and the reply problem to fix
+   * (a paused rule, a reconnect, a held reply), with what is queued and why.
+   */
+  async function insights(clientId: string, postIds: string[], now = new Date()): Promise<Map<string, { stats: VideoStats; health: VideoHealth }>> {
+    const out = new Map<string, { stats: VideoStats; health: VideoHealth }>();
+    if (!postIds.length) return out;
+    const rules = await prisma.dmAutomation.findMany({
+      where: { clientId, linkedPostId: { in: postIds }, deletedAt: null },
+      select: { id: true, linkedPostId: true, platform: true, sentCount: true, autoPausedAt: true, pauseReason: true },
+    });
+    const runs = rules.length
+      ? await prisma.dmAutomationRun.findMany({
+          where: { automationId: { in: rules.map((r) => r.id) }, test: false, status: { in: ["replied", "sent", "failed", "needs_approval", "queued"] }, updatedAt: { gte: new Date(now.getTime() - 30 * 86_400_000) } },
+          select: { automationId: true, status: true, failKind: true, reason: true, updatedAt: true, retryAt: true },
+          orderBy: { updatedAt: "desc" },
+          take: 5000,
+        })
+      : [];
+    const pages = await prisma.landingPage.findMany({ where: { clientId, calendarPostId: { in: postIds } }, select: { id: true, calendarPostId: true, _count: { select: { leads: true } } } });
+    const visits = pages.length ? await prisma.landingVisit.findMany({ where: { landingPageId: { in: pages.map((p) => p.id) } }, select: { landingPageId: true, count: true } }) : [];
+    for (const postId of postIds) {
+      const mine = rules.filter((r) => r.linkedPostId === postId);
+      const ids = new Set(mine.map((r) => r.id));
+      const rs = runs.filter((r) => r.automationId && ids.has(r.automationId));
+      const page = pages.find((p) => p.calendarPostId === postId);
+      const v = page ? visits.filter((x) => x.landingPageId === page.id).reduce((n, x) => n + x.count, 0) : 0;
+      const queued = rs.filter((r) => r.status === "queued").sort((a, b) => (a.retryAt?.getTime() ?? 0) - (b.retryAt?.getTime() ?? 0));
+      out.set(postId, {
+        stats: videoStats(mine.reduce((n, r) => n + r.sentCount, 0), v, page?._count.leads ?? 0),
+        health: {
+          issue: videoIssue(mine, rs.map((r) => ({ ...r, at: r.updatedAt }))),
+          queued: queued.length,
+          queuedReason: queued.find((r) => r.reason?.startsWith("Queued:"))?.reason ?? (queued.length ? "Waiting for the random delay before replying." : null),
+          needsApproval: rs.filter((r) => r.status === "needs_approval").length,
+        },
+      });
+    }
+    return out;
   }
 
   /** The form link for a linked rule, or why there is none. */
@@ -230,6 +288,7 @@ export async function triggerRoutes(app: FastifyInstance): Promise<void> {
       take: 200,
     });
     const videos = [];
+    const info = await insights(request.params.id, posts.map((p) => p.id), now);
     for (const p of posts) {
       const title = videoTitle(p.mediaAsset);
       const thumbUrl = thumbOf(p);
@@ -241,6 +300,9 @@ export async function triggerRoutes(app: FastifyInstance): Promise<void> {
         thumbUrl,
         tab,
         landingSlug: slug,
+        // L1: the conversion badges and the reply problem on the card.
+        stats: info.get(p.id)?.stats ?? videoStats(0, 0, 0),
+        health: info.get(p.id)?.health ?? { issue: null, queued: 0, queuedReason: null, needsApproval: 0 },
         /** Each platform in the calendar's PostTargetInfo shape, so the screen draws the calendar's own card. */
         targets: p.targets.map((t) => ({
           id: t.id,
@@ -385,8 +447,40 @@ export async function triggerRoutes(app: FastifyInstance): Promise<void> {
     const r = await owned(request.params.id, request.params.aid);
     if (!r || r.deletedAt) return reply.status(404).send({ error: "automation not found" });
     if (body.status === "live" && !r.published) return reply.status(409).send({ error: "Publish it first.", reason: "not_published" });
-    await prisma.dmAutomation.update({ where: { id: r.id }, data: { status: body.status } });
+    // L1: turning it back on clears an auto-pause and its failure streak.
+    await prisma.dmAutomation.update({ where: { id: r.id }, data: { status: body.status, ...(body.status === "live" ? RESUMED : {}) } });
     return single((await owned(r.clientId, r.id))!);
+  });
+
+  // -------------------------------------------------------------------------
+  // Reply safety (L1): the YouTube quota meter, each channel's per-hour cap,
+  // and Resume for a video whose rules paused themselves.
+  // -------------------------------------------------------------------------
+
+  app.get<{ Params: { id: string } }>("/clients/:id/triggers/quota", async (request): Promise<TriggerQuotaView> => {
+    const q = await youtubeQuota(prisma);
+    const socials = await socialsOf(request.params.id);
+    const queued = await prisma.dmAutomationRun.count({ where: { status: "queued", test: false, dmAccount: { clientId: request.params.id, platform: "youtube" } } });
+    return { ...q, line: quotaLine(q.repliesLeft), queued, hasYouTube: socials.some((s) => s.platform === "youtube") };
+  });
+
+  app.put<{ Params: { id: string; accountId: string } }>("/clients/:id/triggers/accounts/:accountId", async (request, reply) => {
+    const body = z.object({ hourlyCap: z.number().int().min(1).max(HOURLY_CAP_MAX) }).strict().parse(request.body ?? {});
+    const s = (await socialsOf(request.params.id)).find((x) => x.id === request.params.accountId);
+    if (!s || !isNewTriggerPlatform(s.platform)) return reply.status(404).send({ error: "account not found" });
+    const row = await prisma.dmAccount.upsert({
+      where: { socialAccountId: s.id },
+      create: { clientId: request.params.id, socialAccountId: s.id, platform: s.platform as "x", transport: "zernio", username: s.handle, replyHourlyCap: body.hourlyCap },
+      update: { replyHourlyCap: body.hourlyCap },
+    });
+    return { accountId: s.id, hourlyCap: row.replyHourlyCap };
+  });
+
+  app.post<{ Params: { id: string; postId: string } }>("/clients/:id/triggers/video/:postId/resume", async (request, reply) => {
+    const rules = await prisma.dmAutomation.findMany({ where: { clientId: request.params.id, linkedPostId: request.params.postId, deletedAt: null, autoPausedAt: { not: null } } });
+    for (const r of rules) await prisma.dmAutomation.update({ where: { id: r.id }, data: { ...(r.published ? { status: "live" } : {}), ...RESUMED } });
+    const e = await entryOf(request.params.id, request.params.postId);
+    return e ?? reply.status(404).send({ error: "calendar video not found" });
   });
 
   app.post<{ Params: { id: string; aid: string } }>("/clients/:id/triggers/:aid/duplicate", async (request, reply) => {
@@ -469,25 +563,46 @@ export async function triggerRoutes(app: FastifyInstance): Promise<void> {
         waiting: wait,
         runs: rule?.runCount ?? 0,
         sent: rule?.sentCount ?? 0,
+        hourlyCap: p === "instagram" ? null : social ? (social.dmAccount?.replyHourlyCap ?? HOURLY_CAP_DEFAULT) : null,
+        autoPaused: rule?.autoPausedAt ? { at: rule.autoPausedAt.toISOString(), reason: rule.pauseReason ?? "Paused after failed replies in a row." } : null,
       });
     }
     const first = rules[0];
     const cfg = first ? configOf(first as unknown as Record<string, unknown>) : null;
     const keyword = cfg?.keywords[0] ?? "";
+    // The DM is what Instagram or X sends; the variants are what YouTube and TikTok post (or X's fallback).
+    const dmRule = rules.find((r) => !isReplyOnly(r.platform));
+    const message = dmRule ? (configOf(dmRule as unknown as Record<string, unknown>).steps[0]?.text ?? "") : "";
+    const replyRule = rules.find((r) => isReplyOnly(r.platform));
+    const xRule = rules.find((r) => r.platform === "x");
+    const replies = replyRule
+      ? replyPool(configOf(replyRule as unknown as Record<string, unknown>))
+      : xRule && !(xRule.publicReplies.length === 1 && xRule.publicReplies[0] === message)
+        ? xRule.publicReplies
+        : [];
+    const safety: EntrySafety = first
+      ? { extraKeywords: (cfg?.keywords ?? []).slice(1), excludeWords: cfg?.excludeKeywords ?? [], delayMinSec: first.replyDelayMinSec, delayMaxSec: first.replyDelayMaxSec, autoPauseAfter: first.autoPauseAfter }
+      : ENTRY_SAFETY_DEFAULT;
     const slug = await landingSlugFor(prisma, postId);
     const formLinkBare = formLinkUrl(landingBase(), slug);
+    const info = (await insights(clientId, [postId])).get(postId)!;
     return {
       postId,
       title: videoTitle(post.mediaAsset),
       thumbUrl: thumbOf(post),
       keyword,
-      message: cfg?.steps[0]?.text ?? "",
+      message,
       appendFormLink: cfg?.appendFormLink ?? true,
       formLink: formLinkUrl(landingBase(), slug, { keyword: keyword || null, platform: null, medium: "dm" }),
       formLinkBare,
       formLinkNote: formLinkBare ? null : NO_LANDING_PAGE,
       trackedLinks: trackedLinks(landingBase(), slug, keyword || null),
       platforms,
+      replies,
+      safety,
+      slug,
+      stats: info.stats,
+      health: info.health,
     };
   }
 
@@ -499,11 +614,13 @@ export async function triggerRoutes(app: FastifyInstance): Promise<void> {
   /** Save the entry: each platform switched on gets its rule (created, linked, published); each switched off is turned off. */
   videoEntry = {
     get: entryOf,
-    async save(clientId, postId, body, createdById) {
+    async save(clientId, postId, input, createdById) {
+      const body = videoEntrySchema.parse(input);
       const before = await entryOf(clientId, postId);
       if (!before) return { ok: false, status: 404, error: "calendar video not found" };
       const slug = await landingSlugFor(prisma, before.postId);
-      const problems: string[] = [];
+      // L1: the DM only when a DM platform is on, a reply variant when a public-reply platform is.
+      const problems: string[] = [...entryInputProblems(body)];
       for (const p of body.platforms) {
         const row = before.platforms.find((x) => x.platform === p)!;
         if (!row.available) problems.push(`${row.label}: ${row.reason}`);
@@ -523,11 +640,17 @@ export async function triggerRoutes(app: FastifyInstance): Promise<void> {
   });
 
   async function saveRules(clientId: string, before: VideoEntryView, body: z.infer<typeof videoEntrySchema>, createdById: string | null): Promise<void> {
+    // L1: the reply safety settings ride on every platform rule of the video.
+    const safety = {
+      ...(body.delayMinSec !== undefined ? { replyDelayMinSec: body.delayMinSec } : {}),
+      ...(body.delayMaxSec !== undefined ? { replyDelayMaxSec: body.delayMaxSec } : {}),
+      ...(body.autoPauseAfter !== undefined ? { autoPauseAfter: body.autoPauseAfter } : {}),
+    };
     for (const row of before.platforms) {
       const on = body.platforms.includes(row.platform);
       if (!on) {
         if (row.ruleId && row.status === "live") await prisma.dmAutomation.update({ where: { id: row.ruleId }, data: { status: "paused" } });
-        if (row.ruleId) await prisma.dmAutomation.update({ where: { id: row.ruleId }, data: toColumns(entryConfig(row.platform, body)) });
+        if (row.ruleId) await prisma.dmAutomation.update({ where: { id: row.ruleId }, data: { ...toColumns(entryConfig(row.platform, body)), ...safety } });
         continue;
       }
       const cfg = entryConfig(row.platform, body);
@@ -542,13 +665,14 @@ export async function triggerRoutes(app: FastifyInstance): Promise<void> {
             platform: row.platform,
             delivery: deliveryOf(row.platform),
             ...(toColumns(cfg) as object),
+            ...safety,
             trigger: cfg.trigger,
           },
         });
         id = created.id;
         await link(created, before.postId);
       } else {
-        await prisma.dmAutomation.update({ where: { id }, data: toColumns(cfg) });
+        await prisma.dmAutomation.update({ where: { id }, data: { ...toColumns(cfg), ...safety } });
       }
       await prisma.dmAutomation.update({ where: { id }, data: { status: "live", published: cfg as unknown as Prisma.InputJsonValue, publishedAt: new Date() } });
     }
@@ -561,7 +685,19 @@ export async function triggerRoutes(app: FastifyInstance): Promise<void> {
     if (!e) return reply.status(404).send({ error: "calendar video not found" });
     const post = await prisma.post.findFirst({ where: { id: e.postId, clientId: request.params.id, deletedAt: null }, select: { targets: true } });
     const slug = await landingSlugFor(prisma, e.postId);
-    const entry = { keyword: body.keyword ?? e.keyword, message: body.message ?? e.message, appendFormLink: body.appendFormLink ?? e.appendFormLink };
+    const entry = {
+      keyword: body.keyword ?? e.keyword,
+      message: body.message ?? e.message,
+      appendFormLink: body.appendFormLink ?? e.appendFormLink,
+      replies: body.replies ?? e.replies,
+      extraKeywords: body.extraKeywords ?? e.safety.extraKeywords,
+      excludeWords: body.excludeWords ?? e.safety.excludeWords,
+    };
+    const delayMin = body.delayMinSec ?? e.safety.delayMinSec;
+    const delayMax = body.delayMaxSec ?? e.safety.delayMaxSec;
+    // L1: the whole pipeline as a dry run: match, variant (not the last one on this video), tracked link, delay, hourly cap, quota. Nothing is posted.
+    const quota = await youtubeQuota(prisma);
+    const socials = await socialsOf(request.params.id);
     const results = [];
     for (const p of body.platforms ?? e.platforms.filter((x) => x.on).map((x) => x.platform)) {
       const row = e.platforms.find((x) => x.platform === p)!;
@@ -569,13 +705,32 @@ export async function triggerRoutes(app: FastifyInstance): Promise<void> {
       const bind = p === "x" || !target ? null : bindStateOf({ status: target.status, platform: p, remoteUrl: target.remoteUrl }, target.platformPostId);
       const formLink = formLinkUrl(landingBase(), slug, { keyword: entry.keyword, platform: p, medium: deliveryOf(p) === "reply" ? "comment" : "dm" });
       const cfg = entryConfig(p, entry);
+      const last = row.ruleId && bind?.boundPostId
+        ? await prisma.dmAutomationRun.findFirst({ where: { automationId: row.ruleId, mediaId: bind.boundPostId, variant: { not: null } }, orderBy: { sentAt: "desc" }, select: { variant: true } })
+        : null;
       const sim = simulateTrigger(
         cfg,
-        { platform: p, link: bind ? { bindStatus: bind.bindStatus, boundPostId: bind.boundPostId } : null, video: { title: e.title, link: bind?.boundUrl ?? "" }, formLink },
+        { platform: p, link: bind ? { bindStatus: bind.bindStatus, boundPostId: bind.boundPostId } : null, video: { title: e.title, link: bind?.boundUrl ?? "" }, formLink, slug, lastVariant: last?.variant ?? null },
         { text: body.text, ...(bind ? { postId: bind.boundPostId } : {}) },
         fillText,
       );
-      results.push({ platform: p, label: row.label, available: row.available, ...sim, problems: triggerProblems(cfg, { platform: p, linked: true, formLink }) });
+      const dm = socials.find((s) => s.id === row.accountId)?.dmAccount;
+      const cap = p === "instagram" ? null : (dm?.replyHourlyCap ?? HOURLY_CAP_DEFAULT);
+      const used = dm && cap !== null ? await prisma.dmAutomationRun.count({ where: { dmAccountId: dm.id, test: false, status: { in: ["replied", "sent", "needs_approval"] }, sentAt: { gte: new Date(Date.now() - 3600_000) } } }) : 0;
+      results.push({
+        platform: p,
+        label: row.label,
+        available: row.available,
+        ...sim,
+        problems: [...triggerProblems(cfg, { platform: p, linked: true, formLink }), ...entryInputProblems({ ...entry, platforms: [p] })],
+        pipeline: {
+          link: formLink,
+          delaySec: p === "instagram" ? null : pickDelaySec(delayMin, delayMax),
+          hourly: cap === null ? null : { used, cap, wouldQueue: used >= cap },
+          quota: p === "youtube" ? { repliesLeft: quota.repliesLeft, wouldQueue: !quota.canReply, resetsAt: quota.resetsAt, line: quotaLine(quota.repliesLeft) } : null,
+          posted: false,
+        },
+      });
     }
     return { results };
   });

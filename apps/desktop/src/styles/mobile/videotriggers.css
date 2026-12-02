@@ -25,3 +25,28 @@
   .vt.ph .au-optrow{min-height:56px}
   .vt.ph .vt-phone{padding:14px;border-radius:22px}
 }
+/* Phone: L1 reply safety. 44px targets, 16px inputs, the quota meter and the
+   card's results under the title, nothing wider than 360. */
+@media (max-width:768px){
+  .vt.ph .vt-quota{margin-left:0;width:100%;align-items:stretch;min-width:0}
+  .vt.ph .vt-qbar{width:100%}
+  .vt.ph .vt-quota small{text-align:left;font-size:13px}
+  .vt.ph .vt-badges{font-size:13px;gap:4px 12px}
+  .vt.ph .vt-issue{font-size:13px;padding:10px 12px}
+  .vt.ph .vt-issue .mb-btn{min-height:44px;flex:1 1 100%}
+  .vt.ph .vt-banner{flex-direction:column;align-items:stretch}
+  .vt.ph .vt-banner-t{font-size:14px}
+  .vt.ph .vt-banner .mb-btn{min-height:44px;width:100%}
+  .vt.ph .vt-var{gap:6px}
+  .vt.ph .vt-varn{display:none}
+  .vt.ph .vt-varbtns .ibx-btn.icon{width:44px;height:44px}
+  .vt.ph .vt-var textarea{font-size:16px;min-height:88px}
+  .vt.ph .vt-safety summary{min-height:56px}
+  .vt.ph .vt-safety summary .lt small{font-size:13px}
+  .vt.ph .vt-range{font-size:14px}
+  .vt.ph .vt-range input{width:96px;min-height:44px;font-size:16px}
+  .vt.ph .vt-varnav .ibx-btn.icon{width:44px;height:44px}
+  .vt.ph .vt-testreply{align-self:stretch;min-height:44px;width:100%}
+  .vt.ph .vt-pipe{font-size:13px}
+  .vt.ph .au-field>.mb-btn{min-height:44px}
+}

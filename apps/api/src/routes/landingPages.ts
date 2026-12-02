@@ -17,6 +17,7 @@ import {
   TEST_EMAIL_DEFAULT_TO,
   TEST_EMAIL_PER_HOUR,
   trackedLinks,
+  UTM_SOURCES,
   type HealthRow,
   type SenderDns,
   fileSizeLabel,
@@ -447,14 +448,29 @@ export async function landingPageRoutes(app: FastifyInstance): Promise<void> {
     return { page: pageView(updated) };
   });
 
-  /** Leads, newest first, filtered by page (video) and keyword. */
-  const leadsQuery = z.object({ pageId: z.string().max(64).optional(), keyword: z.string().max(60).optional(), limit: z.coerce.number().int().min(1).max(5000).optional() });
+  /**
+   * Leads, newest first, filtered by page (video), keyword, source (L1: the
+   * lead's platform or utm_source) and how they heard (L1).
+   */
+  const leadsQuery = z.object({
+    pageId: z.string().max(64).optional(),
+    keyword: z.string().max(60).optional(),
+    source: z.string().trim().toLowerCase().max(40).optional(),
+    heard: z.string().trim().max(60).optional(),
+    limit: z.coerce.number().int().min(1).max(5000).optional(),
+  });
   async function leadRows(clientId: string, q: z.infer<typeof leadsQuery>) {
     const rows = await prisma.landingLead.findMany({
-      where: { clientId, ...(q.pageId ? { landingPageId: q.pageId } : {}), ...(q.keyword ? { keyword: normalizeKeyword(q.keyword) || q.keyword } : {}) },
+      where: {
+        clientId,
+        ...(q.pageId ? { landingPageId: q.pageId } : {}),
+        ...(q.keyword ? { keyword: normalizeKeyword(q.keyword) || q.keyword } : {}),
+        ...(q.source ? { OR: [{ platform: q.source }, { utmSource: q.source }] } : {}),
+        ...(q.heard ? { heardAbout: q.heard } : {}),
+      },
       orderBy: { createdAt: "desc" },
       take: q.limit ?? 500,
-      include: { page: { select: { title: true, slug: true } } },
+      include: { page: { select: { title: true, slug: true } }, touches: { orderBy: { createdAt: "desc" }, take: 1, select: { utmSource: true, utmMedium: true, utmCampaign: true, utmContent: true, createdAt: true } } },
     });
     return rows;
   }
@@ -464,6 +480,10 @@ export async function landingPageRoutes(app: FastifyInstance): Promise<void> {
     if (!parsedQ.success) return invalid(reply, parsedQ.error);
     const rows = await leadRows(request.params.id, parsedQ.data);
     const keywords = await prisma.landingLead.findMany({ where: { clientId: request.params.id, keyword: { not: null } }, distinct: ["keyword"], select: { keyword: true }, take: 200 });
+    // L1: the choices for the Source and How they heard filters, from the brand's own leads.
+    const facets = await prisma.landingLead.findMany({ where: { clientId: request.params.id }, select: { platform: true, utmSource: true, heardAbout: true }, take: 5000 });
+    const sources = [...new Set(facets.flatMap((l) => [l.platform, l.utmSource]).filter((x): x is string => !!x).map((x) => x.toLowerCase()))].sort();
+    const heard = [...new Set(facets.map((l) => l.heardAbout).filter(Boolean))].sort();
     return {
       leads: rows.map((l) => ({
         id: l.id,
@@ -495,9 +515,23 @@ export async function landingPageRoutes(app: FastifyInstance): Promise<void> {
         openedAt: l.openedAt?.toISOString() ?? null,
         unsubscribedAt: l.unsubscribedAt?.toISOString() ?? null,
         emailDelivery: l.emailDelivery,
+        contactedAt: l.contactedAt?.toISOString() ?? null,
       })),
       keywords: keywords.map((k) => k.keyword!).filter(Boolean).sort(),
+      sources,
+      heard,
     };
+  });
+
+  /** L1: the Contacted toggle on a lead (who Tyrone already got back to). Writes: operator and Polly, never a viewer. */
+  app.patch<{ Params: { id: string; lid: string } }>("/clients/:id/landing-pages/leads/:lid", async (request, reply) => {
+    const parsed = z.object({ contacted: z.boolean() }).strict().safeParse(request.body ?? {});
+    if (!parsed.success) return invalid(reply, parsed.error);
+    const lead = await prisma.landingLead.findFirst({ where: { id: request.params.lid, clientId: request.params.id }, select: { id: true, contactedAt: true } });
+    if (!lead) return reply.status(404).send({ error: "lead not found" });
+    const contactedAt = parsed.data.contacted ? (lead.contactedAt ?? new Date()) : null;
+    await prisma.landingLead.update({ where: { id: lead.id }, data: { contactedAt } });
+    return { id: lead.id, contactedAt: contactedAt?.toISOString() ?? null };
   });
 
   /** Every submit of one lead, newest first (L2): the attribution of each touch. */
@@ -552,6 +586,8 @@ export async function landingPageRoutes(app: FastifyInstance): Promise<void> {
           lastTouchAt: l.lastTouchAt,
           verifiedAt: l.verifiedAt,
           unsubscribedAt: l.unsubscribedAt,
+          lastTouch: l.touches[0] ?? null,
+          contactedAt: l.contactedAt,
         }),
       ),
     );
@@ -759,6 +795,13 @@ const submitLimit = rateLimiter("landing-submit", 10 * 60_000, 8);
 export async function publicLandingRoutes(app: FastifyInstance): Promise<void> {
   const prisma = getPrisma();
 
+  /** One page view per (page, UTC day, utm_source when the page passes it). Views, not unique people. */
+  const countVisit = async (landingPageId: string, utm: unknown) => {
+    const source = typeof utm === "string" && (UTM_SOURCES as readonly string[]).includes(utm) ? utm : "";
+    const day = new Date().toISOString().slice(0, 10);
+    await prisma.landingVisit.upsert({ where: { landingPageId_day_source: { landingPageId, day, source } }, create: { landingPageId, day, source, count: 1 }, update: { count: { increment: 1 } } });
+  };
+
   const livePage = (slug: string) =>
     /^[a-z0-9-]{1,80}$/.test(slug) ? prisma.landingPage.findFirst({ where: { slug, enabled: true, client: { deletedAt: null } } }) : Promise.resolve(null);
 
@@ -766,6 +809,8 @@ export async function publicLandingRoutes(app: FastifyInstance): Promise<void> {
     reply.header("Cache-Control", "no-store").header("X-Robots-Tag", "noindex");
     const p = await livePage(request.params.slug);
     if (!p) return reply.status(404).send({ error: "not_found" });
+    // L1: torerone.com loads this JSON on every page view: that view is the "click" on the Workflows card.
+    void countVisit(p.id, (request.query as { utm_source?: unknown } | undefined)?.utm_source).catch(() => undefined);
     const targets = p.calendarPostId
       ? await prisma.postTarget.findMany({ where: { postId: p.calendarPostId }, select: { platform: true, publishedAt: true } })
       : [];

@@ -73,6 +73,49 @@ utm_medium and utm_campaign; from K1's landing pages). With no `{form_link}` and
 yet, nothing is appended and the screen says "Landing page not created yet"; a
 message that uses `{form_link}` cannot publish until the page exists.
 
+## Reply safety (L1)
+
+Every matching comment is claimed and **queued**, never answered on the spot.
+The worker (apps/worker/src/commentTriggers.ts, drainCommentReplies, every 15
+seconds) sends it when it is due:
+
+- **Random delay**: each rule waits a random 20 to 90 seconds (editable per
+  video, 0 to 3,600) before each reply.
+- **Per-hour cap per channel**: each connected TikTok, YouTube or X channel
+  posts at most 30 keyword replies an hour (editable, 1 to 200,
+  DmAccount.replyHourlyCap); the rest wait until the hour rolls.
+- **YouTube quota**: see docs/youtube-keyword-triggers-setup.md, Quota math.
+- **Rotating variants**: YouTube and TikTok post one of the video's public reply
+  variants (up to 20; the screen asks for at least 5), picked at random and
+  never the one the rule used last on the same video. X falls back to them.
+  Merge fields: {commenter_name}, {first_name}, {keyword}, {slug}, {form_link},
+  {video_title}, {video_link}.
+- **Matching**: case, accents, punctuation, emoji and spaces are normalised and
+  the keyword is a whole word (link, LINK, link! and "Link." match LINK;
+  linkedin does not). Extra keywords and exclude words per video.
+- **One reply per commenter per video**, whichever rule; the channel's own
+  comments and the app's own replies (by reply id and by their words) are never
+  answered.
+- **Failures** are classified: comment deleted, reconnect needed (token expired
+  or revoked), needs approval (held for review), quota, rate limited (waits and
+  tries again, up to 4 times), unknown. After 5 failures in a row (editable; 0
+  never) a rule pauses itself; deleted comments, quota and rate limits do not
+  count. The video's card in Workflows shows the problem with its fix
+  (Reconnect, Open YouTube Studio, Resume) and the entry shows a Paused banner
+  with Resume.
+- **Held for review**: a YouTube reply with a link is looked at again 12 minutes
+  later through Zernio (its cache is 10 minutes), or 3 minutes later with the
+  channel's own Google connection (comments.list by id, moderationStatus).
+  Held, hidden or missing: Needs approval, with the way to approve it in YouTube
+  Studio. Each look counts 1 unit.
+- **Dry run**: "Send me a test reply" in the entry runs matching, the variant,
+  the tracked link, the delay, the hourly cap and the quota and shows the exact
+  text, posting nothing. There is no test channel concept at Zernio or YouTube
+  for this; nothing is ever posted on a live account by a test.
+- **Conversion** on each card: replies sent, clicks (views of the landing page
+  JSON torerone.com loads, per page and day, LandingVisit; views, not unique
+  people), leads and leads divided by clicks.
+
 ## Gating (Torerone only)
 
 There is no own-brand flag on a client, so the brand name decides: `isOwnBrand`
