@@ -42,6 +42,8 @@ export const QUEUE_NAMES = [
   "ideagifs",
   "igcopy",
   "dm",
+  // L3: the weekly LinkedIn numbers snapshot (Torerone only).
+  "linkedin",
 ] as const;
 
 export type QueueName = (typeof QUEUE_NAMES)[number];

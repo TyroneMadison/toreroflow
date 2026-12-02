@@ -1,7 +1,12 @@
+import { access } from "node:fs/promises";
+import nodePath from "node:path";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
-import { linkedinPostRef, linkedinStatus } from "@toreroflow/core";
+import { linkedinCaptionLink, linkedinPostRef, linkedinStatus, linkedinVideoBlock, slugify } from "@toreroflow/core";
 import { getPrisma, Prisma, tagLinkedInPost } from "@toreroflow/db";
+import { linkedinFileProblems } from "@toreroflow/media";
+import { env } from "../env";
+import { pageTitleOf, uniqueSlug } from "./landingPages";
 import { zernioProfileId, zernioProfileName, ZernioError, type AccountHealth, type ZernioAccount } from "@toreroflow/publishers";
 import { isViewer } from "../auth/actingUser";
 import { zernio } from "../dm/service";
@@ -80,6 +85,34 @@ export async function linkedinRoutes(app: FastifyInstance): Promise<void> {
       manual: { tagged, waiting },
       reachable,
     });
+  });
+
+  /**
+   * What the schedule screen's LinkedIn box needs for a video (L3, items 25
+   * and 26), before the calendar video exists: the landing page link to put
+   * in the caption (the video's page when an earlier schedule made one, else
+   * the slug its page will get), and the preflight on the file. Reads only;
+   * the page is made when the video is scheduled with the link in its caption.
+   */
+  app.get<{ Params: { id: string }; Querystring: { assetId?: string } }>("/clients/:id/linkedin/upload-check", async (request, reply) => {
+    const assetId = request.query.assetId;
+    if (!assetId) return reply.status(400).send({ error: "assetId is required" });
+    const asset = await prisma.mediaAsset.findFirst({
+      where: { id: assetId, clientId: request.params.id },
+      select: { id: true, kind: true, durationSec: true, storageKey: true, sourceDeletedAt: true, draftCopy: true, originalName: true },
+    });
+    if (!asset) return reply.status(404).send({ error: "video not found" });
+    // The video's page when an earlier schedule of this same video made one.
+    const mine =await prisma.post.findMany({ where: { clientId: request.params.id, mediaAssetId: asset.id, deletedAt: null }, select: { id: true } });
+    const page = mine.length
+      ? await prisma.landingPage.findFirst({ where: { calendarPostId: { in: mine.map((p) => p.id) }, enabled: true }, select: { slug: true }, orderBy: { createdAt: "desc" } })
+      : null;
+    const slug = page?.slug ?? (await uniqueSlug(slugify(pageTitleOf(asset))));
+    const block = linkedinVideoBlock({ kind: asset.kind, durationSec: asset.durationSec });
+    // The schedule route's rule: a file not on disk is left to the publish job's own check.
+    const file = asset.kind === "video" && asset.storageKey && !asset.sourceDeletedAt ? nodePath.join(env.STORAGE_DIR, asset.storageKey) : null;
+    const problems = block ? [block] : file && (await access(file).then(() => true, () => false)) ? await linkedinFileProblems(file) : [];
+    return { slug, link: linkedinCaptionLink(env.LANDING_PAGE_BASE_URL, slug), existing: !!page, problems };
   });
 
   /**

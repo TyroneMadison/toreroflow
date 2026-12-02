@@ -30,6 +30,18 @@ export interface ProbeResult {
   audioCodec: string;
   /** Video pixel format, e.g. "yuv420p". Browsers decode little else. */
   pixFmt: string;
+  /** ffprobe's container names, e.g. "mov,mp4,m4a,3gp,3g2,mj2" (LinkedIn preflight, L3). */
+  formatName: string;
+  /** Average frames per second of the video stream, or null when unknown. */
+  fps: number | null;
+}
+
+/** "30000/1001" to 29.97; null for "0/0" or anything unreadable. */
+export function parseRate(r: string | undefined): number | null {
+  const [a, b] = (r ?? "").split("/").map(Number);
+  if (!a || !Number.isFinite(a)) return null;
+  const v = b ? a / b : a;
+  return Number.isFinite(v) && v > 0 ? v : null;
 }
 
 export async function probe(path: string): Promise<ProbeResult> {
@@ -40,13 +52,15 @@ export async function probe(path: string): Promise<ProbeResult> {
     path,
   ]);
   const data = JSON.parse(out) as {
-    format?: { duration?: string };
+    format?: { duration?: string; format_name?: string };
     streams?: Array<{
       codec_type?: string;
       codec_name?: string;
       pix_fmt?: string;
       width?: number;
       height?: number;
+      avg_frame_rate?: string;
+      r_frame_rate?: string;
     }>;
   };
   const video = data.streams?.find((s) => s.codec_type === "video");
@@ -58,6 +72,8 @@ export async function probe(path: string): Promise<ProbeResult> {
     videoCodec: video?.codec_name ?? "",
     audioCodec: audio?.codec_name ?? "",
     pixFmt: video?.pix_fmt ?? "",
+    formatName: data.format?.format_name ?? "",
+    fps: parseRate(video?.avg_frame_rate) ?? parseRate(video?.r_frame_rate),
   };
 }
 

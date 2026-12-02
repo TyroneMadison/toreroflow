@@ -317,9 +317,10 @@ export const isLandingSlug = (s: string | null | undefined): s is string => !!s 
 /**
  * The form link a DM or reply carries, with the tracking K1's leads read:
  * kw, utm_source (the platform), utm_medium (dm, or comment for a public
- * reply) and utm_campaign (the slug). Null without a valid slug.
+ * reply, or post for a link in a post's caption, L3) and utm_campaign (the
+ * slug). Null without a valid slug.
  */
-export function formLinkUrl(base: string, slug: string | null | undefined, track?: { keyword?: string | null; platform?: string | null; medium?: "dm" | "comment" }): string | null {
+export function formLinkUrl(base: string, slug: string | null | undefined, track?: { keyword?: string | null; platform?: string | null; medium?: "dm" | "comment" | "post" }): string | null {
   if (!isLandingSlug(slug)) return null;
   const root = `${(base || LANDING_BASE_DEFAULT).replace(/\/+$/, "")}/v/${slug}`;
   if (!track) return root;

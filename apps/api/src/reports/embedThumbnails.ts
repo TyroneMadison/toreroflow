@@ -83,6 +83,14 @@ export async function embedThumbnails(
       }
     }
 
+    // L3: the top video by leads leads the summary with its landing page thumbnail.
+    const lead = payload.topLead as Record<string, unknown> | undefined;
+    if (lead && typeof lead.thumb === "string" && lead.thumb.startsWith("http")) {
+      const data = await resolve(lead.thumb);
+      if (data) lead.thumb = data;
+      else delete lead.thumb;
+    }
+
     const platforms = payload.platforms as Array<Record<string, unknown>> | undefined;
     for (const p of platforms ?? []) {
       const tp = p.topPost as Record<string, unknown> | undefined;

@@ -203,6 +203,29 @@ body{
 .highlight .txt b{color:#fff;}
 .highlight .txt{font-size:14px;color:var(--muted);}
 
+/* ---------- Top video by leads (L3, Torerone only) ---------- */
+.toplead{margin:0 0 20px;padding:20px 22px;border-radius:20px;display:flex;gap:20px;align-items:center;flex-wrap:wrap;}
+.toplead .tl-thumb{width:96px;height:120px;border-radius:12px;background:#15151a center/cover no-repeat;flex:0 0 auto;border:1px solid var(--line);}
+.toplead .tl-main{flex:1 1 220px;min-width:0;}
+.toplead .tl-eyebrow{font-size:10px;letter-spacing:1.6px;text-transform:uppercase;color:var(--coral-bright);font-weight:700;}
+.toplead .tl-title{font-size:18px;font-weight:800;color:#fff;margin-top:6px;overflow-wrap:anywhere;}
+.toplead .tl-nums{display:flex;gap:22px;margin-top:12px;flex-wrap:wrap;}
+.toplead .tl-num b{display:block;font-family:'Anton',Impact,sans-serif;font-size:34px;line-height:1;color:#fff;}
+.toplead .tl-num span{font-size:11.5px;color:var(--muted);}
+.toplead .tl-src{flex:1 1 220px;min-width:0;}
+.toplead .tl-src .h{font-size:10px;letter-spacing:1.1px;text-transform:uppercase;color:var(--muted-2);}
+.toplead .tl-row{display:flex;justify-content:space-between;gap:10px;font-size:12.5px;color:var(--muted);margin-top:8px;}
+.toplead .tl-row b{color:#fff;}
+.toplead .tl-bar{height:5px;border-radius:99px;background:rgba(255,255,255,.08);margin-top:4px;overflow:hidden;}
+.toplead .tl-bar i{display:block;height:100%;background:var(--coral);}
+.toplead.empty p{font-size:13px;line-height:1.6;color:var(--muted);margin:8px 0 0;}
+/* Platform-labeled metric footnotes (L3, Torerone only) */
+.fnotes{margin-top:22px;padding:14px 18px;border:1px solid var(--line);border-radius:12px;}
+.fnotes .h{font-size:10px;letter-spacing:1.1px;text-transform:uppercase;color:var(--muted-2);margin-bottom:8px;}
+.fnotes p{font-size:11.5px;line-height:1.65;color:var(--muted);margin:0 0 6px;}
+.fnotes p b{color:#fff;font-weight:700;}
+@media print{.toplead,.fnotes{break-inside:avoid;}}
+
 /* ---------- Platform module ---------- */
 .platform{padding:0;border-radius:22px;margin-bottom:18px;}
 .platform-head{
@@ -926,11 +949,39 @@ body{
       '</div>';
   }
 
+  /* The month's top video by leads (L3), or its empty state. Absent for every
+     brand without landing pages, whose report reads as before. */
+  function topLeadHTML(t) {
+    if (!t) return '';
+    var head = '<div class="tl-eyebrow">' + esc(t.eyebrow || '') + '</div>';
+    if (t.empty) return '<div class="glass toplead empty"><div class="tl-main">' + head + '<p>' + esc(t.empty) + '</p></div></div>';
+    var thumb = '<div class="tl-thumb"' + (t.thumb ? ' style="background-image:url(\'' + t.thumb + '\')"' : '') + '></div>';
+    var nums = '<div class="tl-nums">' +
+      '<div class="tl-num"><b>' + esc(t.leads) + '</b><span>' + esc(t.leadsLabel) + '</span></div>' +
+      '<div class="tl-num"><b>' + esc(t.rate) + '</b><span>' + esc(t.rateLabel) + '</span></div></div>';
+    var src = (t.sources || []).map(function (s) {
+      return '<div class="tl-row"><span>' + esc(s.label) + '</span><b>' + esc(s.value) + '</b></div>' +
+        '<div class="tl-bar"><i style="width:' + (s.pct || 0) + '%"></i></div>';
+    }).join('');
+    return '<div class="glass toplead">' + thumb +
+      '<div class="tl-main">' + head + '<div class="tl-title">' + esc(t.title) + '</div>' + nums + '</div>' +
+      (src ? '<div class="tl-src"><div class="h">Where the leads came from</div>' + src + '</div>' : '') +
+      '</div>';
+  }
+
+  /* What a view or a reach means on each platform shown (L3). */
+  function footnotesHTML(fn) {
+    if (!fn || !fn.items || !fn.items.length) return '';
+    return '<div class="fnotes"><div class="h">' + esc(fn.title || '') + '</div>' +
+      fn.items.map(function (n) { return '<p><b>' + esc(n.label) + '.</b> ' + esc(n.text) + '</p>'; }).join('') + '</div>';
+  }
+
   function videosHTML(data) {
     var s = data.videosSection || {};
     return '<div class="section" style="margin-top:34px;">' +
       sectionHead(s.eyebrow || 'Every upload', s.title || 'Video Breakdown') +
       '<div class="vgrid">' + data.videos.map(videoCardHTML).join('') + '</div>' +
+      footnotesHTML(data.footnotes) +
       // The breakdown is a separate view, so the overview's footer never
       // reaches it. A client who lands here and forwards it would otherwise
       // hold a page of numbers with no source, no date and no sender on it.
@@ -1018,6 +1069,7 @@ body{
     if (data.headline) {
       var h = data.headline;
       html += '<div class="section">' + sectionHead(h.eyebrow || '', h.title || '') +
+        topLeadHTML(data.topLead) +
         '<div class="kpi-grid">' + (h.kpis || []).map(kpiHTML).join('') + '</div>';
       if (data.highlight) {
         html += '<div class="glass highlight"><div class="big">' + data.highlight.big + '</div><div class="txt">' + data.highlight.html + '</div></div>';
@@ -1055,6 +1107,7 @@ body{
     // period carried a refresh timestamp, because a date that is not true is
     // worse than no date.
     if (f.refreshed) html += '<div class="foot-refreshed">' + esc(f.refreshed) + '</div>';
+    html += footnotesHTML(data.footnotes);
     html += provenanceHTML(data.provenance);
     html += '</div>';
 

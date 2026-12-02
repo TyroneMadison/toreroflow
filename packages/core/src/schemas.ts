@@ -327,6 +327,18 @@ export const schedulePostSchema = z.object({
   youtube: youtubeOptionsSchema.optional(),
   tiktok: tiktokOptionsSchema.optional(),
   /**
+   * LinkedIn's own caption box (L3, Torerone only): posted exactly as typed,
+   * no caption block added. `slug` is the landing page slug the box's link was
+   * filled with before the calendar video existed; the page is made under it
+   * (or the link moved to the slug the page got).
+   */
+  linkedin: z
+    .object({
+      caption: z.string().max(3000),
+      slug: z.string().max(80).optional(),
+    })
+    .optional(),
+  /**
    * The scheduler (person or bot) confirms it checked the client's SOP.
    * Optional: without it the schedule still goes through, with a reminder.
    */

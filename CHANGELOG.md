@@ -5,6 +5,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Every change ships to both surfaces: the web app at app.torerone.com and the
 desktop app (a `v*` tag publishes it through auto-update).
 
+## [0.3.85] - 2026-12-02
+
+### Added - LinkedIn history, Measure's lead funnel and the monthly report leads (L3, improvements 21 to 26, Torerone only)
+
+- **LinkedIn post ids and weekly history** (21): a LinkedIn upload keeps its urn and link from Zernio's own answer. Every Monday (and once when the worker starts, the backfill on deploy) each LinkedIn post gets a snapshot of views, impressions, members reached, reactions, comments, reposts and clicks, kept for good, one per post per week. LinkedIn stops answering for older posts, so Measure and the monthly report fall back to the newest snapshot with numbers and older months keep their figures
+- **Lead funnel in Measure** (22): per landing page video, views on every platform and in total, landing page visits, leads, leads per visit and leads per view, ranked by leads. Every column sorts; a table on desktop and web, cards with a sort menu on phones
+- **Platform footnotes on the monthly report** (23): what a view means on LinkedIn (at least 2 seconds on a personal profile, as in the app; company page videos count at 3), impressions vs members reached, and YouTube, Instagram and TikTok views, labelled per platform
+- **Top video by leads** (24): the report summary opens with the month's top video by leads, its thumbnail, leads, conversion from landing page visits, and where the leads came from; a month without leads says so
+- **LinkedIn caption box** (25): in Upload & Schedule, ticking LinkedIn opens its own caption box, filled with the caption and the video's torerone.com/v/ link (utm_source=linkedin, utm_medium=post), with a live preview and a 3,000 character counter. It posts exactly as written; the landing page is made when the video is scheduled. Other platforms are unchanged
+- **LinkedIn preflight** (26): before anything is queued, and again before the upload, the file is checked: MP4, MOV or AVI, H.264 with AAC, 75 KB to 5 GB, 3 seconds to 10 minutes, frame size, shape and frame rate. A file LinkedIn would refuse says why and never reaches Zernio
+- New routes `GET /clients/:id/measure/funnel` and `GET /clients/:id/linkedin/upload-check` answer 403 for any other brand; the snapshot job never reads another brand
+
 ## [0.3.84] - 2026-12-02
 
 ### Added - Keyword reply safety and lead upgrades (L1, improvements 1 to 10, Torerone only)

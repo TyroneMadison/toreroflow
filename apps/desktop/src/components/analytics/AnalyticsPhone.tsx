@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { reportsSaves } from "@toreroflow/core";
+import { isOwnBrand, reportsSaves } from "@toreroflow/core";
+import LeadFunnel from "./LeadFunnel";
 import Pf from "../Pf";
 import BrandAvatar from "../BrandAvatar";
 import DataProvenance from "../DataProvenance";
@@ -55,6 +56,8 @@ export interface AnalyticsPhoneProps {
   prevReach: number | null;
   /** Range and platform scoped posts, newest first. */
   posts: ClientPost[];
+  /** L3: every post, unscoped, for the lead funnel's lifetime views (Torerone only). */
+  funnelPosts?: ClientPost[] | null;
   chartPlatforms: string[];
   mostViewed: ClientPost[];
   tiers: [ViewTier, ViewTier, ViewTier];
@@ -544,6 +547,9 @@ export default function AnalyticsPhone(p: AnalyticsPhoneProps) {
             </button>
           )}
         </section>
+
+        {/* L3 (Torerone only): the lead funnel per landing page video, as cards. */}
+        {p.client && isOwnBrand(p.client.name) && <LeadFunnel clientId={p.client.id} posts={p.funnelPosts ?? null} phone />}
 
         <section className="mb-card list">
           <button type="button" className="mb-lrow" onClick={() => setList("carousels")} data-testid="analytics.carousels">

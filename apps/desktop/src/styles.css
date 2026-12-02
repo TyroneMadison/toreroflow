@@ -1912,6 +1912,16 @@
 .pdli-acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
 .pdli .field-in{width:100%;margin-top:4px}
 .pdli-add{background:none;border:0;padding:0;font:inherit;font-size:12.5px;color:var(--txt-2);text-decoration:underline;cursor:pointer}
+/* ---- LinkedIn's own caption box in Upload & Schedule (L3, Torerone only) ---- */
+.liopts .li-cap{width:100%;min-height:120px;resize:vertical}
+.liopts .lnote{margin:6px 0 4px;font-size:12px;color:var(--txt-2)}
+.li-count{margin-top:6px;font-size:12px;color:var(--txt-3);font-variant-numeric:tabular-nums}
+.li-count b{color:var(--txt)}
+.li-count.over,.li-count.over b{color:#f0506e}
+.li-prev{margin-top:10px;padding:10px 12px;border-radius:10px;border:1px solid var(--brd-soft);background:var(--glass-2)}
+.li-prev-h{font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.06em;color:var(--txt-3);margin-bottom:6px}
+.li-prev-body{font-size:12.5px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto}
+.liopts .autherr{margin-top:8px}
 .pdenrich{font-size:12px;line-height:1.5;padding:8px 10px;border-radius:10px;margin-bottom:10px}
 .pdenrich.applied{color:#7ddb8a;background:rgba(125,219,138,.09)}
 .pdenrich.pending{color:var(--txt-3);background:var(--glass-2)}

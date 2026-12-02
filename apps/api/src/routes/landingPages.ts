@@ -35,6 +35,8 @@ import {
   scanCta,
   senderEmailSchema,
   slugify,
+  landingSlugIn,
+  swapLandingSlug,
   transcriptFromSegments,
   type LeadRow,
 } from "@toreroflow/core";
@@ -188,7 +190,12 @@ type PageRow = Prisma.LandingPageGetPayload<object>;
 
 const pageSelectCounts = { _count: { select: { leads: true } } } as const;
 
-async function uniqueSlug(base: string): Promise<string> {
+/** The page title a video gets: its calendar name without a file extension (public on torerone.com). */
+export function pageTitleOf(asset: Parameters<typeof videoTitle>[0], given?: string | null): string {
+  return (given?.trim() || videoTitle(asset).replace(/\.(mp4|mov|m4v|webm|mkv)$/i, "").trim() || "Video").slice(0, 200);
+}
+
+export async function uniqueSlug(base: string): Promise<string> {
   const prisma = getPrisma();
   for (let i = 1; i < 50; i++) {
     const candidate = i === 1 ? base : `${base.slice(0, 56)}-${i}`;
@@ -281,7 +288,7 @@ export async function ensureLandingPage(input: {
   });
   if (!post) throw Object.assign(new Error("That calendar video is not in this brand."), { statusCode: 404 });
   // The calendar's name for it, without a file extension (the title is public on torerone.com).
-  const title = (input.title?.trim() || videoTitle(post.mediaAsset).replace(/\.(mp4|mov|m4v|webm|mkv)$/i, "").trim() || "Video").slice(0, 200);
+  const title = pageTitleOf(post.mediaAsset, input.title);
   const slug = await uniqueSlug(slugify(title));
   let page: PageRow;
   try {
@@ -297,6 +304,22 @@ export async function ensureLandingPage(input: {
   const thumbKey = await copyThumb(input.clientId, page.id, post.mediaAsset);
   if (thumbKey) page = await prisma.landingPage.update({ where: { id: page.id }, data: { thumbKey } });
   return { page, created: true };
+}
+
+/**
+ * The landing page a LinkedIn caption links to (L3, item 25). The schedule
+ * screen fills the box before the calendar video exists, with the slug its
+ * page will get. A link to a page that does not exist yet makes the video's
+ * page now; if it came out under another slug (taken in the meantime), the
+ * caption's link moves to it. A link to a page that exists is left as typed,
+ * and a caption with no landing link changes nothing. Returns what to post.
+ */
+export async function ensureCaptionLanding(input: { clientId: string; postId: string; caption: string; createdById: string | null }): Promise<string> {
+  const slug = landingSlugIn(input.caption, env.LANDING_PAGE_BASE_URL);
+  if (!slug) return input.caption;
+  if (await getPrisma().landingPage.findUnique({ where: { slug }, select: { id: true } })) return input.caption;
+  const { page } = await ensureLandingPage({ clientId: input.clientId, postId: input.postId, keyword: null, createdById: input.createdById });
+  return page.slug === slug ? input.caption : swapLandingSlug(input.caption, slug, page.slug);
 }
 
 /**
