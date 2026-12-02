@@ -1,6 +1,6 @@
 import { getPrisma, Prisma, tagLinkedInPost, upsertExternalVideo, videoTitle } from "@toreroflow/db";
-import { isOwnBrand, linkedinMetrics, linkedinUrn, matchManualUpload, type ManualCandidate } from "@toreroflow/core";
-import { ZernioError, type ZernioProvider } from "@toreroflow/publishers";
+import { isOwnBrand, linkedinMetrics, linkedinSnapshotMetrics, linkedinUrn, matchManualUpload, snapshotHasData, weekOf, type ManualCandidate } from "@toreroflow/core";
+import { ZernioError, type PlatformEntry, type ZernioProvider } from "@toreroflow/publishers";
 
 /**
  * LinkedIn (J2, Torerone only): videos Tyrone posts by hand, and per-video
@@ -189,5 +189,111 @@ export async function syncLinkedInAnalytics(
     }
   }
   if (out.read || out.failed) console.log(`[linkedin] numbers read for ${out.read} posts, ${out.failed} failed`);
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// L3 (Torerone only)
+// ---------------------------------------------------------------------------
+
+/**
+ * LinkedIn's post id and link from Zernio's answer to the upload (item 21).
+ * With publishNow a post that went up carries both already, so the target
+ * keeps its urn from the upload itself; the confirm pass still fills it in
+ * when the answer did not have it yet.
+ */
+export function uploadIds(platforms: readonly PlatformEntry[] | undefined, providerAccountId: string | null): { platformPostId: string; remoteUrl?: string } | null {
+  const li = (platforms ?? []).filter((p) => p.platform === "linkedin" && p.platformPostId);
+  const mine = li.length > 1 ? li.find((p) => p.accountId === providerAccountId) : li[0];
+  if (!mine?.platformPostId) return null;
+  return { platformPostId: mine.platformPostId, ...(mine.url ? { remoteUrl: mine.url } : {}) };
+}
+
+/** Most snapshot reads per account per run (Zernio allows 120 account reads an hour; the daily sync runs at another hour). */
+const SNAPSHOT_MAX = 100;
+
+/**
+ * The weekly LinkedIn snapshot (item 21): every LinkedIn post on a calendar
+ * video (published by Toreroflow or tagged as made by hand) gets one row per
+ * week with LinkedIn's numbers, kept for good. LinkedIn's API only answers
+ * for recent posts, so these rows are what Measure and the monthly report
+ * fall back to for older months.
+ *
+ * Idempotent per week (one row per post per Monday, unique in the database),
+ * so the boot run that backfills on deploy and the Monday cron can both run
+ * in the same week. A read that comes back empty never buries numbers already
+ * kept: it is skipped when the post has a snapshot with numbers. Torerone
+ * only: other brands' accounts are never read.
+ */
+export async function snapshotLinkedInMetrics(
+  zernio: Pick<ZernioProvider, "linkedinPostAnalytics"> | null,
+  now = new Date(),
+): Promise<{ taken: number; kept: number; skipped: number; failed: number }> {
+  const out = { taken: 0, kept: 0, skipped: 0, failed: 0 };
+  if (!zernio) return out;
+  const prisma = getPrisma();
+  const week = weekOf(now);
+  for (const acc of await ownLinkedInAccounts()) {
+    const targets = await prisma.postTarget.findMany({
+      where: { socialAccountId: acc.id, status: "posted", platformPostId: { not: null } },
+      orderBy: { publishedAt: "desc" },
+      take: SNAPSHOT_MAX,
+      select: { id: true, platformPostId: true, remoteUrl: true, publishedAt: true, post: { select: { mediaAsset: { select: { draftCopy: true, originalName: true } } } } },
+    });
+    const done = new Set(
+      (await prisma.linkedInMetricSnapshot.findMany({ where: { socialAccountId: acc.id, weekOf: week }, select: { postTargetId: true } })).map((r) => r.postTargetId),
+    );
+    for (const t of targets) {
+      if (done.has(t.id)) {
+        out.skipped++;
+        continue;
+      }
+      const urn = linkedinUrn(t.platformPostId, t.remoteUrl);
+      if (!urn) continue;
+      let res;
+      try {
+        res = await zernio.linkedinPostAnalytics(acc.providerAccountId!, urn);
+      } catch (e) {
+        out.failed++;
+        console.error(`[linkedin] snapshot of ${urn} failed: ${e instanceof Error ? e.message : e}`);
+        if (e instanceof ZernioError && (e.status === 402 || e.status === 403)) break;
+        continue;
+      }
+      const m = linkedinSnapshotMetrics(res.analytics);
+      if (!snapshotHasData(m)) {
+        const last = await prisma.linkedInMetricSnapshot.findFirst({ where: { postTargetId: t.id }, orderBy: { capturedAt: "desc" } });
+        if (last && snapshotHasData(last)) {
+          out.kept++;
+          continue;
+        }
+      }
+      try {
+        await prisma.linkedInMetricSnapshot.create({
+          data: {
+            clientId: acc.clientId,
+            socialAccountId: acc.id,
+            postTargetId: t.id,
+            platformPostId: t.platformPostId!,
+            postUrn: urn,
+            title: videoTitle(t.post.mediaAsset),
+            url: t.remoteUrl,
+            publishedAt: t.publishedAt,
+            weekOf: week,
+            capturedAt: now,
+            ...m,
+            metrics: (res.analytics ?? {}) as Prisma.InputJsonValue,
+          },
+        });
+        out.taken++;
+      } catch (e) {
+        if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") {
+          out.skipped++; // Another run took this week's first.
+          continue;
+        }
+        throw e;
+      }
+    }
+  }
+  if (out.taken || out.kept || out.failed) console.log(`[linkedin] weekly snapshot: ${out.taken} taken, ${out.kept} kept from earlier, ${out.skipped} already this week, ${out.failed} failed`);
   return out;
 }

@@ -13,7 +13,7 @@ import {
   raiseAlert,
 } from "../alerts/alerts";
 import { buildMergedPosts } from "../analytics/mergedPosts";
-import { recentCompletedWeeks, weekKey, weekLabel } from "@toreroflow/core";
+import { isOwnBrand, recentCompletedWeeks, weekKey, weekLabel } from "@toreroflow/core";
 import { syncYouTubeCatalogue } from "../analytics/youtubeSync";
 import { env } from "../env";
 
@@ -26,9 +26,11 @@ const WEEKS_ON_REPORT = 4;
 import { requireAuth } from "../plugins/requireAuth";
 import {
   buildReportData,
+  type BuildReportInput,
   type ReportAccount,
   type ReportPost,
 } from "../reports/buildReportData";
+import { absoluteFileLink } from "./landingPages";
 import {
   buildWebReport,
   withDocumentTitle,
@@ -151,7 +153,25 @@ export async function reportRoutes(app: FastifyInstance): Promise<void> {
       thumbnailUrl: p.thumbnailUrl,
     }));
 
-    return { client, accounts, posts, businessName };
+    // L3 (Torerone only): landing pages, leads and visits for the top video by leads.
+    const leads = isOwnBrand(client.name) ? await leadInputs(client.id) : undefined;
+
+    return { client, accounts, posts, businessName, leads };
+  };
+
+  const leadInputs = async (clientId: string): Promise<NonNullable<BuildReportInput["leads"]>> => {
+    const pages = await prisma.landingPage.findMany({ where: { clientId }, select: { id: true, slug: true, title: true, thumbKey: true } });
+    if (!pages.length) return { pages: [], leads: [], visits: [] };
+    const ids = pages.map((p) => p.id);
+    const [leads, visits] = await Promise.all([
+      prisma.landingLead.findMany({ where: { landingPageId: { in: ids } }, select: { landingPageId: true, createdAt: true, utmSource: true, platform: true } }),
+      prisma.landingVisit.findMany({ where: { landingPageId: { in: ids } }, select: { landingPageId: true, day: true, count: true } }),
+    ]);
+    return {
+      pages: pages.map((p) => ({ id: p.id, slug: p.slug, title: p.title, thumbUrl: absoluteFileLink(p.thumbKey) })),
+      leads: leads.map((l) => ({ pageId: l.landingPageId, createdAt: l.createdAt, source: l.utmSource ?? l.platform ?? null })),
+      visits: visits.map((v) => ({ pageId: v.landingPageId, day: v.day, count: v.count })),
+    };
   };
 
   /** Build, render, and store a report for one month. */
@@ -168,6 +188,7 @@ export async function reportRoutes(app: FastifyInstance): Promise<void> {
       periodStart: period.start,
       periodEnd: period.end,
       series,
+      leads: inputs.leads,
     });
 
     // Chrome takes the document title as the PDF's metadata title, which is
@@ -235,6 +256,7 @@ export async function reportRoutes(app: FastifyInstance): Promise<void> {
         periodStart: start,
         periodEnd: end,
         series,
+        leads: inputs.leads,
       });
 
     const periods: WebReportPeriod[] = [];

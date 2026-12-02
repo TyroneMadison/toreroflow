@@ -20,7 +20,17 @@ import {
 import { PF_ID, SURFACE_LABEL, type Platform } from "../lib/platforms";
 import { tickedByDefault, uploadAccounts } from "../lib/linkedin";
 import { useAppState } from "../state/AppState";
-import { captionFor, composeCaption, instagramVideoError, scheduleTimeError, youtubeTitleFor } from "@toreroflow/core";
+import {
+  captionFor,
+  composeCaption,
+  instagramVideoError,
+  linkedinCaptionPrefill,
+  linkedinCounter,
+  linkedinPostedWords,
+  scheduleTimeError,
+  youtubeTitleFor,
+} from "@toreroflow/core";
+import LinkedInCaption, { type LinkedInUploadCheck } from "../components/LinkedInCaption";
 import { schedulePlatformBlock } from "../lib/shortsSchedule";
 import { useIsPhone } from "../lib/phone";
 import PhoneFold from "../components/mobile/PhoneFold";
@@ -182,6 +192,36 @@ export default function ScheduleModal({
   const tkCarousel = isCarousel && platforms.includes("tiktok");
   const [tkAutoMusic, setTkAutoMusic] = useState(false);
 
+  /*
+   * LinkedIn's own caption box (L3, items 25 and 26, Torerone only; LinkedIn
+   * is only offered on Torerone). Filled once, when LinkedIn is first ticked,
+   * with the caption and the video's landing page link (utm_source=linkedin,
+   * utm_medium=post); the preflight on the file comes back with it. What is in
+   * the box is what posts, then the hashtags, as the counter shows.
+   */
+  const liSelected = platforms.includes("linkedin") && !isCarousel;
+  const [liCheck, setLiCheck] = useState<LinkedInUploadCheck | null>(null);
+  const [liCaption, setLiCaption] = useState<string | null>(null);
+  useEffect(() => {
+    if (!liSelected || !selectedClient || liCheck) return;
+    let live = true;
+    api
+      .get<LinkedInUploadCheck>(`/clients/${selectedClient.id}/linkedin/upload-check?assetId=${encodeURIComponent(asset.id)}`)
+      .catch((): LinkedInUploadCheck => ({ slug: "", link: null, existing: false, problems: [], unchecked: true }))
+      .then((r) => {
+        if (!live) return;
+        setLiCheck(r);
+        setLiCaption((c) => c ?? linkedinCaptionPrefill(finalCaption, r.link));
+      });
+    return () => {
+      live = false;
+    };
+    // finalCaption is read once, when the box is filled; later edits to the shared caption leave the box alone.
+  }, [liSelected, selectedClient, asset.id, liCheck]);
+  const liWords = linkedinPostedWords(liCaption ?? "", draft.hashtags ?? []);
+  const liCount = linkedinCounter(liWords);
+  const sharedPlatforms = liSelected ? platforms.filter((p) => p !== "linkedin") : platforms;
+
   // One-line summaries for the phone's folded option rows.
   const tkOn = [tk.allowComment && "comments", ...(isCarousel ? [] : [tk.allowDuet && "duet", tk.allowStitch && "stitch"])].filter(Boolean) as string[];
   const tkSummary = `${TIKTOK_PRIVACY.find((p) => p.value === tk.privacyLevel)?.label ?? "Everyone"} · ${
@@ -321,7 +361,9 @@ export default function ScheduleModal({
   const whenError = scheduleTimeError(new Date(when));
   // Over a caption limit, or a location that is not a place id: nothing posts.
   const problems = [
-    ...captionProblems(platforms, postedWords, isCarousel),
+    ...captionProblems(sharedPlatforms, postedWords, isCarousel),
+    ...(liSelected && liCount.over ? [`The LinkedIn caption is ${liCount.label} characters. LinkedIn takes 3,000.`] : []),
+    ...(liSelected ? (liCheck?.problems ?? []) : []),
     ...(igVideoProblem ? [igVideoProblem] : []),
     ...((igSelected || igPhoto) && igLocation.trim() && !/^\d+$/.test(igLocation.trim())
       ? ["Location must be the number of a Facebook place page."]
@@ -346,6 +388,8 @@ export default function ScheduleModal({
         ...(tkSelected && (tkTouched(tk) || (tkCarousel && tkAutoMusic))
           ? { tiktok: tiktokBody(tk, isCarousel, tkCarousel && tkAutoMusic ? { autoAddMusic: true } : {}) }
           : {}),
+        // LinkedIn's own box, as typed (L3); untouched LinkedIn-less schedules send nothing new.
+        ...(liSelected && liCaption !== null ? { linkedin: { caption: liCaption, ...(liCheck?.slug ? { slug: liCheck.slug } : {}) } } : {}),
       });
       onScheduled();
       onClose();
@@ -420,7 +464,7 @@ export default function ScheduleModal({
           value={caption}
           onChange={setCaption}
           counted={postedWords}
-          platforms={platforms}
+          platforms={sharedPlatforms}
           photo={isCarousel}
           label={
             isPhone ? (
@@ -571,7 +615,8 @@ export default function ScheduleModal({
           </div>
         )}
 
-        {isPhone && (tkSelected || igPhoto || igSelected || ytSelected) && <div className="mb-lab mb-optlab">Platform options</div>}
+        {isPhone && (tkSelected || igPhoto || igSelected || ytSelected || liSelected) && <div className="mb-lab mb-optlab">Platform options</div>}
+        {liSelected && <LinkedInCaption value={liCaption} onChange={setLiCaption} words={liWords} check={liCheck} />}
         {tkSelected && (
           <PhoneFold title="TikTok" summary={tkSummary} pf="tt">
 <div className="igopts">

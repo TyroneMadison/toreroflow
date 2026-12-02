@@ -217,6 +217,68 @@ const denied = await syncLinkedInAnalytics({
 assert.deepEqual(denied, { read: 0, failed: 1 });
 assert.equal(calls, 1);
 
+// ---- L3 item 21: the weekly snapshot (Torerone only, one per post per week) ----
+const { snapshotLinkedInMetrics, uploadIds } = await import("./linkedin");
+let SNAPS: Row[] = [];
+fake("linkedInMetricSnapshot", {
+  findMany: async ({ where }: Row) => SNAPS.filter((s) => s.socialAccountId === where.socialAccountId && +s.weekOf === +where.weekOf),
+  findFirst: async ({ where }: Row) => SNAPS.filter((s) => s.postTargetId === where.postTargetId).sort((x, y) => y.capturedAt - x.capturedAt)[0] ?? null,
+  create: async ({ data }: Row) => {
+    if (SNAPS.some((s) => s.postTargetId === data.postTargetId && +s.weekOf === +data.weekOf))
+      throw new Prisma.PrismaClientKnownRequestError("dup", { code: "P2002", clientVersion: "x" });
+    const row = { id: `ls${++n}`, ...data };
+    SNAPS.push(row);
+    return row;
+  },
+});
+const snapReads: string[] = [];
+let snapAnswer: Row = { impressions: 1200, reach: 800, likes: 40, comments: 6, shares: 2, clicks: 9, views: 650 };
+const snapZ = {
+  linkedinPostAnalytics: async (accountId: string, urn: string) => {
+    snapReads.push(`${accountId}|${urn}`);
+    return { analytics: snapAnswer, lastUpdated: null, accountType: "personal" };
+  },
+};
+const week1 = await snapshotLinkedInMetrics(snapZ, NOW);
+assert.deepEqual(week1, { taken: 2, kept: 0, skipped: 0, failed: 0 }, "both of Torerone's LinkedIn posts snapshotted (the backfill run)");
+assert.deepEqual(snapReads.sort(), ["z-li|urn:li:share:7401", "z-li|urn:li:share:9000"], "Dud Rents' LinkedIn is never read");
+assert.equal(SNAPS.some((s) => s.clientId === "dud"), false, "and nothing is written for it");
+const s7401 = SNAPS.find((s) => s.platformPostId === "urn:li:share:7401")!;
+assert.deepEqual(
+  { views: s7401.views, impressions: s7401.impressions, membersReached: s7401.membersReached, reactions: s7401.reactions, comments: s7401.comments, reposts: s7401.reposts, clicks: s7401.clicks, watchTimeSec: s7401.watchTimeSec },
+  { views: 650, impressions: 1200, membersReached: 800, reactions: 40, comments: 6, reposts: 2, clicks: 9, watchTimeSec: null },
+  "typed columns",
+);
+assert.equal(s7401.weekOf.toISOString(), "2026-11-30T00:00:00.000Z", "Monday of the week");
+assert.equal(s7401.postUrn, "urn:li:share:7401");
+assert.equal(s7401.title, "Free starter guide for new creators", "titled like the calendar video, kept with the history");
+assert.deepEqual(s7401.metrics, snapAnswer, "what Zernio sent, as JSON");
+snapReads.length = 0;
+const again = await snapshotLinkedInMetrics(snapZ, new Date(NOW.getTime() + 2 * 86_400_000));
+assert.deepEqual(again, { taken: 0, kept: 0, skipped: 2, failed: 0 }, "the Monday cron in the same week changes nothing (idempotent per week)");
+assert.equal(snapReads.length, 0, "and reads nothing");
+snapAnswer = { impressions: 0, views: 0 };
+const later = await snapshotLinkedInMetrics(snapZ, new Date("2027-06-14T05:00:00Z"));
+assert.deepEqual(later, { taken: 0, kept: 2, skipped: 0, failed: 0 }, "past LinkedIn's history the read comes back empty: the numbers already kept are not buried");
+assert.equal(SNAPS.length, 2);
+snapAnswer = { impressions: 1500, views: 700 };
+const next = await snapshotLinkedInMetrics(snapZ, new Date("2026-12-07T05:00:00Z"));
+assert.equal(next.taken, 2, "a new week, a new row each");
+assert.equal(SNAPS.length, 4);
+let snapCalls = 0;
+const deniedSnap = await snapshotLinkedInMetrics({ linkedinPostAnalytics: async () => (snapCalls++, Promise.reject(new ZernioError(402, "analytics_addon_required", "x"))) }, new Date("2026-12-14T05:00:00Z"));
+assert.deepEqual([deniedSnap.failed, snapCalls], [1, 1], "no analytics access stops the account's pass");
+assert.deepEqual(await snapshotLinkedInMetrics(null, NOW), { taken: 0, kept: 0, skipped: 0, failed: 0 }, "no Zernio, nothing");
+
+// ---- L3 item 21: the urn kept from the upload's own answer ----
+const entry = (platform: string, accountId: string | null, platformPostId: string | null, url: string | null = null) => ({ platform, accountId, status: "published", error: null, url, platformPostId });
+assert.deepEqual(uploadIds([entry("linkedin", "z-li", "urn:li:share:7700", "https://www.linkedin.com/feed/update/urn:li:share:7700/")], "z-li"), { platformPostId: "urn:li:share:7700", remoteUrl: "https://www.linkedin.com/feed/update/urn:li:share:7700/" });
+assert.deepEqual(uploadIds([entry("linkedin", "z-li", "urn:li:share:7701")], "z-li"), { platformPostId: "urn:li:share:7701" }, "no link yet: the id alone");
+assert.equal(uploadIds([entry("linkedin", "z-li", null)], "z-li"), null, "not up yet: the confirm pass fills it in");
+assert.equal(uploadIds(undefined, "z-li"), null);
+assert.equal(uploadIds([entry("youtube", "z-yt", "abc")], "z-li"), null, "only LinkedIn's");
+assert.equal(uploadIds([entry("linkedin", "z-a", "urn:li:share:1"), entry("linkedin", "z-li", "urn:li:share:2")], "z-li")!.platformPostId, "urn:li:share:2", "two LinkedIn entries: this account's");
+
 // ---- publish confirm stores LinkedIn's post id and link (the upload path) ----
 const { confirmPublishing } = await import("./confirmPublish");
 const pub: Row = { id: "t-pub", postId: "p-guide", platform: "linkedin", status: "publishing", remotePostId: "zp-9", socialAccount: { providerAccountId: "z-li", platform: "linkedin" } };

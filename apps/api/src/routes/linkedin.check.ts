@@ -84,6 +84,21 @@ fake("post", {
     if (!p) return null;
     return { id: p.id, targets: TARGETS.filter((t) => t.postId === p.id && t.socialAccountId === select.targets.where.socialAccountId) };
   },
+  findMany: async ({ where }: Row) => POSTS.filter((p) => p.clientId === where.clientId && p.mediaAssetId === where.mediaAssetId && !p.deletedAt).map((p) => ({ id: p.id })),
+});
+// L3: videos and landing pages for the LinkedIn caption box (upload-check).
+POSTS[0]!.mediaAssetId = "as-sched";
+const ASSETS: Row[] = [
+  { id: "as-new", clientId: "c-tor", kind: "video", durationSec: 42, storageKey: "nope/as-new.mp4", sourceDeletedAt: null, draftCopy: { name: "Free starter guide" }, originalName: "guide.mp4" },
+  { id: "as-sched", clientId: "c-tor", kind: "video", durationSec: 42, storageKey: null, sourceDeletedAt: null, draftCopy: { name: "Studio tour" }, originalName: "s.mp4" },
+  { id: "as-long", clientId: "c-tor", kind: "video", durationSec: 700, storageKey: null, sourceDeletedAt: null, draftCopy: { name: "Long one" }, originalName: "l.mp4" },
+  { id: "as-dud", clientId: "c-dud", kind: "video", durationSec: 42, storageKey: null, sourceDeletedAt: null, draftCopy: { name: "Dud" }, originalName: "d.mp4" },
+];
+let PAGES: Row[] = [{ slug: "studio-tour", calendarPostId: "p-a", enabled: true }];
+fake("mediaAsset", { findFirst: async ({ where }: Row) => ASSETS.find((a) => a.id === where.id && a.clientId === where.clientId) ?? null });
+fake("landingPage", {
+  findFirst: async ({ where }: Row) => PAGES.find((p) => where.calendarPostId.in.includes(p.calendarPostId) && p.enabled) ?? null,
+  findUnique: async ({ where }: Row) => PAGES.find((p) => p.slug === where.slug) ?? null,
 });
 fake("postTarget", {
   findFirst: async ({ where }: Row) =>
@@ -146,10 +161,10 @@ const POLLY = sign({ role: "bot", bot: "polly" });
 const call = (method: string, url: string, auth = OWNER, payload?: unknown) => app.inject({ method: method as "GET", url, payload: payload as string, headers: { authorization: auth } });
 
 // ---- Torerone only, every route ----
-assert.equal(routes.length, 6, `the plugin registers its routes (${routes.map((r) => r.url).join(", ")})`);
+assert.equal(routes.length, 7, `the plugin registers its routes (${routes.map((r) => r.url).join(", ")})`);
 for (const brand of ["c-dud", "c-cal"]) {
   for (const r of routes) {
-    const url = `${r.url.replace(":id", brand).replace(":matchId", "m-open").replace(":manualId", "m-open")}${r.url.endsWith("/matches") ? "?postId=p-dud" : ""}`;
+    const url = `${r.url.replace(":id", brand).replace(":matchId", "m-open").replace(":manualId", "m-open")}${r.url.endsWith("/matches") ? "?postId=p-dud" : r.url.endsWith("/upload-check") ? "?assetId=as-dud" : ""}`;
     for (const auth of [OWNER, POLLY, VIEWER]) {
       const res = await call(r.method, url, auth, r.method === "GET" || r.method === "DELETE" ? undefined : { postId: "p-dud", url: "https://www.linkedin.com/posts/x" });
       assert.equal(res.statusCode, 403, `${r.method} ${url} must be 403 for ${brand}, got ${res.statusCode}`);
@@ -161,6 +176,25 @@ assert.equal((await call("GET", "/clients/c-nope/linkedin/status")).statusCode, 
 assert.equal(zcalls.length, 0, "nothing reached Zernio for another brand");
 assert.equal(MANUAL.find((m) => m.id === "m-open")!.status, "needs_confirm", "nothing changed");
 assert.ok(TORERONE_PLATFORMS.has("linkedin") && TORERONE_PLATFORMS.has("x"), "connecting LinkedIn is Torerone only (POST /clients/:id/accounts/:platform)");
+
+// ---- L3 items 25 and 26: what the schedule screen's LinkedIn box needs ----
+let up = await call("GET", "/clients/c-tor/linkedin/upload-check?assetId=as-new");
+assert.equal(up.statusCode, 200, up.body);
+assert.deepEqual(up.json(), {
+  slug: "free-starter-guide",
+  link: "https://torerone.com/v/free-starter-guide?utm_source=linkedin&utm_medium=post&utm_campaign=free-starter-guide",
+  existing: false,
+  problems: [],
+}, "the slug the video's page will get, the tracked link, and no preflight problem for a file not on disk (the publish job checks it)");
+PAGES.push({ slug: "free-starter-guide", calendarPostId: "p-other", enabled: true });
+assert.equal((await call("GET", "/clients/c-tor/linkedin/upload-check?assetId=as-new")).json().slug, "free-starter-guide-2", "a slug another page has is not reused");
+up = await call("GET", "/clients/c-tor/linkedin/upload-check?assetId=as-sched", VIEWER);
+assert.equal(up.statusCode, 200, "viewers may read it");
+assert.deepEqual([up.json().slug, up.json().existing], ["studio-tour", true], "a video scheduled before keeps its page");
+assert.match((await call("GET", "/clients/c-tor/linkedin/upload-check?assetId=as-long")).json().problems[0], /up to 10:00/, "the preflight's problems come back before anything is queued");
+assert.equal((await call("GET", "/clients/c-tor/linkedin/upload-check?assetId=as-dud")).statusCode, 404, "another brand's video is not found here");
+assert.equal((await call("GET", "/clients/c-tor/linkedin/upload-check")).statusCode, 400);
+PAGES = PAGES.filter((p) => p.slug !== "free-starter-guide");
 
 // ---- viewers and bots read, never write ----
 assert.equal((await call("GET", "/clients/c-tor/linkedin/matches?postId=p-a", VIEWER)).statusCode, 200);

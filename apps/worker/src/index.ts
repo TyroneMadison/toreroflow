@@ -26,7 +26,7 @@ import {
   upsertExternalVideo,
   work,
 } from "@toreroflow/db";
-import { conformSlide, extractThumbnail, instagramCopy, probe, probeDuration, type CropRect } from "@toreroflow/media";
+import { conformSlide, extractThumbnail, instagramCopy, linkedinFileProblems, probe, probeDuration, type CropRect } from "@toreroflow/media";
 import { env } from "./env";
 import { isolateVoice, processEditAsset, reframeAsset, renderProject } from "./edit";
 import { runClipStage, type ClipQueueData } from "./clips/pipeline";
@@ -45,7 +45,7 @@ import { syncDmStats } from "./dmStats";
 import { runDmJob, syncAll as syncDms, type DmJob } from "./dm";
 import { drainAutomations } from "./automations";
 import { drainCommentReplies, pollCommentTriggers } from "./commentTriggers";
-import { detectLinkedInUploads, syncLinkedInAnalytics } from "./linkedin";
+import { detectLinkedInUploads, snapshotLinkedInMetrics, syncLinkedInAnalytics, uploadIds } from "./linkedin";
 import { installYouTubeMeter, rebindWaiting } from "@toreroflow/db";
 import { aiTick, draftThread } from "./aiReplies";
 import { landingEmailTick } from "./landingEmail";
@@ -423,6 +423,23 @@ async function publishTarget(targetId: string, attemptsMade: number): Promise<vo
       }
     }
 
+    /*
+     * LinkedIn preflight (L3, item 26), before any upload or Zernio call: the
+     * file's container, codecs, size, length, frame size, shape and frame
+     * rate. A file LinkedIn would refuse fails now, in words, and is not
+     * retried: it will not change between attempts. The schedule route ran the
+     * same check; this covers a file replaced since.
+     */
+    if (assetForLimit && target.platform === "linkedin" && assetForLimit.kind === "video" && !assetForLimit.sourceDeletedAt && assetForLimit.storageKey) {
+      const problems = await linkedinFileProblems(path.join(env.STORAGE_DIR, assetForLimit.storageKey));
+      if (problems.length) {
+        await prisma.postTarget.update({ where: { id: target.id }, data: { status: "failed", error: `Not sent to LinkedIn: ${problems.join(" ")}`.slice(0, 500) } });
+        await prisma.post.update({ where: { id: target.postId }, data: { status: "failed" } });
+        console.log(`[worker] target ${target.id} not sent to LinkedIn: ${problems.join(" ")}`);
+        return;
+      }
+    }
+
     const caption = [
       target.caption ?? "",
       target.hashtags.map((h) => `#${h.replace(/^#/, "")}`).join(" "),
@@ -448,6 +465,7 @@ async function publishTarget(targetId: string, attemptsMade: number): Promise<vo
 
     let remotePostId: string;
     let remoteUrl: string | undefined;
+    let linkedinIds: ReturnType<typeof uploadIds> = null;
 
     /*
      * A reminder account never reaches a provider: the client gets the video
@@ -614,6 +632,8 @@ async function publishTarget(targetId: string, attemptsMade: number): Promise<vo
           publishNow: true,
         });
         remotePostId = result.remotePostId;
+        // LinkedIn's urn and link straight from the upload's answer (L3, item 21).
+        if (target.platform === "linkedin") linkedinIds = uploadIds(result.platforms, target.socialAccount.providerAccountId);
       }
     } else if (env.PUBLISH_PROVIDER !== "dryrun") {
       /*
@@ -698,7 +718,8 @@ async function publishTarget(targetId: string, attemptsMade: number): Promise<vo
       data: {
         status: confirmed ? "posted" : "publishing",
         remotePostId,
-        remoteUrl,
+        remoteUrl: linkedinIds?.remoteUrl ?? remoteUrl,
+        ...(linkedinIds ? { platformPostId: linkedinIds.platformPostId } : {}),
         ...(confirmed ? { publishedAt: new Date() } : {}),
         error: null,
       },
@@ -1314,6 +1335,18 @@ const linkedInPass = () =>
   void detectLinkedInUploads(zernio).catch((e: unknown) => console.error("[linkedin] detect", e instanceof Error ? e.message : e));
 setTimeout(linkedInPass, 3 * 60_000).unref();
 setInterval(linkedInPass, 60 * 60_000).unref();
+
+// LinkedIn's numbers kept once a week (L3, item 21, Torerone only): a pg-boss
+// cron every Monday 05:00 UTC (an hour after the daily analytics pull), plus
+// one run soon after boot that backfills this week's snapshot for every
+// LinkedIn post on deploy. One row per post per week, so both are safe.
+const linkedInSnapshot = () =>
+  snapshotLinkedInMetrics(zernio).catch((e: unknown) => console.error("[linkedin] snapshot", e instanceof Error ? e.message : e));
+void work<{ kind?: string }>("linkedin", { concurrency: 1 }, async () => {
+  await linkedInSnapshot();
+});
+void scheduleCron("linkedin", "0 5 * * 1", { kind: "snapshot" });
+setTimeout(() => void linkedInSnapshot(), 5 * 60_000).unref();
 
 // AI replies (F5): autopilot sends that are due, then drafts for chats that
 // went quiet, every 15 seconds, one beat at a time. Nothing runs for an

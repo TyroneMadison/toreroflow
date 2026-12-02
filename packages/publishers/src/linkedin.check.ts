@@ -33,6 +33,7 @@ const made = await z.createPost({
   publishNow: true,
 });
 assert.equal(made.remotePostId, "zp-li-1");
+assert.equal(made.platforms, undefined, "no entries in the answer, none returned");
 const post = calls.at(-1)!;
 assert.equal(post.method, "POST");
 assert.match(post.url, /\/api\/v1\/posts$/);
@@ -42,6 +43,11 @@ assert.deepEqual(post.body, {
   mediaItems: [{ url: "https://media.zernio/v.mp4", type: "video" }],
   publishNow: true,
 });
+
+// ---- L3 item 21: publishNow answers with LinkedIn's urn and link, kept at upload ----
+answer = { post: { _id: "zp-li-2", status: "published", platforms: [{ platform: "linkedin", accountId: "z-li", status: "published", platformPostId: "urn:li:share:7600", platformPostUrl: "https://www.linkedin.com/feed/update/urn:li:share:7600/" }] } };
+const made2 = await z.createPost({ content: "x", mediaUrl: "https://media.zernio/v.mp4", targets: [{ platform: "linkedin", accountId: "z-li" }], publishNow: true });
+assert.deepEqual(made2.platforms, [{ platform: "linkedin", accountId: "z-li", status: "published", error: null, url: "https://www.linkedin.com/feed/update/urn:li:share:7600/", platformPostId: "urn:li:share:7600" }]);
 
 // ---- publish confirm reads LinkedIn's post id and link from the post ----
 answer = { post: { status: "published", platforms: [{ platform: "linkedin", accountId: { _id: "z-li" }, status: "published", platformPostId: "urn:li:share:7400", platformPostUrl: "https://www.linkedin.com/feed/update/urn:li:share:7400/" }] } };

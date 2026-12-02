@@ -94,6 +94,15 @@ for (const m of sheets.get(LI)!.matchAll(/([^{}]+){([^}]*)}/g))
   for (const sel of m[1]!.split(",").map((s) => s.trim()))
     if (/s|>/.test(sel) && /.mb-btn$/.test(sel) && /(^|;)s*backgrounds*:/.test(m[2]!))
       throw new Error(`${LI} ${sel} paints every button under it, the coral Confirm match too`);
+// L3: LinkedIn's caption box is a 16px input; Measure's funnel cards use a 16px select
+// at least 44px tall and a three column grid that cannot widen a 360px screen.
+atLeast(LI, ".liopts .li-cap", "font-size", 16);
+const FUN = "src/styles/mobile/funnel.css";
+atLeast(FUN, ".lf-select", "font-size", 16);
+atLeast(FUN, ".lf-select", "min-height", 44);
+atLeast(FUN, ".lf-ph .lf-empty .mb-btn", "min-height", 44);
+if (decl(FUN, ".lf-stats", "grid-template-columns") !== "repeat(3,minmax(0,1fr))") throw new Error(`${FUN} the funnel numbers must stay three shrinkable columns`);
+for (const sel of [".lf-ph", ".lf-cards", ".lf-card", ".lf-ch"]) if (decl(FUN, sel, "min-width") !== "0") throw new Error(`${FUN} ${sel} must be able to shrink (min-width:0)`);
 // Phone-only classes never style the desktop card.
 const desktopCss = read(`${process.cwd()}/src/styles.css`);
 for (const cls of [".mb-bulk", ".mb-dtday", ".mb-wheel", ".mb-dtgrid", ".mb-li"])

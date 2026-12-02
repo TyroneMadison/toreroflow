@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { isBrowserReady, type ProbeResult } from "./ffmpeg";
+import { isBrowserReady, parseRate, type ProbeResult } from "./ffmpeg";
 
 /**
  * The gate that decides whether a dropped clip needs converting.
@@ -19,9 +19,16 @@ const ok: ProbeResult = {
   videoCodec: "h264",
   audioCodec: "aac",
   pixFmt: "yuv420p",
+  formatName: "mov,mp4,m4a,3gp,3g2,mj2",
+  fps: 30,
 };
 
 assert.equal(isBrowserReady(ok), true, "a 1080p H.264/AAC phone export needs no copy");
+// L3: frame rates as ffprobe writes them.
+assert.equal(parseRate("30000/1001")!.toFixed(2), "29.97");
+assert.equal(parseRate("60/1"), 60);
+assert.equal(parseRate("0/0"), null);
+assert.equal(parseRate(undefined), null);
 assert.equal(
   isBrowserReady({ ...ok, width: 720, height: 1280 }),
   true,

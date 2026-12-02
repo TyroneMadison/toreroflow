@@ -118,6 +118,12 @@ LinkedIn (J2), Torerone only: the read-only row `settings.linkedin` (detail
 `settings.linkedin.detail`) on Torerone's card, and in the calendar post details
 `post-details.linkedin` (`post-details.linkedin.match`, `post-details.linkedin.linked`,
 `post-details.linkedin.add`). Other brands never render any of it.
+L3, Torerone only: Measure's lead funnel `measure.funnel` (rows `measure.funnel.row`,
+column sorts `measure.funnel.sort.<rank|title|views|visits|leads|visitRate|viewRate>`,
+the phone's sort select `measure.funnel.sort`, empty `measure.funnel.empty`), and in
+Upload & Schedule with LinkedIn ticked: `schedule-linkedin` (`schedule-linkedin-caption`,
+`schedule-linkedin-count`, `schedule-linkedin-link`, `schedule-linkedin-preview`,
+`schedule-linkedin-preflight`).
 The Inbox area (`dm-inbox`, with `data-state` loading, error, empty or ready)
 lists Instagram and Messenger threads (`dm-thread-<threadId>`) and polls every
 4 seconds while the page is visible. The open conversation is `dm-thread`

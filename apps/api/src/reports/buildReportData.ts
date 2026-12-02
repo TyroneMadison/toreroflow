@@ -16,6 +16,11 @@
 
 import {
   isOwnBrand,
+  funnelRate,
+  metricFootnotes,
+  topVideoByLeads,
+  type LeadEvent,
+  type VisitDay,
   buildProvenance,
   reportsSaves,
   reportsMetric,
@@ -223,6 +228,39 @@ export interface BuildReportInput {
    * Absent means no series, which every card handles by drawing nothing.
    */
   series?: Map<string, DayPoint[]>;
+  /**
+   * L3 (Torerone only): the brand's landing pages, their leads and visits,
+   * for the top video by leads that leads the summary. Ignored for any other
+   * brand, whose report stays exactly as it was.
+   */
+  leads?: {
+    pages: Array<{ id: string; slug: string; title: string; thumbUrl: string | null }>;
+    leads: LeadEvent[];
+    visits: VisitDay[];
+  };
+}
+
+/**
+ * The summary's lead card (L3, item 24): the period's top video by leads,
+ * its conversion and where the leads came from, or the empty state.
+ */
+export function topLeadCard(input: NonNullable<BuildReportInput["leads"]>, from: Date, to: Date): Record<string, unknown> {
+  const top = topVideoByLeads(input.pages, input.leads, input.visits, from, to);
+  const eyebrow = "Top video by leads";
+  if (!top) {
+    return { eyebrow, empty: "No landing page leads came in this period. The video that brings the most will lead this summary." };
+  }
+  const total = top.leads;
+  return {
+    eyebrow,
+    title: top.title,
+    ...(top.thumbUrl ? { thumb: top.thumbUrl } : {}),
+    leads: fmt(top.leads),
+    leadsLabel: top.leads === 1 ? "lead" : "leads",
+    rate: funnelRate(top.rate),
+    rateLabel: top.rate === null ? "no landing page visits counted" : `of ${fmt(top.visits)} landing page visit${top.visits === 1 ? "" : "s"}`,
+    sources: top.sources.map((s) => ({ label: s.label, value: fmt(s.leads), pct: Math.round((s.leads / total) * 100) })),
+  };
 }
 
 export function buildReportData(input: BuildReportInput): Record<string, unknown> {
@@ -509,6 +547,8 @@ export function buildReportData(input: BuildReportInput): Record<string, unknown
       },
     ],
     headline: { eyebrow: "At a glance", title: "Performance Summary", kpis },
+    // L3 (Torerone only): the summary leads with the top video by leads.
+    ...(own ? { topLead: topLeadCard(input.leads ?? { pages: [], leads: [], visits: [] }, periodStart, periodEnd) } : {}),
     highlight: { big: highlightBig, html: highlightHtml },
     platformsSection: { eyebrow: "Channel by channel", title: "Platform Breakdown" },
     platforms,
@@ -555,7 +595,15 @@ export function buildReportData(input: BuildReportInput): Record<string, unknown
       accounts.map((a) => a.platform),
       newestRefresh(current),
     ),
+    // L3 (Torerone only): what a view or a reach means on each platform shown.
+    ...(own ? footnotesFor([...accounts.map((a) => a.platform), ...current.flatMap((p) => p.platforms)]) : {}),
   };
+}
+
+/** The report's platform footnotes block, or nothing when no platform has one. */
+function footnotesFor(platforms: string[]): { footnotes?: { title: string; items: Array<{ label: string; text: string }> } } {
+  const items = metricFootnotes(platforms).map((f) => ({ label: f.label, text: f.text }));
+  return items.length ? { footnotes: { title: "How each platform counts", items } } : {};
 }
 
 /** The most recent moment any post in the period was refreshed, or null. */

@@ -1,4 +1,4 @@
-import { decodeEscapes } from "@toreroflow/core";
+import { decodeEscapes, newestSnapshots, snapshotWins } from "@toreroflow/core";
 import type { ZernioProvider } from "@toreroflow/publishers";
 import { providerDate } from "@toreroflow/db";
 
@@ -163,6 +163,8 @@ interface Deps {
     };
     postTarget: { findMany(args: unknown): Promise<unknown[]> };
     externalVideo: { findMany(args: unknown): Promise<unknown[]> };
+    /** L3: LinkedIn's weekly snapshots. Optional so callers without them read as before. */
+    linkedInMetricSnapshot?: { findMany(args: unknown): Promise<unknown[]> };
   };
   zernio: ZernioProvider | null;
   log?: { error(obj: unknown, msg?: string): void };
@@ -423,6 +425,92 @@ export async function buildMergedPosts(
     );
   }
 
+  /* ---- LinkedIn history (L3, item 21): the weekly snapshots ---- */
+  if (prisma.linkedInMetricSnapshot) {
+    const live = new Set(client.socialAccounts.map((a) => a.id));
+    const rows = ((await prisma.linkedInMetricSnapshot.findMany({
+      where: { clientId: client.id },
+      orderBy: { capturedAt: "desc" },
+      take: 20_000,
+    })) as LinkedInSnapshotRow[]).filter((r) => live.has(r.socialAccountId));
+    applyLinkedInSnapshots(posts, rows);
+  }
+
   posts.sort((a, b) => (a.publishedAt < b.publishedAt ? 1 : -1));
   return posts;
+}
+
+export interface LinkedInSnapshotRow {
+  socialAccountId: string;
+  platformPostId: string;
+  title: string;
+  url: string | null;
+  publishedAt: Date | null;
+  capturedAt: Date;
+  views: number | null;
+  watchTimeSec: number | null;
+  impressions: number | null;
+  membersReached: number | null;
+  reactions: number | null;
+  comments: number | null;
+  reposts: number | null;
+  clicks: number | null;
+}
+
+/**
+ * LinkedIn's history laid over the merge (L3, item 21). LinkedIn's API only
+ * answers for recent posts; once a post is past that, its stored row can stop
+ * updating, come back emptied, or be missing. Each LinkedIn post then takes
+ * its newest weekly snapshot with numbers when that beats the row (see
+ * snapshotWins), and a post with snapshots but no row at all comes back from
+ * them. Measure and the monthly report both read this, so they agree.
+ */
+export function applyLinkedInSnapshots(posts: MergedPost[], rows: readonly LinkedInSnapshotRow[]): void {
+  const newest = newestSnapshots(rows);
+  if (!newest.size) return;
+  const numbers = (s: LinkedInSnapshotRow) => ({
+    views: s.views ?? 0,
+    likes: s.reactions ?? 0,
+    comments: s.comments ?? 0,
+    shares: s.reposts ?? 0,
+    reach: s.membersReached ?? 0,
+    impressions: s.impressions,
+    clicks: s.clicks,
+  });
+  const seen = new Set<string>();
+  for (const p of posts) {
+    if (!p.platformKey?.startsWith("linkedin:")) continue;
+    const id = p.platformKey.slice("linkedin:".length);
+    seen.add(id);
+    const s = newest.get(id);
+    if (!s || !snapshotWins({ views: p.views, impressions: p.impressions }, s)) continue;
+    const n = numbers(s);
+    Object.assign(p, n, { metricsUpdatedAt: s.capturedAt.toISOString() });
+    p.byPlatform = p.byPlatform.map((b) => (b.platform === "linkedin" ? { ...b, ...n } : b));
+  }
+  for (const [id, s] of newest) {
+    if (seen.has(id)) continue;
+    const n = numbers(s);
+    posts.push({
+      id: `lisnap:${id}`,
+      platformKey: `linkedin:${id}`,
+      mediaType: "video",
+      title: s.title,
+      publishedAt: (s.publishedAt ?? s.capturedAt).toISOString(),
+      thumbnailUrl: null,
+      url: s.url,
+      platforms: ["linkedin"],
+      ...n,
+      saves: 0,
+      follows: 0,
+      dms: null,
+      dmClicks: null,
+      totalWatchSec: s.watchTimeSec,
+      metricsUpdatedAt: s.capturedAt.toISOString(),
+      avgWatchSec: null,
+      durationSec: null,
+      byPlatform: [{ platform: "linkedin", accountId: s.socialAccountId, ...n, saves: null, avgWatchSec: null, totalWatchSec: s.watchTimeSec }],
+      lifetime: true,
+    });
+  }
 }

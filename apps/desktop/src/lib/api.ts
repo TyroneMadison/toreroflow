@@ -558,6 +558,8 @@ export interface UnseenReports {
 
 export interface ClientPost {
   id: string;
+  /** "platform:platformPostId", the post's identity (MergedPost.platformKey). */
+  platformKey?: string | null;
   /** video | image | carousel. Decides which board a post belongs on. */
   mediaType: string;
   title: string;

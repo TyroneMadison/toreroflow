@@ -371,4 +371,46 @@ console.log("buildReportData.check: dm-per-video checks passed");
   assert.equal((other.videos as Array<Record<string, unknown>>).some((v) => v.title === "Free starter guide"), false, "no LinkedIn video either");
   assert.equal(JSON.stringify(other).includes("LinkedIn"), false, "LinkedIn appears nowhere on another brand's report");
   console.log("buildReportData.check: linkedin checks passed");
+
+  /* ---- L3 items 23 and 24: footnotes and the top video by leads, Torerone only ---- */
+  const leads = {
+    pages: [
+      { id: "lp1", slug: "free-starter-guide", title: "Free starter guide", thumbUrl: "https://api.torerone.com/files/t.jpg" },
+      { id: "lp2", slug: "reel", title: "Reel", thumbUrl: null },
+    ],
+    leads: [
+      { pageId: "lp1", createdAt: new Date("2026-08-03T12:00:00Z"), source: "linkedin" },
+      { pageId: "lp1", createdAt: new Date("2026-08-04T12:00:00Z"), source: "linkedin" },
+      { pageId: "lp1", createdAt: new Date("2026-08-05T12:00:00Z"), source: "instagram" },
+      { pageId: "lp2", createdAt: new Date("2026-08-06T12:00:00Z"), source: "instagram" },
+      { pageId: "lp2", createdAt: new Date("2026-07-06T12:00:00Z"), source: "instagram" },
+      { pageId: "lp2", createdAt: new Date("2026-07-07T12:00:00Z"), source: "instagram" },
+    ],
+    visits: [{ pageId: "lp1", day: "2026-08-03", count: 40 }],
+  };
+  const withLeads = buildReportData({ clientName: "Torerone", businessName: "Torerone", accounts, posts: [liPost, igPost], ...range, leads });
+  const top = withLeads.topLead as Record<string, any>;
+  assert.deepEqual(
+    { eyebrow: top.eyebrow, title: top.title, thumb: top.thumb, leads: top.leads, leadsLabel: top.leadsLabel, rate: top.rate, rateLabel: top.rateLabel },
+    { eyebrow: "Top video by leads", title: "Free starter guide", thumb: "https://api.torerone.com/files/t.jpg", leads: "3", leadsLabel: "leads", rate: "7.5%", rateLabel: "of 40 landing page visits" },
+    "August's top video by leads leads the summary, with its conversion",
+  );
+  assert.deepEqual(top.sources, [{ label: "LinkedIn", value: "2", pct: 67 }, { label: "Instagram", value: "1", pct: 33 }], "where those leads came from (utm_source)");
+  const keys = Object.keys(withLeads);
+  assert.ok(keys.indexOf("topLead") < keys.indexOf("highlight"), "placed at the head of the summary");
+  const empty = buildReportData({ clientName: "Torerone", businessName: "Torerone", accounts, posts: [liPost, igPost], ...range, leads: { ...leads, leads: [] } }).topLead as Record<string, any>;
+  assert.equal(empty.eyebrow, "Top video by leads");
+  assert.match(empty.empty, /No landing page leads came in this period/, "a graceful empty state");
+  assert.ok((own.topLead as Record<string, any>).empty, "no lead data at all: the same empty state");
+
+  const fn = withLeads.footnotes as { title: string; items: Array<{ label: string; text: string }> };
+  assert.equal(fn.title, "How each platform counts");
+  assert.deepEqual(fn.items.map((i) => i.label), ["All platforms", "LinkedIn", "LinkedIn", "Instagram"], "labelled per platform on the report, LinkedIn first");
+  assert.match(fn.items[1]!.text, /at least 2 seconds.*3 seconds/);
+
+  const dud = buildReportData({ clientName: "Dud Rents", businessName: "Torerone", accounts, posts: [liPost, igPost], ...range, leads });
+  assert.equal("topLead" in dud, false, "no lead card on another brand's report");
+  assert.equal("footnotes" in dud, false, "no footnotes on another brand's report");
+  assert.deepEqual(dud, other, "another brand's report is exactly what it was");
+  console.log("buildReportData.check: L3 footnotes and top lead checks passed");
 }

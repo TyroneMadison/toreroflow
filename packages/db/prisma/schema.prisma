@@ -2799,6 +2799,44 @@ model LinkedInManualPost {
   @@index([clientId, status])
 }
 
+/// L3 (item 21, Torerone only): LinkedIn's numbers for one post, once a week,
+/// kept for good. LinkedIn's API only answers for recent posts, so Measure and
+/// the monthly report fall back to the newest of these rows that has numbers
+/// once the live read stops coming back. No foreign keys on purpose: the
+/// history outlives a removed target, so the title, link and date are copied in.
+model LinkedInMetricSnapshot {
+  id              String    @id @default(cuid())
+  clientId        String
+  socialAccountId String
+  postTargetId    String
+  /// The id on the target and the stored video row (the Measure key, linkedin:<id>).
+  platformPostId  String
+  /// The urn the analytics read used (urn:li:share / ugcPost / activity).
+  postUrn         String
+  title           String
+  url             String?
+  publishedAt     DateTime?
+  /// Monday (UTC) of the week this belongs to: one snapshot per post per week.
+  weekOf          DateTime  @db.Date
+  capturedAt      DateTime
+  views           Int?
+  /// Not reported for LinkedIn today (null); kept for the day it is.
+  watchTimeSec    Float?
+  impressions     Int?
+  membersReached  Int?
+  reactions       Int?
+  comments        Int?
+  reposts         Int?
+  clicks          Int?
+  /// Everything Zernio returned, as it came.
+  metrics         Json      @default("{}")
+  createdAt       DateTime  @default(now())
+
+  @@unique([postTargetId, weekOf])
+  @@index([clientId, capturedAt])
+  @@index([platformPostId, capturedAt])
+}
+
 /// L2: one form submit by a lead (the first one included). Attribution per touch.
 model LeadTouch {
   id              String      @id @default(cuid())

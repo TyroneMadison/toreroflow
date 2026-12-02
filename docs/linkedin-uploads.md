@@ -30,6 +30,20 @@ the same way.
 | Monthly report | LinkedIn has its own account card and videos on Torerone's report; every other brand's report drops LinkedIn entirely. |
 | Connected Accounts | Torerone's card has a read-only LinkedIn row: connected, personal profile, the Zernio profile it sits in, and the two grants that matter (uploads, analytics). No connect, reconnect or disconnect here: disconnecting would remove it at Zernio too. |
 
+## L3 additions (improvements 21 to 26, Torerone only)
+
+Sources, quoted with URLs: the L3 evidence file `sources.md`.
+
+| Piece | How |
+|-------|-----|
+| Post id at upload (21) | With `publishNow` Zernio answers with the post's own entries; a LinkedIn post that went up already carries its urn and link there, so the target keeps them from the upload itself. The confirm pass still fills them in otherwise. Posts made by hand carry their urn from J2's tagging. |
+| Weekly snapshot (21) | `LinkedInMetricSnapshot`: one row per LinkedIn post per week (Monday UTC, unique), with views, watch time (null: not reported), impressions, members reached, reactions, comments, reposts, clicks and Zernio's JSON. A pg-boss cron on the `linkedin` queue every Monday 05:00 UTC, plus one run five minutes after the worker starts (the backfill on deploy). A read that comes back empty never buries numbers already kept. LinkedIn's API stops giving member video plays a year after the post (Microsoft Learn) and LinkedIn's own pages say 180 to 400 days for some counts, so Measure and the monthly report fall back to the newest snapshot with numbers whenever it beats the stored row, and bring back a post whose row is gone. |
+| Lead funnel (22) | Measure, Torerone only: per landing page video, views per platform and in total (Measure's own posts), landing page visits (`LandingVisit`, page views), leads, leads per visit and leads per view. Ranked by leads (ties share a rank), every column sorts; a table on desktop and web, cards on phones. `GET /clients/:id/measure/funnel`. |
+| Footnotes (23) | The monthly report (Torerone only) ends its overview and its video breakdown with platform-labeled footnotes: LinkedIn's member video view (at least 2 seconds, like the app; 3 seconds is the company page API), impressions vs members reached, YouTube, Instagram and TikTok views. |
+| Top video by leads (24) | Torerone's report summary opens with the period's top video by leads: thumbnail, title, leads, leads per landing page visit, and where those leads came from (first-touch utm_source). Ties go to the better conversion, then more visits, then the title. A month without leads says so. |
+| Caption box (25) | Upload & Schedule: ticking LinkedIn opens its own caption box, filled with the caption and `https://torerone.com/v/<slug>?utm_source=linkedin&utm_medium=post&utm_campaign=<slug>`, a live preview (the box, then the hashtags) and a 3,000 counter. It posts exactly as written. The calendar video does not exist yet, so the slug is the one its page will get; scheduling makes the page (or moves the link if the slug was taken meanwhile). Note: Zernio suggests a first comment for links because LinkedIn may show posts with a link less; the box keeps the link in the caption as asked. |
+| Preflight (26) | Before anything is queued and again right before the upload (no Zernio call either way): MP4, MOV or AVI; H.264 video with AAC audio (or silent); 75 KB to 5 GB; 3 seconds to 10 minutes; 256 x 144 to 4096 x 2304; 1:2.4 to 2.4:1; 10 to 60 fps. ffprobe through `@toreroflow/media`. A file not on disk at schedule time is left to the upload-time check. |
+
 Out of scope: LinkedIn keyword triggers, comment replies and DMs (no Company
 Page). X uploads stay off.
 

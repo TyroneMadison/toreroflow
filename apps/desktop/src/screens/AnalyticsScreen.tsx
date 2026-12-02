@@ -24,6 +24,8 @@ import AnalyticsHero, { AnalyticsTabs } from "../components/analytics/AnalyticsH
 import { QueueCard, ReachCard } from "../components/analytics/AnalyticsPanels";
 import { fmt, fmtDate, fmtDay, fmtDur, gain, thumb } from "../components/analytics/fmt";
 import AnalyticsPhone from "../components/analytics/AnalyticsPhone";
+import LeadFunnel from "../components/analytics/LeadFunnel";
+import { isOwnBrand } from "@toreroflow/core";
 import { useIsPhone } from "../lib/phone";
 import { queueRows } from "../lib/queue";
 import { Empty, ErrorState, Loading } from "../components/states";
@@ -657,6 +659,7 @@ export default function AnalyticsScreen({ onOpenConnect }: { onOpenConnect?: () 
         reach={totalReach}
         prevReach={prevReach}
         posts={all}
+        funnelPosts={posts}
         chartPlatforms={activePlatforms}
         mostViewed={mostViewed}
         tiers={[tier1m, tier100k, tier10k]}
@@ -1177,6 +1180,9 @@ export default function AnalyticsScreen({ onOpenConnect }: { onOpenConnect?: () 
                 rangeLabel="30d"
               />
             </div>
+
+            {/* L3 (Torerone only): the lead funnel per landing page video. */}
+            {selectedClient && isOwnBrand(selectedClient.name) && <LeadFunnel clientId={selectedClient.id} posts={posts} />}
 
             <QueueCard posts={queue} loading={queueLoading} />
 

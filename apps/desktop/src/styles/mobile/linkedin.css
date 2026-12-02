@@ -11,4 +11,14 @@
   .mb-li-acts>.mb-btn{flex:1 1 140px;min-height:44px}
   .mb-li .mb-input{font-size:16px;min-height:48px}
   .mb-li-add{display:flex;align-items:center;min-height:44px;padding:0;border:0;background:none;color:var(--mb-muted);font:inherit;font-size:14px;text-align:left;text-decoration:underline}
+  /* L3: LinkedIn's own caption box in the schedule sheet. A 16px box, the
+     counter and preview wrap inside the fold at 360px. */
+  .mb-foldb>.liopts>.flabel:first-child{display:none}
+  .liopts .li-cap{width:100%;min-height:140px;font-size:16px;line-height:1.45}
+  .li-count{font-size:12.5px;color:var(--mb-muted)}
+  .li-count b{color:var(--mb-ink)}
+  .li-count.over,.li-count.over b{color:var(--c-bad)}
+  .li-prev{margin-top:10px;padding:10px 12px;border-radius:12px;border:0;background:var(--mb-raised);box-shadow:inset 0 0 0 1px var(--mb-hair)}
+  .li-prev-h{font-size:12px;color:var(--mb-muted);text-transform:none;letter-spacing:0;font-weight:650}
+  .li-prev-body{font-size:14px;max-height:240px}
 }

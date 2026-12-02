@@ -106,6 +106,14 @@ every route is 403 `torerone_only` for any other brand. Scheduling a video to
 LinkedIn goes through the normal schedule route with the LinkedIn account id.
 See docs/linkedin-uploads.md.
 
+L3 (Torerone only, read-only, 403 `torerone_only` for any other brand):
+`GET /clients/:id/linkedin/upload-check?assetId=` (the landing page link for
+LinkedIn's own caption box and the file preflight) and
+`GET /clients/:id/measure/funnel` (per landing page video: its platform post
+keys, landing page visits and leads). The schedule route takes an optional
+`linkedin: { caption, slug }` to post LinkedIn's own caption exactly as written;
+a caption linking `torerone.com/v/<slug>` makes the video's landing page.
+
 ## Way 1: the API (recommended)
 
 The whole workflow is four calls. `BOT` is the bot token.

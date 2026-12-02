@@ -24,7 +24,8 @@ import {
   linkedinVideoBlock,
   TORERONE_ONLY,
 } from "@toreroflow/core";
-import { probeDuration } from "@toreroflow/media";
+import { ensureCaptionLanding } from "./landingPages";
+import { linkedinFileProblems, probeDuration } from "@toreroflow/media";
 import { getPrisma, cancelByKey, enqueue } from "@toreroflow/db";
 import { enrichFieldsFrom, ZernioProvider } from "@toreroflow/publishers";
 import { env } from "../env";
@@ -160,6 +161,13 @@ export async function postRoutes(app: FastifyInstance): Promise<void> {
       }
       const block = linkedinVideoBlock({ kind: asset.kind, durationSec: asset.durationSec });
       if (block) return reply.status(400).send({ error: "does not fit LinkedIn", detail: block });
+      // L3 item 26: the file itself (container, codecs, size, length, frame size, shape, frame rate), before anything is queued.
+      // A file not on disk is left to the publish job, which checks again right before the upload (as the size check does).
+      const file = asset.kind === "video" && asset.storageKey && !asset.sourceDeletedAt ? nodePath.join(env.STORAGE_DIR, asset.storageKey) : null;
+      if (file && (await fs.access(file).then(() => true, () => false))) {
+        const problems = await linkedinFileProblems(file);
+        if (problems.length) return reply.status(400).send({ error: "does not fit LinkedIn", detail: problems.join(" "), reason: "linkedin_preflight" });
+      }
     }
 
     /*
@@ -398,9 +406,13 @@ export async function postRoutes(app: FastifyInstance): Promise<void> {
      */
     const tagLine = hashtags.map((h) => `#${h.replace(/^#/, "")}`).join(" ");
     const photo = asset.kind === "carousel";
+    // L3 item 25: LinkedIn's own box, posted exactly as typed (no caption block).
+    const linkedinCaption = body.linkedin ? decodeEscapes(body.linkedin.caption).trim() : null;
+    const captionOf = (platform: Platform): string =>
+      platform === "linkedin" && linkedinCaption !== null ? linkedinCaption : withBlock(captionOverride || captionFor(platform, draft));
     for (const { platform } of accounts) {
       if (platform !== "instagram" && platform !== "tiktok" && platform !== "linkedin") continue;
-      const words = [withBlock(captionOverride || captionFor(platform, draft)), tagLine].filter(Boolean).join("\n\n");
+      const words = [captionOf(platform), tagLine].filter(Boolean).join("\n\n");
       const problems = checkCaption(platform, words, { photo }).problems;
       if (problems.length) {
         return reply.status(400).send({ error: `caption too long for ${platform}`, detail: problems.join(" ") });
@@ -427,10 +439,7 @@ export async function postRoutes(app: FastifyInstance): Promise<void> {
           create: accounts.map(({ platform, account }) => ({
             socialAccountId: account!.id,
             platform,
-            caption:
-              platform === "youtube"
-                ? youtubeBody
-                : withBlock(captionOverride || captionFor(platform, draft)),
+            caption: platform === "youtube" ? youtubeBody : captionOf(platform),
             hashtags,
             scheduledAt,
             status: "scheduled",
@@ -463,6 +472,23 @@ export async function postRoutes(app: FastifyInstance): Promise<void> {
       },
       include: { targets: true },
     });
+
+    /*
+     * L3 item 25: the LinkedIn box links to the video's landing page, filled
+     * in before this calendar video existed. A link to a page that does not
+     * exist yet makes the page now (the same one-per-video page Workflows
+     * makes), before the publish job can run; if it came out under another
+     * slug, the caption's link moves to it. A link to a page that already
+     * exists is left as typed.
+     */
+    const liTarget = linkedinCaption !== null ? post.targets.find((t) => t.platform === "linkedin") : undefined;
+    if (liTarget && linkedinCaption) {
+      const fixed = await ensureCaptionLanding({ clientId: asset.clientId, postId: post.id, caption: linkedinCaption, createdById });
+      if (fixed !== linkedinCaption) {
+        liTarget.caption = fixed;
+        await prisma.postTarget.update({ where: { id: liTarget.id }, data: { caption: fixed } });
+      }
+    }
 
     // Queued alongside the rest below, not separately: a target with no job
     // is a post that silently never happens.

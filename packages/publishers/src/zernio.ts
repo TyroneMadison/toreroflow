@@ -238,6 +238,36 @@ export function externalPost(raw: unknown): ExternalPost | null {
   };
 }
 
+/** One platform of a Zernio post (PlatformTarget), as createPost and postStatus read it. */
+export interface PlatformEntry {
+  platform: string;
+  accountId: string | null;
+  status: string;
+  error: string | null;
+  url: string | null;
+  /** The platform's own id for the published post, e.g. a YouTube video id or a LinkedIn urn. */
+  platformPostId: string | null;
+}
+
+export function platformEntry(e: Record<string, unknown>): PlatformEntry {
+  // accountId arrives either as a bare id or as the populated account.
+  const acct = e.accountId;
+  const accountId =
+    typeof acct === "string"
+      ? acct
+      : typeof (acct as { _id?: unknown })?._id === "string"
+        ? (acct as { _id: string })._id
+        : null;
+  return {
+    platform: typeof e.platform === "string" ? e.platform : "unknown",
+    accountId,
+    status: typeof e.status === "string" ? e.status : "unknown",
+    error: typeof e.errorMessage === "string" ? e.errorMessage : typeof e.error === "string" ? e.error : null,
+    url: typeof e.platformPostUrl === "string" ? e.platformPostUrl : null,
+    platformPostId: typeof e.platformPostId === "string" ? e.platformPostId : null,
+  };
+}
+
 export interface HistoryWindow {
   fromDate: string;
   toDate: string;
@@ -865,6 +895,13 @@ export class ZernioProvider {
      * target from the post's own status either way.
      */
     platformResults?: Array<{ platform: string; status: string; error: string | null }>;
+    /**
+     * The post's per-platform entries as the answer carries them. With
+     * publishNow a platform that went up already has its own post id and link
+     * here (docs.zernio.com/posts/create-post), which is how a LinkedIn post's
+     * urn is kept at upload (L3) instead of waiting for the confirm pass.
+     */
+    platforms?: PlatformEntry[];
   }> {
     const body: Record<string, unknown> = {
       content: input.content,
@@ -885,7 +922,8 @@ export class ZernioProvider {
       body.timezone = input.timezone ?? "UTC";
     }
     const data = await this.request<Record<string, unknown>>("POST", "/posts", body);
-    const post = (data.post ?? data) as { _id?: string; id?: string };
+    const post = (data.post ?? data) as { _id?: string; id?: string; platforms?: unknown };
+    const entries = Array.isArray(post.platforms) ? (post.platforms as Array<Record<string, unknown>>).map(platformEntry) : [];
     const results = Array.isArray(data.platformResults)
       ? (data.platformResults as Array<Record<string, unknown>>).map((r) => ({
           platform: String(r.platform ?? ""),
@@ -896,6 +934,7 @@ export class ZernioProvider {
     return {
       remotePostId: post._id ?? post.id ?? "unknown",
       ...(results ? { platformResults: results } : {}),
+      ...(entries.length ? { platforms: entries } : {}),
     };
   }
 
@@ -934,15 +973,7 @@ export class ZernioProvider {
    */
   async postStatus(remotePostId: string): Promise<{
     status: string;
-    platforms: Array<{
-      platform: string;
-      accountId: string | null;
-      status: string;
-      error: string | null;
-      url: string | null;
-      /** The platform's own id for the published post, e.g. a YouTube video id. */
-      platformPostId: string | null;
-    }>;
+    platforms: PlatformEntry[];
   }> {
     const data = await this.request<Record<string, unknown>>(
       "GET",
@@ -954,29 +985,7 @@ export class ZernioProvider {
       : [];
     return {
       status: typeof post.status === "string" ? post.status : "unknown",
-      platforms: entries.map((e) => {
-        // accountId arrives either as a bare id or as the populated account.
-        const acct = e.accountId;
-        const accountId =
-          typeof acct === "string"
-            ? acct
-            : typeof (acct as { _id?: unknown })?._id === "string"
-              ? ((acct as { _id: string })._id)
-              : null;
-        return {
-          platform: typeof e.platform === "string" ? e.platform : "unknown",
-          accountId,
-          status: typeof e.status === "string" ? e.status : "unknown",
-          error:
-            typeof e.errorMessage === "string"
-              ? e.errorMessage
-              : typeof e.error === "string"
-                ? e.error
-                : null,
-          url: typeof e.platformPostUrl === "string" ? e.platformPostUrl : null,
-          platformPostId: typeof e.platformPostId === "string" ? e.platformPostId : null,
-        };
-      }),
+      platforms: entries.map(platformEntry),
     };
   }
 
