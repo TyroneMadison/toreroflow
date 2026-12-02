@@ -18,6 +18,8 @@ enum Platform {
   youtube
   snapchat
   facebook
+  /// Keyword triggers only (J1). Zernio calls it "twitter". Nothing publishes to X.
+  x
 }
 
 enum SocialAccountStatus {
@@ -539,6 +541,7 @@ model Post {
   idea               ContentIdea?        @relation(fields: [ideaId], references: [id], onDelete: SetNull)
   targets            PostTarget[]
   preflightOverrides PreflightOverride[]
+  dmAutomations      DmAutomation[]
 
   @@index([clientId, status])
   @@index([ideaId])
@@ -561,6 +564,10 @@ model PostTarget {
   status             PostTargetStatus @default(scheduled)
   remotePostId       String?
   remoteUrl          String?
+  /// The platform's own id for the published post (a YouTube video id, an
+  /// Instagram media id), from the provider's status once it went up. Keyword
+  /// triggers linked to this calendar video bind to it (J1).
+  platformPostId     String?
   error              String?
   publishedAt        DateTime?
   /// Failed posts screen: the operator removed the failure notice. The post
@@ -2417,16 +2424,40 @@ model DmAutomation {
   createdById       String?
   /// In the trash.
   deletedAt         DateTime?
+  /// Keyword triggers on more platforms (J1). The account's platform:
+  /// instagram | facebook | tiktok | youtube | x.
+  platform             String    @default("instagram")
+  /// What goes out: dm (a private message) | reply (a public comment reply).
+  /// X is dm, with a public reply when the DM cannot go.
+  delivery             String    @default("dm")
+  /// X: when the DM cannot be sent, post the public reply instead.
+  replyIfDmFails       Boolean   @default(false)
+  /// Add the linked video's landing page form link when the message has no {form_link}.
+  appendFormLink       Boolean   @default(true)
+  /// The calendar video this rule answers comments on. Null: every post (today's behaviour).
+  linkedPostId         String?
+  /// null (no video linked) | waiting (not published on this platform yet) | bound
+  bindStatus           String?
+  /// The platform's post id the rule is bound to, once the video published there.
+  boundPostId          String?
+  boundUrl             String?
+  /// Why it is not bound yet, in words for the screen.
+  bindError            String?
+  /// Reserved: a provider-side automation id. None is used today: the worker answers every comment itself (J1).
+  providerAutomationId String?
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
 
   client        Client            @relation(fields: [clientId], references: [id], onDelete: Cascade)
   socialAccount SocialAccount     @relation(fields: [socialAccountId], references: [id], onDelete: Cascade)
+  linkedPost    Post?             @relation(fields: [linkedPostId], references: [id], onDelete: SetNull)
   runs          DmAutomationRun[]
 
   @@unique([socialAccountId, testCode])
   @@index([clientId, deletedAt])
   @@index([socialAccountId, status])
+  @@index([linkedPostId])
+  @@index([platform, status])
 }
 
 /// One trigger event on a native account and what became of it: every comment

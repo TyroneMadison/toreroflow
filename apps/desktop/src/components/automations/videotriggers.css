@@ -1,0 +1,54 @@
+/* Video keyword triggers (J1, Torerone only), the approved v2 mockup
+   (mockup2_v2.html) on the F4 au- tokens: Step 1 the calendar's own cards,
+   Step 2 the rule entry, Step 3 what a commenter gets. Solid panels; coral
+   only on the selected card, switched-on platforms and the primary buttons.
+   Phone rules live in styles/mobile/videotriggers.css, inside the phone query. */
+
+.vt{display:flex;flex-direction:column;gap:12px;margin-bottom:18px;min-width:0}
+.vt-head{display:flex;align-items:center;gap:10px}
+.vt-head h2{margin:0;font-size:17px;font-weight:700}
+.vt-grid{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr) minmax(0,.85fr);gap:14px;align-items:start}
+.vt-grid.one{grid-template-columns:minmax(0,1fr)}
+@media (max-width:1320px){.vt-grid{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.vt-grid>.vt-step:first-child{grid-column:1/-1}.vt-grid.one{grid-template-columns:minmax(0,1fr)}}
+.vt-step{display:flex;flex-direction:column;gap:12px}
+.vt-k{font-size:11px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:var(--text-3)}
+.vt-h{margin:-8px 0 0;font-size:15px;font-weight:650}
+.vt-tools{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.vt-tools .cnt{font-variant-numeric:tabular-nums;opacity:.7;margin-left:2px}
+.vt-search{flex:1;min-width:180px}
+
+/* Step 1: the calendar cards, as the calendar draws them */
+.vt-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:10px;max-height:560px;overflow:auto;padding:4px;margin:-4px}
+.vt-pick{position:relative;border-radius:12px;outline:none}
+.vt-pick:focus-visible{box-shadow:0 0 0 2px var(--text)}
+.vt-pick .ev .evthumb{height:96px}
+.vt-pick.on .ev{box-shadow:0 0 0 2px #FA614B,0 0 0 5px rgba(250,97,75,.22)}
+.vt-sel{position:absolute;top:8px;right:8px;height:20px;padding:0 8px;border-radius:999px;background:#FA614B;color:var(--on-accent,#fff);font-size:10.5px;font-weight:800;display:inline-flex;align-items:center;pointer-events:none}
+.vt-chosen .vt-pick{max-width:280px}
+
+/* Step 2: the rule entry */
+.vt-chips{display:flex;flex-wrap:wrap;gap:6px}
+.vt-chip{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 12px 0 8px;border-radius:999px;background:var(--ibx-p2);box-shadow:var(--ibx-ring);font-size:12.5px;font-weight:600;color:var(--text-2);cursor:pointer}
+.vt-chip.on{background:rgba(250,97,75,.14);box-shadow:inset 0 0 0 1px rgba(250,97,75,.6);color:var(--text)}
+.vt-chip:disabled{opacity:.45;cursor:not-allowed}
+.vt-notes{margin:2px 0 0;padding:0;list-style:none;display:flex;flex-direction:column;gap:4px;font-size:11.5px;line-height:1.4;color:var(--text-3)}
+.vt-notes .warn{color:var(--ibx-warn)}
+.vt-copyrow{display:flex;gap:8px;align-items:center;min-width:0}
+.vt-url{flex:1;min-width:0;text-overflow:ellipsis}
+.vt-copy{flex:none;min-width:84px}
+.vt-nolink{flex:1;font-size:12.5px;color:var(--text-3);padding:9px 12px;border-radius:12px;background:var(--ibx-p2);box-shadow:var(--ibx-ring)}
+.vt-save{display:flex;align-items:center;justify-content:space-between;gap:10px;padding-top:2px}
+
+/* Step 3: the commenter's view (a phone, dark in both themes) */
+.vt-phone{background:#000;border-radius:24px;box-shadow:inset 0 0 0 4px #1e1e26;padding:16px;display:flex;flex-direction:column;gap:10px;color:#fff}
+.vt-ph-h{display:flex;gap:10px;align-items:center;padding-bottom:10px;border-bottom:1px solid rgba(255,255,255,.1)}
+.vt-av{width:32px;height:32px;border-radius:50%;background:#26262e;color:#fff;display:grid;place-items:center;font-weight:800;flex:none}
+.vt-ph-h b{display:block;font-size:13px}
+.vt-ph-h small{font-size:11px;color:rgba(255,255,255,.55)}
+.vt-cmt{background:#0e0e13;border-radius:12px;padding:9px 11px;font-size:12px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.12)}
+.vt-cmt small{display:block;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:rgba(255,255,255,.55);margin-bottom:3px}
+.vt-bubble{background:#121218;border-radius:16px 16px 16px 4px;padding:11px 13px;font-size:12.5px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;box-shadow:inset 0 0 0 1px rgba(255,255,255,.14)}
+.vt-cap{margin:0;font-size:11px;color:rgba(255,255,255,.55)}
+.vt-results{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:6px;font-size:12.5px;line-height:1.45;overflow-wrap:anywhere}
+.vt-results .no,.vt-results .muted{color:var(--text-3)}
+@media (prefers-reduced-motion:reduce){.vt-pick .ev{transition:none}}

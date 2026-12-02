@@ -212,3 +212,20 @@ export class YouTubeProvider {
     return { channelId, channelTitle: title, videos };
   }
 }
+
+/**
+ * A public reply under a YouTube comment: comments.insert with
+ * snippet.parentId, scope youtube.force-ssl, 50 quota units
+ * (https://developers.google.com/youtube/v3/docs/comments/insert). The
+ * keyword triggers' fallback when Zernio cannot post the reply (J1).
+ */
+export async function ytCommentReply(accessToken: string, parentId: string, text: string): Promise<{ id: string | null }> {
+  const res = await fetch("https://www.googleapis.com/youtube/v3/comments?part=snippet", {
+    method: "POST",
+    headers: { authorization: `Bearer ${accessToken}`, "content-type": "application/json" },
+    body: JSON.stringify({ snippet: { parentId, textOriginal: text } }),
+  });
+  const data = (await res.json().catch(() => null)) as { id?: string; error?: { message?: string } } | null;
+  if (!res.ok) throw new Error(`YouTube comments.insert failed (${res.status}): ${data?.error?.message ?? "no detail"}`);
+  return { id: data?.id ?? null };
+}

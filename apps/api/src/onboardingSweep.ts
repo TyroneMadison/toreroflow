@@ -1,7 +1,7 @@
 import type { FastifyBaseLogger } from "fastify";
-import { PLATFORMS, type Platform, fieldsToUpdate, mergeHandles, readWelcomeReply, type WelcomeReply } from "@toreroflow/core";
+import { PLATFORMS, type Platform, fieldsToUpdate, isOwnBrand, mergeHandles, readWelcomeReply, type WelcomeReply } from "@toreroflow/core";
 import { getPrisma, enqueue, rehomeTargets } from "@toreroflow/db";
-import { ZernioProvider } from "@toreroflow/publishers";
+import { fromZernioPlatform, ZernioProvider } from "@toreroflow/publishers";
 import { NetlifyPublisher } from "./reports/netlify";
 import { env } from "./env";
 
@@ -30,14 +30,22 @@ export const WELCOME_FORM = "client-welcome";
  */
 export async function importProviderAccounts(
   zernio: ZernioProvider,
-  client: { id: string; providerProfileId: string },
+  client: { id: string; providerProfileId: string; name?: string | null },
 ): Promise<{ seen: number; created: number }> {
   const prisma = getPrisma();
   const remote = await zernio.accountsForProfile(client.providerProfileId);
-  const valid = remote.filter((a) => (PLATFORMS as readonly string[]).includes(a.platform));
+  /*
+   * X ("twitter" at Zernio) came in with keyword triggers (J1) and is
+   * Torerone only: on any other brand it is skipped, exactly as before.
+   */
+  const own = isOwnBrand(client.name);
+  const valid = remote.filter((a) => {
+    const p = fromZernioPlatform(a.platform);
+    return (PLATFORMS as readonly string[]).includes(p) && (own || p !== "x");
+  });
   let created = 0;
   for (const a of valid) {
-    const platform = a.platform as Platform;
+    const platform = fromZernioPlatform(a.platform) as Platform;
     const profileData = a.metadata?.profileData;
     const handle = profileData?.username ?? a.username ?? a.displayName ?? a.name ?? a.platform;
     const avatarUrl = profileData?.profilePicture ?? null;
@@ -275,6 +283,7 @@ export function startOnboardingSweep(log: FastifyBaseLogger): void {
           const result = await importProviderAccounts(zernio, {
             id: client.id,
             providerProfileId: client.providerProfileId!,
+            name: client.name,
           });
           if (result.created > 0) {
             created += result.created;

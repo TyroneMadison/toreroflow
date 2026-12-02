@@ -146,6 +146,10 @@ export async function postRoutes(app: FastifyInstance): Promise<void> {
           : `not connected: ${missing.map((a) => a.platform).join(", ")}`,
       });
     }
+    // X accounts exist for keyword triggers (J1); nothing posts to X from the calendar.
+    if (accounts.some((a) => a.platform === "x")) {
+      return reply.status(400).send({ error: "Toreroflow does not post to X from the calendar.", reason: "not_a_publish_platform" });
+    }
 
     /*
      * A file the provider will refuse, refused here instead.

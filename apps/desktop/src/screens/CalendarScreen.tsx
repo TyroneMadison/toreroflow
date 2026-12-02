@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent as RDragEvent } from "react";
 import BestTimes from "../components/BestTimes";
-import Pf from "../components/Pf";
 import { useToast } from "../components/Toasts";
 import { api, fileUrl, type ClientPost, type PostTargetInfo } from "../lib/api";
 import { scheduleTimeError } from "@toreroflow/core";
 import { holidayFor } from "../lib/holidays";
-import { PF_ID, PLATFORM_LABELS } from "../lib/platforms";
-import { POST_STATUS, type PostStatus, type StatusMeta } from "../lib/postStatus";
+import { PLATFORM_LABELS } from "../lib/platforms";
+import Pf from "../components/Pf";
+import { POST_STATUS, type PostStatus } from "../lib/postStatus";
+import { CalendarEventCard, CalendarPhoneCardBody, carouselMark, fmtTime, kindCls, kindTag, platformName, PlatformIcons, StatusDot, StatusIcon } from "../components/CalendarCard";
 import {
   dragMoves,
   groupByPost,
@@ -38,65 +39,11 @@ const MONTHS = [
   "July", "August", "September", "October", "November", "December",
 ];
 
-const ICON_HREF: Record<StatusMeta["icon"], string> = {
-  lock: "#i-lock",
-  unlock: "#i-unlock",
-  alert: "#i-alert",
-};
-
-/**
- * The status dot, in every view and in the legend.
- *
- * Colour is never the only carrier: the label goes to screen readers here,
- * and the card's `title` says it in plain words for everyone else.
- */
-function StatusDot({ status, decorative }: { status: PostStatus; decorative?: boolean }) {
-  const meta = POST_STATUS[status];
-  const cls = `stdot st-${status}${meta.pulses ? " pulse" : ""}`;
-  // In the legend the words sit right beside it, so announcing the label
-  // again would just read the status twice.
-  if (decorative) return <span className={cls} aria-hidden="true" />;
-  return <span className={cls} role="img" aria-label={meta.label} />;
-}
-
-/** Padlock, open padlock or warning triangle, following the drag rule. */
-function StatusIcon({ status }: { status: PostStatus }) {
-  return (
-    <svg className={`sticon st-${status}`} aria-hidden="true">
-      <use href={ICON_HREF[POST_STATUS[status].icon]} />
-    </svg>
-  );
-}
-
-const platformName = (t: PostTargetInfo) =>
-  `${PLATFORM_LABELS[t.platform]}${t.accountHandle ? ` @${t.accountHandle.replace(/^@/, "")}` : ""}`;
-
 /** "TikTok and Instagram", for toasts. */
 const platformList = (ts: PostTargetInfo[]) => {
   const names = [...new Set(ts.map((t) => PLATFORM_LABELS[t.platform]))];
   return names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : (names[0] ?? "");
 };
-
-/**
- * One tile per platform the post goes to, each marked with where that
- * platform stands: a check once posted, red when it failed, a pulse while it
- * goes out. Colour is never the only carrier: each tile names its platform,
- * status and time to screen readers and on hover.
- */
-function PlatformIcons({ group }: { group: PostGroup }) {
-  return (
-    <span className="pfstrip">
-      {group.targets.map((t) => {
-        const words = `${platformName(t)}: ${POST_STATUS[t.status].label}, ${targetTime(t, group.lead)}${t.trial ? ", trial reel" : ""}`;
-        return (
-          <span key={t.id} className={`pfmark st-${t.status}${t.trial ? " trial" : ""}`} role="img" aria-label={words} title={words}>
-            <Pf p={PF_ID[t.platform]} size="sm" />
-          </span>
-        );
-      })}
-    </span>
-  );
-}
 
 const startOfDay = (d: Date): Date => {
   const x = new Date(d);
@@ -151,9 +98,6 @@ function PauseToggle({ brand, paused, busy, onToggle }: { brand: string; paused:
     </button>
   );
 }
-
-const fmtTime = (iso: string): string =>
-  new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
 export default function CalendarScreen({ onNewPost }: CalendarScreenProps) {
   const { selectedClient } = useAppState();
@@ -499,25 +443,6 @@ export default function CalendarScreen({ onNewPost }: CalendarScreenProps) {
       ? { outline: "1.5px dashed rgba(250,97,75,.7)", outlineOffset: -2, borderRadius: 12 }
       : undefined;
 
-  /*
-   * Drive auto-post wins over a plain trial reel: the trial look, in violet.
-   * Drive is a whole post. The trial look needs every platform to be a trial,
-   * so a reel that is a trial only on Instagram does not dress its TikTok as
-   * one; the Instagram tile carries the teal ring instead.
-   */
-  const kindCls = (g: PostGroup) =>
-    g.targets.some((t) => t.drive) ? " trial drive" : g.targets.every((t) => t.trial) ? " trial" : "";
-  const kindTag = (g: PostGroup) => {
-    const drive = g.targets.some((t) => t.drive);
-    return drive || g.targets.some((t) => t.trial) ? <span className="trialtag">{drive ? "Drive" : "Trial reel"}</span> : null;
-  };
-  const carouselMark = (g: PostGroup) =>
-    g.lead.assetKind === "carousel" && (
-      <span className="qcarousel" title="A carousel of images">
-        ▤ {g.lead.slideCount || ""}
-      </span>
-    );
-
   /** Plain words for the hover, since the dot, the tiles and the padlock are shapes. One line per platform. */
   const evTitle = (g: PostGroup): string => {
     const t = g.lead;
@@ -538,38 +463,17 @@ export default function CalendarScreen({ onNewPost }: CalendarScreenProps) {
     return [`${kind}${t.assetName}`, ...lines, ...(isHeld(g) ? ["Held: uploads paused"] : []), how].join("\n");
   };
 
-  const renderEvent = (g: PostGroup) => {
-    const thumb = fileUrl(g.lead.thumbUrl);
-    const status = groupStatus(g);
-    const movable = groupMovable(g);
-    const others = otherTimes(g);
-    return (
-      <div
-        className={`ev st-${status}${isHeld(g) ? " held" : ""}${kindCls(g)}`}
-        key={g.postId}
-        title={evTitle(g)}
-        draggable={movable}
-        onDragStart={(e) => e.dataTransfer.setData("text/post", g.postId)}
-        onClick={() => openCard(g)}
-        style={{ cursor: movable ? "grab" : "pointer" }}
-      >
-        <div className="t1">
-          <StatusDot status={status} />
-          <span className="evwhen">{`${fmtTime(g.lead.scheduledAt!)} · ${POST_STATUS[status].label}`}</span>
-          <StatusIcon status={status} />
-        </div>
-        <PlatformIcons group={g} />
-        {others.length > 0 && <div className="evtimes">{others.join(" · ")}</div>}
-        {isHeld(g) && heldBadge}
-        {kindTag(g)}
-        <div className="t2">
-          {carouselMark(g)}
-          {g.lead.assetName}
-        </div>
-        {thumb && <div className="evthumb" style={{ background: `url(${thumb}) center/cover` }} />}
-      </div>
-    );
-  };
+  const renderEvent = (g: PostGroup) => (
+    <CalendarEventCard
+      key={g.postId}
+      group={g}
+      held={isHeld(g)}
+      title={evTitle(g)}
+      draggable={groupMovable(g)}
+      onDragStart={(e) => e.dataTransfer.setData("text/post", g.postId)}
+      onClick={() => openCard(g)}
+    />
+  );
 
   /* month grid cells: leading blanks + days */
   const monthCells: Array<Date | null> = [];
@@ -688,18 +592,9 @@ export default function CalendarScreen({ onNewPost }: CalendarScreenProps) {
       step(dx < 0 ? 1 : -1);
     };
     const card = (g: PostGroup) => {
-      const status = groupStatus(g);
       const failed = g.targets.find((t) => t.status === "failed");
-      const reconnect = g.targets.some((t) => t.status === "failed" && /token|auth|expired|reconnect|permission|signed out/i.test(t.error ?? ""));
-      const lead = g.lead;
-      const leadTime = lead.scheduledAt ? new Date(lead.scheduledAt).getTime() : 0;
-      const others = g.targets.filter((t) => t.scheduledAt && new Date(t.scheduledAt).getTime() !== leadTime);
       const drive = g.targets.some((t) => t.drive);
       const trial = g.targets.every((t) => t.trial);
-      const carousel = lead.assetKind === "carousel";
-      const thumb = fileUrl(lead.thumbUrl);
-      const handles = [...new Set(g.targets.map((t) => t.accountHandle).filter(Boolean))] as string[];
-      const sameAll = others.length === 0;
       const tone = failed ? " failed" : isHeld(g) ? " held" : drive ? " drive" : trial ? " trial" : "";
       return (
         <SwipeRow
@@ -729,52 +624,11 @@ export default function CalendarScreen({ onNewPost }: CalendarScreenProps) {
               }
             }}
           >
-            <span className={`mb-thumb${carousel ? " stack" : ""}`}>
-              {thumb && <img src={thumb} alt="" />}
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <use href={carousel ? "#i-layers" : "#i-play"} />
-              </svg>
-              {carousel && lead.slideCount > 0 && <span className="mb-dur">{lead.slideCount}</span>}
-            </span>
-            <span className="mb-pb">
-              <span className="mb-pt">
-                <b>{lead.assetName}</b>
-                <span className="mb-ptime">{lead.scheduledAt ? fmtTime(lead.scheduledAt).replace(/\s?[AP]M$/i, "") : ""}</span>
-              </span>
-              <span className="mb-pfs">
-                {g.targets.map((t) => (
-                  <span
-                    key={t.id}
-                    className={`mb-pfm ${t.status}${t.trial ? " trial" : ""}`}
-                    role="img"
-                    aria-label={`${platformName(t)}: ${POST_STATUS[t.status].label}, ${targetTime(t, lead)}`}
-                  >
-                    <Pf p={PF_ID[t.platform]} size="sm" />
-                  </span>
-                ))}
-                {drive && (
-                  <span className="mb-pill drive nodot">
-                    <svg viewBox="0 0 24 24" aria-hidden="true">
-                      <use href="#i-drive" />
-                    </svg>
-                    Drive
-                  </span>
-                )}
-                {!drive && g.targets.some((t) => t.trial) && <span className="mb-pill trial nodot">Trial reel</span>}
-                {carousel && <span className="mb-pill nodot">Carousel{lead.slideCount ? `, ${lead.slideCount} slides` : ""}</span>}
-                {isHeld(g) && <span className="mb-pill paused nodot">Paused</span>}
-                {others.length > 0 && !failed && (
-                  <span className="mb-times inline">
-                    {others.map((t) => `${PLATFORM_LABELS[t.platform]} at ${fmtTime(t.scheduledAt!)}`).join(", ")}
-                  </span>
-                )}
-              </span>
-              {failed ? (
-                <span className="mb-fail">
-                  <span className="mb-failtxt">
-                    {PLATFORM_LABELS[failed.platform]}: {failed.error ?? "did not post"}
-                  </span>
-                  {reconnect ? (
+            <CalendarPhoneCardBody
+              group={g}
+              held={isHeld(g)}
+              failAction={(failed, reconnect) => (
+reconnect ? (
                     <button
                       type="button"
                       className="mb-btn sm mb-retry"
@@ -797,20 +651,9 @@ export default function CalendarScreen({ onNewPost }: CalendarScreenProps) {
                     >
                       {retrying === failed.id ? "Retrying" : "Retry"}
                     </button>
-                  )}
-                </span>
-              ) : (
-                <span className="mb-times">
-                  {drive && handles.length
-                    ? handles.map((h) => `@${h.replace(/^@/, "")}`).join(" and ")
-                    : sameAll && g.targets.length > 1
-                      ? `${g.targets.length === 2 ? "Both" : g.targets.length === 3 ? "All three" : `All ${g.targets.length}`} at ${fmtTime(lead.scheduledAt!)}. ${POST_STATUS[status].label}${groupMovable(g) ? ", can move." : "."}`
-                      : others.length
-                        ? ""
-                        : `${POST_STATUS[status].label}${groupMovable(g) ? ", can move." : "."}`}
-                </span>
+                  )
               )}
-            </span>
+            />
           </div>
         </SwipeRow>
       );

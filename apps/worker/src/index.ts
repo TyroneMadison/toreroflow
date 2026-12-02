@@ -44,6 +44,8 @@ import { syncYouTubeAnalytics } from "./youtubeAnalytics";
 import { syncDmStats } from "./dmStats";
 import { runDmJob, syncAll as syncDms, type DmJob } from "./dm";
 import { drainAutomations } from "./automations";
+import { pollCommentTriggers } from "./commentTriggers";
+import { rebindWaiting } from "@toreroflow/db";
 import { aiTick, draftThread } from "./aiReplies";
 import { sweepYouTubeEnrichment } from "./youtubeEnrich";
 import { sweepThumbnailTests } from "./abThumbs";
@@ -1262,6 +1264,21 @@ setInterval(() => {
       draining = false;
     });
 }, 60_000).unref();
+
+// Keyword triggers (J1, Torerone only): linked rules bound to their video once
+// it is up (whatever road it took), then X, TikTok and YouTube comments read
+// through Zernio and answered once each. Every 2 minutes, one pass at a time.
+let triggering = false;
+setInterval(() => {
+  if (triggering) return;
+  triggering = true;
+  void rebindWaiting(prisma, zernio)
+    .then(() => pollCommentTriggers(zernio))
+    .catch((e: unknown) => console.error("[comment-triggers]", e instanceof Error ? e.message : e))
+    .finally(() => {
+      triggering = false;
+    });
+}, 2 * 60_000).unref();
 
 // AI replies (F5): autopilot sends that are due, then drafts for chats that
 // went quiet, every 15 seconds, one beat at a time. Nothing runs for an

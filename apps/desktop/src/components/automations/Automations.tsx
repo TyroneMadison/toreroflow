@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { DM_TEMPLATE_INFO, DM_TRIGGERS, type DmRunView, type DmTemplate, type DmTrigger } from "@toreroflow/core";
+import { DM_TEMPLATE_INFO, DM_TRIGGERS, entryLabel, isNewTriggerPlatform, isOwnBrand, TRIGGER_PLATFORM_ORDER, type DmRunView, type DmTemplate, type DmTrigger, type TriggerLinkView, type TriggerView } from "@toreroflow/core";
 import Pf from "../Pf";
 import Modal from "../../modals/Modal";
 import { Sheet } from "../analytics/phoneBits";
@@ -33,6 +33,7 @@ import {
 } from "../../lib/automations";
 import { useAppState } from "../../state/AppState";
 import AutomationEditor from "./AutomationEditor";
+import VideoTriggers from "./VideoTriggers";
 import { Acct, ConnectLine, CouldNotLoad, Dialog, Dot, I, RunRow, Skeleton, Spark, Switch } from "./parts";
 
 /**
@@ -68,6 +69,11 @@ export default function Automations({ client }: { client: ClientSummary }) {
   const [basicOpen, setBasicOpen] = useState(false);
   const [runs, setRuns] = useState<{ runs: DmRunView[]; total: number } | null>(null);
   const [allRuns, setAllRuns] = useState(false);
+  // Torerone only (J1): video keyword triggers and the TikTok, YouTube and X rules beside the Instagram ones.
+  const own = isOwnBrand(client.name);
+  const [trig, setTrig] = useState<{ rules: TriggerView[]; links: Record<string, TriggerLinkView> } | null>(null);
+  const [videoSel, setVideoSel] = useState<string | null>(null);
+  const vtRef = useRef<HTMLDivElement>(null);
   const hideKey = `tf-au-zernio-notice:${client.id}`;
   const [hideZernio, setHideZernio] = useState(() => sessionStorage.getItem(hideKey) === "1");
   const zernioGroup = useRef<HTMLDivElement>(null);
@@ -75,13 +81,14 @@ export default function Automations({ client }: { client: ClientSummary }) {
   const load = useCallback(async () => {
     try {
       const r = await api.get<AutomationsList>(`/clients/${client.id}/dm/automations${trash ? "?trash=1" : ""}`);
+      if (own) setTrig(await api.get<{ rules: TriggerView[]; links: Record<string, TriggerLinkView> }>(`/clients/${client.id}/triggers${trash ? "?trash=1" : ""}`).catch(() => null));
       setData(r);
       setErr(null);
       setLastLoaded(new Date());
     } catch (e) {
       setErr(e instanceof Error ? e.message : "could not load automations");
     }
-  }, [client.id, trash]);
+  }, [client.id, trash, own]);
   useEffect(() => {
     setData(null);
     setErr(null);
@@ -105,7 +112,7 @@ export default function Automations({ client }: { client: ClientSummary }) {
     };
   }, [client.id, allRuns, isPhone, item, trash, data]);
 
-  const rows: AutoRow[] = useMemo(() => (data ? [...data.automations, ...(trash ? [] : data.campaigns)] : []), [data, trash]);
+  const rows: AutoRow[] = useMemo(() => (data ? [...data.automations, ...(own ? (trig?.rules ?? []) : []), ...(trash ? [] : data.campaigns)] : []), [data, trash, own, trig]);
   const shown = useMemo(() => sortRows(rows.filter((r) => matchesFilters(r, filters)), sort), [rows, filters, sort]);
   const groups = useMemo(() => groupRows(shown), [shown]);
   const counts = useMemo(() => {
@@ -161,13 +168,19 @@ export default function Automations({ client }: { client: ClientSummary }) {
 
   if (item) return <AutomationEditor client={client} id={item} />;
 
-  const open = (r: AutoRow) => (r.source === "native" ? navigatePath(automationPath(r.id)) : setLeadsFor(r));
+  const isTrigger = (r: AutoRow) => r.source === "native" && isNewTriggerPlatform(r.platform);
+  const showVideo = (postId: string | null) => {
+    setVideoSel(postId);
+    window.requestAnimationFrame(() => vtRef.current?.scrollIntoView({ block: "start", behavior: "smooth" }));
+  };
+  const open = (r: AutoRow) => (isTrigger(r) ? showVideo(trig?.links[r.id]?.postId ?? null) : r.source === "native" ? navigatePath(automationPath(r.id)) : setLeadsFor(r));
+  const base = (r: AutoRow) => (isTrigger(r) ? "triggers" : "dm/automations");
 
   const toggle = async (r: AutoRow, on: boolean) => {
     try {
       if (r.source === "zernio") await api.patch(`/clients/${client.id}/dm-campaigns/${r.id}`, { isActive: on });
       else if (r.status === "draft") return open(r);
-      else await api.post(`/clients/${client.id}/dm/automations/${r.id}/status`, { status: on ? "live" : "paused" });
+      else await api.post(`/clients/${client.id}/${base(r)}/${r.id}/status`, { status: on ? "live" : "paused" });
       await load();
     } catch (e) {
       toast.fail(`Could not ${on ? "turn on" : "turn off"} ${r.name}`, e);
@@ -183,11 +196,11 @@ export default function Automations({ client }: { client: ClientSummary }) {
   };
   const remove = async (r: AutoRow) => {
     try {
-      await api.del(`/clients/${client.id}/dm/automations/${r.id}`);
+      await api.del(`/clients/${client.id}/${base(r)}/${r.id}`);
       await load();
       toast.success(`${r.name} is in the trash.`, {
         label: "Undo",
-        run: () => void api.post(`/clients/${client.id}/dm/automations/${r.id}/restore`).then(load),
+        run: () => void api.post(`/clients/${client.id}/${base(r)}/${r.id}/restore`).then(load),
       });
     } catch (e) {
       toast.fail("Could not delete it", e);
@@ -195,7 +208,7 @@ export default function Automations({ client }: { client: ClientSummary }) {
   };
   const restore = async (r: AutoRow) => {
     try {
-      await api.post(`/clients/${client.id}/dm/automations/${r.id}/restore`);
+      await api.post(`/clients/${client.id}/${base(r)}/${r.id}/restore`);
       await load();
       toast.success(`${r.name} is back, turned off.`);
     } catch (e) {
@@ -265,6 +278,13 @@ export default function Automations({ client }: { client: ClientSummary }) {
     }
     if (trash) return [{ icon: "i-refresh", label: "Restore", run: () => void restore(r) }];
     const st = rowState(r);
+    if (isTrigger(r)) {
+      return [
+        { icon: "i-pencil", label: "Edit", sub: "Its video keyword trigger", run: () => open(r) },
+        ...(st !== "draft" ? [{ icon: "i-bolt", label: st === "live" ? "Live" : "Off", sub: st === "live" ? "Replying to new comments" : "Not replying", run: () => void toggle(r, st !== "live"), toggle: st === "live" }] : []),
+        { icon: "i-trash", label: "Delete", run: () => void remove(r), bad: true },
+      ];
+    }
     return [
       { icon: "i-pencil", label: st === "draft" ? "Finish" : "Edit", run: () => open(r) },
       ...(st !== "draft"
@@ -448,6 +468,22 @@ export default function Automations({ client }: { client: ClientSummary }) {
           })}
         </div>
       </div>
+      {own && (
+        <div className={isPhone ? "mb-field" : undefined}>
+          <div className={isPhone ? "mb-flab" : "flab"}>Platform</div>
+          <div className={isPhone ? "au-wchips" : "ibx-chips"}>
+            {TRIGGER_PLATFORM_ORDER.map((p) => {
+              const on = filters.platforms.includes(p);
+              return (
+                <button key={p} type="button" aria-pressed={on} className={`ibx-chip${on ? " on" : ""}`} onClick={() => setFilters((f) => ({ ...f, platforms: on ? f.platforms.filter((x) => x !== p) : [...f.platforms, p] }))} data-testid={`automations.platform.${p}`}>
+                  <Pf p={PF_ID[p]} size="xs" />
+                  {entryLabel(p)}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
       {(isPhone || accounts.length > 1) && (
         <div className={isPhone ? "mb-field" : undefined}>
           <div className={isPhone ? "mb-flab" : "flab"}>Account</div>
@@ -481,7 +517,7 @@ export default function Automations({ client }: { client: ClientSummary }) {
       )}
     </>
   );
-  const nFilters = filters.triggers.length + (filters.accountId ? 1 : 0) + (filters.folder ? 1 : 0);
+  const nFilters = filters.triggers.length + (filters.accountId ? 1 : 0) + (filters.folder ? 1 : 0) + filters.platforms.length;
 
   const zernioLeads = leadsFor && <Leads clientId={client.id} row={leadsFor} phone={isPhone} onClose={() => setLeadsFor(null)} />;
   const dialogs = (
@@ -553,6 +589,11 @@ export default function Automations({ client }: { client: ClientSummary }) {
           </button>
         </div>
         {notices}
+        {own && !trash && (
+          <div ref={vtRef}>
+            <VideoTriggers client={client} selected={videoSel} onSelect={setVideoSel} />
+          </div>
+        )}
         {empty ? (
           emptyState
         ) : (
@@ -705,6 +746,11 @@ export default function Automations({ client }: { client: ClientSummary }) {
   return (
     <div className={wrap} data-testid="automations" data-state={empty ? "empty" : "ready"}>
       {notices}
+      {own && !trash && (
+          <div ref={vtRef}>
+            <VideoTriggers client={client} selected={videoSel} onSelect={setVideoSel} />
+          </div>
+        )}
       {empty ? (
         emptyState
       ) : (

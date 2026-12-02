@@ -77,6 +77,13 @@ export const dmAutomationConfigSchema = z.object({
   followersOnly: z.boolean(),
   trackLinks: z.boolean(),
   alsoDmKeyword: z.boolean(),
+  /** X only: when the DM cannot be sent, post the public reply instead. */
+  replyIfDmFails: z.boolean(),
+  /**
+   * Linked to a calendar video with a landing page: add its form link at the
+   * end when the message has no {form_link}. Does nothing for unlinked rules.
+   */
+  appendFormLink: z.boolean(),
 });
 export type DmAutomationConfig = z.infer<typeof dmAutomationConfigSchema>;
 
@@ -93,6 +100,7 @@ export const dmAutomationPatchSchema = dmAutomationConfigSchema
     /** Another account: only while it was never published (its counts belong to the account it ran on). */
     socialAccountId: z.string().min(1).max(64).optional(),
   })
+  .omit({ replyIfDmFails: true, appendFormLink: true })
   .strict();
 export type DmAutomationPatch = z.infer<typeof dmAutomationPatchSchema>;
 
@@ -178,6 +186,8 @@ const BASE: DmAutomationConfig = {
   followersOnly: false,
   trackLinks: true,
   alsoDmKeyword: false,
+  replyIfDmFails: false,
+  appendFormLink: true,
 };
 
 /** A new automation's working copy. */
@@ -280,24 +290,36 @@ export function matchEvent(c: DmAutomationConfig, ev: DmTriggerEvent): MatchResu
 }
 
 /**
+ * Whether a rule may answer a comment on this post (J1 calendar links):
+ * unlinked rules answer every post, linked ones only the post they are bound
+ * to, and a rule still waiting for its video to publish answers nothing.
+ */
+export function linkAllows(a: { bindStatus?: string | null; boundPostId?: string | null }, postId: string | null): boolean {
+  if (!a.bindStatus) return true;
+  return a.bindStatus === "bound" && !!a.boundPostId && a.boundPostId === postId;
+}
+
+/**
  * The one automation that answers an event, or null. One event, one reply:
  * story mentions and replies first, then keywords, and the welcome only when
  * nothing else matched (fewchat's order). Post-specific comment automations
  * beat account-wide ones; oldest first within each.
  */
-export function pickAutomation<T extends { config: DmAutomationConfig; createdAt: Date }>(
+export function pickAutomation<T extends { config: DmAutomationConfig; createdAt: Date; bindStatus?: string | null; boundPostId?: string | null }>(
   list: T[],
   ev: DmTriggerEvent,
 ): { automation: T; keyword: string; via: DmTrigger } | null {
   const rank = (a: T) => {
     const c = a.config;
-    if (ev.kind === "comment") return c.scope === "all" ? 1 : 0;
+    if (ev.kind === "comment") return a.boundPostId ? -1 : c.scope === "all" ? 1 : 0;
     if (c.trigger === "welcome") return 3;
     if (c.trigger === "dm_keyword" || c.trigger === "comment") return 2;
     return 1;
   };
   const sorted = [...list].sort((a, b) => rank(a) - rank(b) || a.createdAt.getTime() - b.createdAt.getTime());
   for (const a of sorted) {
+    // A linked rule: only its own video's comments, and nothing while it waits for the video to publish.
+    if (a.bindStatus && (ev.kind === "comment" ? !linkAllows(a, ev.mediaId) : a.bindStatus !== "bound")) continue;
     const m = matchEvent(a.config, ev);
     if (m.ok) return { automation: a, keyword: m.keyword, via: m.via };
   }
@@ -356,7 +378,8 @@ export interface DmAutomationView {
   folder: string | null;
   socialAccountId: string;
   accountHandle: string;
-  platform: "instagram" | "facebook";
+  /** tiktok, youtube, x: keyword triggers (J1, Torerone only), from /clients/:id/triggers. */
+  platform: "instagram" | "facebook" | "tiktok" | "youtube" | "x";
   config: DmAutomationConfig;
   /** Saved edits people do not get yet. */
   hasUnpublished: boolean;

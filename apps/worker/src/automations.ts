@@ -1,9 +1,11 @@
-import { decryptSecret, getPrisma, Prisma, type DmAccount, type DmAutomation, type DmAutomationRun } from "@toreroflow/db";
+import { decryptSecret, formLinkFor, getPrisma, linkedVideoFor, Prisma, type DmAccount, type DmAutomation, type DmAutomationRun } from "@toreroflow/db";
 import {
   AUTOMATION_HOURLY_BUDGET,
   canStillSend,
   configOf,
+  fillFormLink,
   fillText,
+  fillVideo,
   pickAutomation,
   pickVariant,
   RETRYABLE_SEND,
@@ -186,6 +188,10 @@ async function send(account: DmAccount, a: Live | DmAutomation, cfg: DmAutomatio
     select: { displayName: true, handle: true },
   });
   let text = fillText(step?.text ?? "", { name: who?.displayName ?? null, username: run.username ?? who?.handle ?? null });
+  // Linked to a calendar video (J1, only settable on Torerone): its title, link and landing page form link.
+  if (a.linkedPostId) {
+    text = fillFormLink(fillVideo(text, await linkedVideoFor(prisma, a)), await formLinkFor(prisma, a, cfg.keywords[0] ?? null), cfg.appendFormLink);
+  }
   let button = buttonFor(cfg, run.id, test);
   let gated = false;
   if (cfg.followersOnly && !test && (await igFollowsBusiness(token, run.contactExternalId)) === false) {

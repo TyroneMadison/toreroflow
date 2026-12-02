@@ -36,6 +36,8 @@ import { requireAuth } from "../plugins/requireAuth";
 import { withReportPage } from "../reports/onboardHook";
 import { ensureReportSlug } from "../reports/slug";
 import { importProviderAccounts } from "../onboardingSweep";
+import { TORERONE_PLATFORMS } from "../triggers/gate";
+import { isOwnBrand, TORERONE_ONLY } from "@toreroflow/core";
 import { ensureProviderProfile as ensureProfile } from "../providerProfile";
 
 const NOT_FOUND = { error: "client not found" } as const;
@@ -339,6 +341,10 @@ export async function clientRoutes(app: FastifyInstance): Promise<void> {
         },
       });
       if (!client) return reply.status(404).send(NOT_FOUND);
+      // X (keyword triggers, J1) connects on Torerone only.
+      if (TORERONE_PLATFORMS.has(platform) && !isOwnBrand(client.name)) {
+        return reply.status(403).send({ error: TORERONE_ONLY, reason: "torerone_only" });
+      }
 
       // Real provider: hand back the hosted OAuth URL. The operator finishes
       // authorization in the browser, then the app imports via /accounts/sync.
@@ -416,6 +422,7 @@ export async function clientRoutes(app: FastifyInstance): Promise<void> {
         const { seen } = await importProviderAccounts(zernio, {
           id: client.id,
           providerProfileId: profileId,
+          name: client.name,
         });
         // Backfill history from the provider's already-synced posts right away.
         if (seen) {

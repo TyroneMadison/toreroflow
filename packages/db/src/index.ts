@@ -17,3 +17,4 @@ export * from "./secrets";
 export * from "./fileSigning";
 export * from "./rehome";
 export * from "./dmEvents";
+export * from "./triggerBind";

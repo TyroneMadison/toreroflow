@@ -26,7 +26,7 @@ import { getPrisma, Prisma, type DmAutomation } from "@toreroflow/db";
 import { igRecentMedia, ZernioError, type CommentAutomation } from "@toreroflow/publishers";
 import { actingUserId } from "../auth/actingUser";
 import { dmWriteGuard } from "../dm/guard";
-import { accountToken, dmSocialAccounts, nativeConfigured, ownedClient, transportOf, zernio, type DmSocial } from "../dm/service";
+import { accountToken, DM_PLATFORMS, dmSocialAccounts, nativeConfigured, ownedClient, transportOf, zernio, type DmSocial } from "../dm/service";
 import { requireAuth } from "../plugins/requireAuth";
 
 /**
@@ -182,9 +182,13 @@ export async function dmAutomationRoutes(app: FastifyInstance): Promise<void> {
     return out;
   }
 
-  /** The automation, if the caller's agency owns it. */
+  /**
+   * The automation, if the caller's agency owns it. Instagram and Messenger
+   * only: TikTok, YouTube and X rules (J1, Torerone only) live on
+   * /clients/:id/triggers and never reach these routes.
+   */
   const owned = (clientId: string, agencyId: string, id: string) =>
-    prisma.dmAutomation.findFirst({ where: { id, clientId, client: { agencyId, deletedAt: null } } });
+    prisma.dmAutomation.findFirst({ where: { id, clientId, platform: { in: [...DM_PLATFORMS] }, client: { agencyId, deletedAt: null } } });
 
   async function single(r: Row) {
     const socials = await dmSocialAccounts(r.clientId);
@@ -198,8 +202,8 @@ export async function dmAutomationRoutes(app: FastifyInstance): Promise<void> {
     const socials = await dmSocialAccounts(client.id);
     const trash = request.query.trash === "1";
     const [rows, trashCount] = await Promise.all([
-      prisma.dmAutomation.findMany({ where: { clientId: client.id, deletedAt: trash ? { not: null } : null }, orderBy: { createdAt: "asc" } }),
-      prisma.dmAutomation.count({ where: { clientId: client.id, deletedAt: { not: null } } }),
+      prisma.dmAutomation.findMany({ where: { clientId: client.id, platform: { in: [...DM_PLATFORMS] }, deletedAt: trash ? { not: null } : null }, orderBy: { createdAt: "asc" } }),
+      prisma.dmAutomation.count({ where: { clientId: client.id, platform: { in: [...DM_PLATFORMS] }, deletedAt: { not: null } } }),
     ]);
     const spark = await sparks(rows.map((r) => r.id));
     const { rows: campaigns, warning } = trash ? { rows: [], warning: null } : await zernioCampaigns(client, socials);
@@ -246,6 +250,7 @@ export async function dmAutomationRoutes(app: FastifyInstance): Promise<void> {
         name: body.name ?? DM_TEMPLATE_INFO[body.template].name,
         folder: body.folder ?? null,
         createdById: await actingUserId(request),
+        platform: social.platform,
         ...(toColumns(config) as object),
         trigger: config.trigger,
       },
@@ -384,6 +389,7 @@ export async function dmAutomationRoutes(app: FastifyInstance): Promise<void> {
         socialAccountId: social.id,
         name: c.name.slice(0, 120),
         createdById: await actingUserId(request),
+        platform: social.platform,
         ...(toColumns(config) as object),
         trigger: config.trigger,
       },
@@ -522,6 +528,7 @@ export async function dmAutomationRoutes(app: FastifyInstance): Promise<void> {
         name: `${r.name} (copy)`.slice(0, 120),
         folder: r.folder,
         createdById: await actingUserId(request),
+        platform: r.platform,
         ...(toColumns(cfg) as object),
         trigger: cfg.trigger,
       },

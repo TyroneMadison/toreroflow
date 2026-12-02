@@ -34,7 +34,7 @@ export function Switch({ on, label, disabled, onChange, className }: { on: boole
   );
 }
 
-export const Acct = ({ platform, handle }: { platform: "instagram" | "facebook"; handle: string }) => (
+export const Acct = ({ platform, handle }: { platform: "instagram" | "facebook" | "tiktok" | "youtube" | "x"; handle: string }) => (
   <span className="au-acct">
     <Pf p={PF_ID[platform]} size="xs" />
     {platform === "facebook" ? handle : `@${handle.replace(/^@/, "")}`}

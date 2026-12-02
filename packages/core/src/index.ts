@@ -61,5 +61,6 @@ export * from "./drive";
 export * from "./pauseShift";
 export * from "./dm";
 export * from "./automations";
+export * from "./triggers";
 export * from "./dmAi";
 export * from "./dmMetrics";

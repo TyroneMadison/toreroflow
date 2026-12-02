@@ -5,6 +5,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Every change ships to both surfaces: the web app at app.torerone.com and the
 desktop app (a `v*` tag publishes it through auto-update).
 
+## [0.3.78] - 2026-12-02
+
+### Added - Video keyword triggers on Instagram, TikTok, YouTube and X (J1, Torerone only)
+
+- **Create > Workflows > Automations** (Torerone brand only) has **Video keyword triggers**: pick a calendar video from the calendar's own cards (Upcoming, Scheduled, Previous, search by title), type the trigger keyword, switch platforms on, and write your own message. Each platform is labelled by what really goes out: **Instagram DM**, **TikTok public reply**, **YouTube public reply**, **X DM (any X post)**. Step 3 shows what a commenter gets and tests a sample comment without sending anything
+- **Form link with one-click Copy**: the video's https://torerone.com/v/<slug> link sits in the entry with **Copy** (shows "Copied"). `{form_link}` in the message expands to that link (with kw, utm_source, utm_medium and utm_campaign); **Insert form link** puts it at the cursor, and **Append form link** (on by default) adds it when the message has none. Until the video has a landing page the entry says "Landing page not created yet" and no link is made up
+- **Every matching comment gets one reply**: TikTok and YouTube replies are posted under each comment with the keyword (not once per person), X sends the DM in an existing chat and otherwise the public reply. Comments are read through Zernio about every 2 minutes; each comment id is stored first, so overlapping checks and restarts never answer twice. YouTube falls back to replying through the channel's own Google connection when Zernio cannot
+- **Calendar link and publish binding**: a published video binds at once; an upcoming one shows "Waiting for publish" and starts answering the moment it goes up on that platform. A platform the video is not scheduled to cannot be switched on
+- The Automations list shows these rules with their platform and a **Platform** filter (Torerone only)
+- Every new route answers 403 for any other brand, viewers and bots cannot change anything, and the worker never runs these for another brand. Instagram automations for every brand work exactly as before. The calendar, Upload and the rest of Workflows look and behave exactly as before
+- Setup notes: docs/keyword-triggers-platforms.md and docs/youtube-keyword-triggers-setup.md. LinkedIn keyword replies are not offered
+
 ## [0.3.77] - 2026-12-01
 
 ### Fixed - Apply to all accounts is coral again on phones (I2 follow-up)
