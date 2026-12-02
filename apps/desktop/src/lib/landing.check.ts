@@ -1,7 +1,7 @@
 // K1 on screen: who sees the landing page features, when the one-click button
 // is on and why not, the snippet highlight and the scheduled-post lookup.
 import { scanCta } from "@toreroflow/core";
-import { emailPill, heardLabel, leadsPath, oneClickGate, postIdForAsset, showLanding, snippetParts } from "./landing";
+import { COPY_SOURCES, copyLinkFor, trackedFromBare, defaultCopySource, deliveryLabel, emailPill, heardLabel, leadStatePill, leadsPath, oneClickGate, postIdForAsset, showLanding, snippetParts, submitsLabel } from "./landing";
 
 function eq(a: unknown, b: unknown, m: string) {
   if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${m}\n  expected: ${JSON.stringify(b)}\n  actual:   ${JSON.stringify(a)}`);
@@ -44,5 +44,23 @@ eq(emailPill("sent"), { label: "Sent", tone: "ok" }, "sent pill");
 eq(emailPill("not_configured").label, "Email not set up", "not configured pill");
 eq(heardLabel({ heardAbout: "Other", heardAboutOther: "a podcast" }), "Other: a podcast", "Other shows its text");
 eq(leadsPath("lp 1"), "/create/workflows/automations/leads?page=lp%201", "leads link");
+
+// L2: lead state pill, delivery words, submits, and the Copy source picker.
+eq(leadStatePill({ state: "verified" }).label, "Verified", "verified pill");
+eq(leadStatePill({ state: "unsubscribed" }).label, "Unsubscribed", "unsubscribed pill");
+eq(leadStatePill({}).label, "Unverified", "no state yet: unverified");
+eq(deliveryLabel("complained"), "Marked as spam", "complaint in words");
+eq(deliveryLabel(null), null, "nothing reported yet");
+eq(submitsLabel(1), "1 submit", "one submit");
+eq(submitsLabel(3), "3 submits", "three submits");
+eq(COPY_SOURCES.map((c) => c.id).join(","), "youtube,instagram,tiktok,x,linkedin", "copy sources");
+eq(defaultCopySource(["tiktok", "instagram"]), "tiktok", "first platform switched on");
+eq(defaultCopySource([]), "youtube", "none on: YouTube");
+eq(copyLinkFor({ youtube: "https://torerone.com/v/a?utm_source=youtube" }, "youtube", "https://torerone.com/v/a"), "https://torerone.com/v/a?utm_source=youtube", "tracked link for the source");
+eq(copyLinkFor(null, "youtube", "https://torerone.com/v/a"), "https://torerone.com/v/a", "an older API without tracked links: the bare link");
+
+eq(trackedFromBare("https://torerone.com/v/free-guide", "youtube", "guide"), "https://torerone.com/v/free-guide?kw=GUIDE&utm_source=youtube&utm_medium=comment&utm_campaign=free-guide&utm_content=GUIDE", "entry Copy follows the typed keyword");
+eq(trackedFromBare("https://torerone.com/v/free-guide", "instagram", ""), "https://torerone.com/v/free-guide?utm_source=instagram&utm_medium=dm&utm_campaign=free-guide", "no keyword typed yet");
+eq(trackedFromBare(null, "x", "A"), null, "no landing page, no link");
 
 console.log("landing.check: ok");

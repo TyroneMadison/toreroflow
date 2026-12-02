@@ -20,16 +20,17 @@ const { default: multipart } = await import("@fastify/multipart");
 const { getPrisma } = await import("@toreroflow/db");
 const { env } = await import("../env");
 const { registerCors } = await import("../cors");
-const { landingPageRoutes, publicLandingRoutes, pickKeyword } = await import("./landingPages");
+const { landingPageRoutes, publicLandingRoutes, pickKeyword, healthDeps } = await import("./landingPages");
+const { publicLeadRoutes, resendWebhookRoutes } = await import("./leadLinks");
 Object.assign(env, { STORAGE_DIR: storage, PUBLIC_API_URL: "https://api.example.test", LANDING_PAGE_BASE_URL: "https://torerone.com", RESEND_API_KEY: "re_test", IS_PRODUCTION: true, ALLOWED_ORIGINS: ["https://app.torerone.com"] });
 
 type Row = Record<string, any>;
 let n = 0;
 const nid = (p: string) => `${p}${++n}`;
 const CLIENTS: Row[] = [
-  { id: "toro", agencyId: "A", name: "Torerone", deletedAt: null, senderEmail: null },
-  { id: "dud", agencyId: "A", name: "Dud Rents", deletedAt: null, senderEmail: null },
-  { id: "caleb", agencyId: "A", name: "Caleb", deletedAt: null, senderEmail: null },
+  { id: "toro", agencyId: "A", name: "Torerone", deletedAt: null, senderEmail: null, senderName: null, replyTo: null },
+  { id: "dud", agencyId: "A", name: "Dud Rents", deletedAt: null, senderEmail: null, senderName: null, replyTo: null },
+  { id: "caleb", agencyId: "A", name: "Caleb", deletedAt: null, senderEmail: null, senderName: null, replyTo: null },
 ];
 const USERS: Row[] = [
   { id: "owner1", agencyId: "A", role: "owner", createdAt: new Date(0) },
@@ -53,7 +54,14 @@ const TARGETS: Row[] = [
 ];
 let pages: Row[] = [];
 let leads: Row[] = [];
+const touches: Row[] = [];
+const emailSends: Row[] = [];
 const buckets = new Map<string, number>();
+const applyData = (r: Row, data: Row) => {
+  for (const [k, v] of Object.entries(data)) r[k] = v && typeof v === "object" && !(v instanceof Date) && "increment" in v ? (r[k] ?? 0) + (v as Row).increment : v;
+  r.updatedAt = new Date();
+  return r;
+};
 
 const pick = <T extends Row>(row: T, select?: Row) => (select ? Object.fromEntries(Object.keys(select).map((k) => [k, row[k]])) : row);
 function matches(row: Row, where: Row = {}): boolean {
@@ -85,6 +93,7 @@ fake("user", {
 fake("client", {
   findFirst: async ({ where }: Row) => CLIENTS.find((c) => c.id === where.id && c.agencyId === where.agencyId && c.deletedAt === null) ?? null,
   findUniqueOrThrow: async ({ where }: Row) => CLIENTS.find((c) => c.id === where.id)!,
+  findUnique: async ({ where }: Row) => CLIENTS.find((c) => c.id === where.id) ?? null,
   update: async ({ where, data }: Row) => Object.assign(CLIENTS.find((c) => c.id === where.id)!, data),
 });
 fake("mediaAsset", { findFirst: async ({ where }: Row) => ASSETS.find((a) => a.id === where.id && a.clientId === where.clientId) ?? null });
@@ -126,10 +135,33 @@ fake("landingLead", {
     return rows.map((l) => (include?.page ? { ...l, page: pages.find((p) => p.id === l.landingPageId) } : l));
   },
   create: async ({ data }: Row) => {
-    const row = { id: nid("ld"), createdAt: new Date(), updatedAt: new Date(), emailSentAt: null, emailError: null, ...data };
+    const row = { id: nid("ld"), createdAt: new Date(), updatedAt: new Date(), emailSentAt: null, emailError: null, repeat: false, touchCount: 1, lastTouchAt: new Date(), verifiedAt: null, openedAt: null, unsubscribedAt: null, emailMessageId: null, emailDelivery: null, emailAttempts: 0, ...data };
     leads.push(row);
     return { id: row.id };
   },
+  update: async ({ where, data }: Row) => applyData(leads.find((l) => l.id === where.id)!, data),
+  updateMany: async ({ where, data }: Row) => ({ count: leads.filter((l) => matches(l, where)).map((l) => applyData(l, data)).length }),
+  findUnique: async ({ where }: Row) => {
+    const l = leads.find((x) => x.id === where.id);
+    if (!l) return null;
+    const p = pages.find((x) => x.id === l.landingPageId)!;
+    return { ...l, page: { ...p, client: CLIENTS.find((c) => c.id === p.clientId) } };
+  },
+});
+fake("leadTouch", {
+  create: async ({ data }: Row) => (touches.push({ id: nid("lt"), createdAt: new Date(), ...data }), {}),
+  findMany: async ({ where }: Row) => touches.filter((t) => t.leadId === where.leadId).reverse(),
+});
+fake("emailSend", {
+  create: async ({ data }: Row) => {
+    const row = { id: nid("es"), delivery: null, deliveryAt: null, createdAt: new Date(), updatedAt: new Date(), ...data };
+    emailSends.push(row);
+    return { id: row.id };
+  },
+  findUniqueOrThrow: async ({ where }: Row) => emailSends.find((e) => e.id === where.id)!,
+  findUnique: async ({ where }: Row) => emailSends.find((e) => (where.providerId ? e.providerId === where.providerId : e.id === where.id)) ?? null,
+  findMany: async ({ where, take }: Row) => emailSends.filter((e) => e.clientId === where.clientId && e.kind === where.kind).reverse().slice(0, take),
+  update: async ({ where, data }: Row) => applyData(emailSends.find((e) => e.id === where.id)!, data),
 });
 fake("rateLimitBucket", {
   upsert: async ({ where }: Row) => {
@@ -146,6 +178,8 @@ await app.register(jwt, { secret: env.JWT_SECRET });
 await app.register(multipart);
 await app.register(landingPageRoutes);
 await app.register(publicLandingRoutes);
+await app.register(publicLeadRoutes);
+await app.register(resendWebhookRoutes);
 await app.ready();
 
 const token = (who: "owner" | "viewer" | "polly" | "bot") =>
@@ -314,14 +348,15 @@ for (const url of ["/clients/toro/landing-pages", `/clients/toro/landing-pages/$
   assert.equal(r.headers["access-control-allow-origin"], "https://torerone.com");
   assert.equal(r.headers["access-control-allow-credentials"], undefined, "no credentials");
   const j = r.json();
-  assert.deepEqual(Object.keys(j).sort(), ["fileName", "form", "hasFile", "keyword", "slug", "thumbnailUrl", "title", "video"]);
+  assert.deepEqual(Object.keys(j).sort(), ["fileName", "form", "hasFile", "keyword", "nextStep", "slug", "thumbnailUrl", "title", "video"]);
+  assert.equal(j.nextStep, null, "no next step set: null, so the page hides it");
   assert.deepEqual(Object.keys(j.video).sort(), ["calendarPostId", "platforms", "publishedAt"]);
   assert.equal(j.title, "How I Run a 50-Video System");
   assert.equal(j.keyword, "SYSTEM");
   assert.deepEqual(j.video.platforms, ["instagram", "youtube"]);
   assert.equal(j.video.publishedAt, "2026-12-03T12:00:00.000Z");
   assert.deepEqual(j.form.fields, ["firstName", "lastName", "email", "heardAbout"]);
-  assert.deepEqual(j.form.heardAboutOptions, ["Instagram", "TikTok", "YouTube", "X", "LinkedIn", "Friend / Referral", "Other"]);
+  assert.deepEqual(j.form.heardAboutOptions, ["YouTube", "LinkedIn", "Instagram", "TikTok", "X", "Friend", "Other"]);
   assert.equal(j.hasFile, true);
   assert.equal(j.fileName, "50-Video-System-Playbook.pdf");
   assert.ok(!JSON.stringify(j).includes(pageA.id), "the page's own id is not exposed");
@@ -386,6 +421,11 @@ const submit = (slug: string, body: unknown, ip = "203.0.113.1") =>
   assert.equal(ok.json().ok, true);
   assert.equal(ok.json().emailStatus, "queued");
   assert.match(ok.json().downloadUrl, /^https:\/\/api\.example\.test\/files\/toro\/landing\/.+\?e=\d+&s=/);
+  // L2: the thank-you download is short-lived (30 minutes, rounded up to the minute).
+  const exp = Number(new URL(ok.json().downloadUrl).searchParams.get("e"));
+  assert.ok(exp > Date.now() + 29 * 60_000 && exp <= Date.now() + 31 * 60_000, "instant download link lives about 30 minutes");
+  assert.equal(ok.json().repeat, false);
+  assert.equal(ok.json().nextStep, null);
   assert.equal(ok.headers["access-control-allow-origin"], "https://torerone.com");
   const L = leads.at(-1)!;
   assert.equal(L.landingPageId, pageA.id);
@@ -402,11 +442,23 @@ const submit = (slug: string, body: unknown, ip = "203.0.113.1") =>
   assert.equal(L.repeat, false);
   assert.equal(L.emailStatus, "queued");
 
-  // The same email again on the same page: saved and flagged as a repeat.
-  await submit(pageA.slug, { firstName: "Grok", lastName: "Test", email: "tye@mail.example.com", heardAbout: "TikTok", platform: "tiktok" }, "203.0.113.2");
-  assert.equal(leads.at(-1)!.repeat, true);
-  assert.equal(leads.at(-1)!.platform, "tiktok");
-  assert.equal(leads.at(-1)!.heardAboutOther, null);
+  // L2: the same email again on the same page is the same lead: one more touch, the file again, first touch kept.
+  const n0 = leads.length;
+  const again = await submit(pageA.slug, { firstName: "Grok", lastName: "Test", email: "TYE@mail.example.com", heardAbout: "TikTok", platform: "tiktok" }, "203.0.113.2");
+  assert.equal(again.statusCode, 201);
+  assert.equal(again.json().repeat, true);
+  assert.equal(leads.length, n0, "no second lead");
+  assert.equal(L.repeat, true);
+  assert.equal(L.touchCount, 2);
+  assert.equal(L.platform, "instagram", "first-touch platform kept");
+  assert.equal(L.heardAboutOther, "live test", "first-touch heard-about kept");
+  assert.equal(L.utmSource, "instagram");
+  assert.equal(L.emailStatus, "queued", "the file goes again");
+  const lt = touches.filter((t) => t.leadId === L.id);
+  assert.equal(lt.length, 2, "both submits logged");
+  assert.equal(lt[1]!.platform, "tiktok");
+  assert.equal(lt[1]!.heardAbout, "TikTok");
+  assert.equal(lt[0]!.utmCampaign, pageA.slug);
 
   // Invalid fields: 400 with a message per field, nothing saved.
   const count = leads.length;
@@ -447,7 +499,7 @@ const submit = (slug: string, body: unknown, ip = "203.0.113.1") =>
 // ---------------------------------------------------------------------------
 {
   const all = (await call("GET", "/clients/toro/landing-pages/leads", "owner")).json();
-  assert.ok(all.leads.length >= 12);
+  assert.ok(all.leads.length >= 11);
   assert.ok(all.keywords.includes("SYSTEM"));
   const byPage = (await call("GET", `/clients/toro/landing-pages/leads?pageId=${pageB.id}`, "owner")).json();
   assert.ok(byPage.leads.length >= 1 && byPage.leads.every((l: Row) => l.landingPageId === pageB.id));
@@ -502,15 +554,312 @@ const submit = (slug: string, body: unknown, ip = "203.0.113.1") =>
   assert.match(none.message, /^No comment keyword found/);
 
   const s0 = (await call("GET", "/clients/toro/sender-email", "owner")).json();
-  assert.deepEqual(s0, { senderEmail: "tyrone@torerone.com", isDefault: true, emailConfigured: true });
+  assert.deepEqual(s0, { senderEmail: "tyrone@torerone.com", isDefault: true, senderName: "Tyrone Madison", senderNameIsDefault: true, replyTo: "", emailConfigured: true });
   const sBad = await call("PUT", "/clients/toro/sender-email", "owner", { senderEmail: "nope" });
   assert.equal(sBad.statusCode, 400);
   assert.deepEqual(sBad.json().fields, { senderEmail: "Enter a valid email" });
   assert.equal((await call("PUT", "/clients/toro/sender-email", "viewer", { senderEmail: "a@torerone.com" })).statusCode, 403);
   const s1 = (await call("PUT", "/clients/toro/sender-email", "owner", { senderEmail: "Hello@Torerone.com" })).json();
-  assert.deepEqual(s1, { senderEmail: "hello@torerone.com", isDefault: false, emailConfigured: true });
+  assert.deepEqual(s1, { senderEmail: "hello@torerone.com", isDefault: false, senderName: "Tyrone Madison", senderNameIsDefault: true, replyTo: "", emailConfigured: true });
   assert.equal(CLIENTS[0]!.senderEmail, "hello@torerone.com");
 }
 
+// ===========================================================================
+// L2 (improvements 11 to 20), on the same app, fakes and Torerone gate
+// ===========================================================================
+const { createHmac } = await import("node:crypto");
+const { leadLinkToken } = await import("@toreroflow/db");
+type Sent = { url: string; body: Row | null; auth: string | null };
+const resend: Sent[] = [];
+let resendAnswer: { status: number; body: unknown } = { status: 200, body: { id: "re_msg_1" } };
+const realFetch = globalThis.fetch;
+globalThis.fetch = (async (url: string, init?: RequestInit) => {
+  resend.push({ url: String(url), body: init?.body ? JSON.parse(String(init.body)) : null, auth: (init?.headers as Record<string, string> | undefined)?.Authorization ?? null });
+  if (String(url).endsWith("/domains")) return new Response(JSON.stringify({ name: "restricted_api_key" }), { status: 401 });
+  if (/\/emails\/[^/]+$/.test(String(url))) return new Response(JSON.stringify({ name: "restricted_api_key" }), { status: 401 });
+  return new Response(JSON.stringify(resendAnswer.body), { status: resendAnswer.status });
+}) as typeof fetch;
+
+// L2 routes: Torerone only, Polly included; viewers read but never send.
+const L2_ROUTES: Array<[string, string, unknown?]> = [
+  ["GET", "/clients/:c/sender-health"],
+  ["POST", "/clients/:c/sender-email/test", {}],
+  ["GET", "/clients/:c/sender-email/tests"],
+  ["GET", `/clients/:c/landing-pages/leads/${leads[0]!.id}/touches`],
+  ["PUT", "/clients/:c/sender-email", { senderName: "Someone" }],
+  ["PATCH", `/clients/:c/landing-pages/${pageA.id}`, { nextStepLabel: "x", nextStepUrl: "https://x.co" }],
+];
+for (const brand of ["dud", "caleb"]) {
+  for (const who of ["owner", "polly"] as const) {
+    for (const [method, url, body] of L2_ROUTES) {
+      const r = await call(method, url.replace(":c", brand), who, body);
+      assert.equal(r.statusCode, 403, `L2 ${who} ${method} ${url} on ${brand}: ${r.statusCode}`);
+      assert.equal(r.json().reason, "torerone_only");
+    }
+  }
+}
+assert.equal(resend.length, 0, "no email or DNS-provider call for another brand");
+assert.equal(CLIENTS.find((c) => c.id === "dud")!.senderName, null);
+
+// ---------------------------------------------------------------------------
+// 13. From name + Reply-To beside the sender address
+// ---------------------------------------------------------------------------
+{
+  const a = await call("PUT", "/clients/toro/sender-email", "owner", { senderName: "Tyrone at Torerone" });
+  assert.equal(a.statusCode, 200, a.body);
+  assert.deepEqual(a.json(), { senderEmail: "hello@torerone.com", isDefault: false, senderName: "Tyrone at Torerone", senderNameIsDefault: false, replyTo: "", emailConfigured: true });
+  const b = (await call("PUT", "/clients/toro/sender-email", "owner", { replyTo: "Tye@Mail.Grokbot.com" })).json();
+  assert.equal(b.replyTo, "tye@mail.grokbot.com");
+  assert.equal(b.senderName, "Tyrone at Torerone", "saving one field keeps the others");
+  assert.equal((await call("PUT", "/clients/toro/sender-email", "owner", { replyTo: "nope" })).statusCode, 400);
+  assert.deepEqual((await call("PUT", "/clients/toro/sender-email", "owner", { senderName: "A\r\nBcc: x@y.z" })).json().fields, { senderName: "Letters, spaces and simple punctuation only" });
+  assert.equal((await call("PUT", "/clients/toro/sender-email", "viewer", { senderName: "x" })).statusCode, 403);
+  assert.equal((await call("GET", "/clients/toro/sender-email", "viewer")).json().senderName, "Tyrone at Torerone", "a viewer reads it");
+}
+
+// ---------------------------------------------------------------------------
+// 11. Sender health: SPF, DKIM, DMARC from DNS, cached, Recheck
+// ---------------------------------------------------------------------------
+{
+  let lookups = 0;
+  const zone: Record<string, string[]> = {
+    "send.torerone.com": ["v=spf1 include:amazonses.com ~all"],
+    "resend._domainkey.torerone.com": ["p=MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDdKBeRf0z6YVPlMe0FfV8go1vNCSblR0Fl"],
+    "_dmarc.torerone.com": ["v=DMARC1; p=none;"],
+  };
+  healthDeps.resolveTxt = async (host: string) => {
+    lookups++;
+    if (!zone[host]) throw Object.assign(new Error("ENODATA"), { code: "ENODATA" });
+    return zone[host]!.map((t) => [t]);
+  };
+  healthDeps.resolveMx = async (host: string) => (host === "send.torerone.com" ? [{ exchange: "feedback-smtp.us-east-1.amazonses.com" }] : []);
+  const h = await call("GET", "/clients/toro/sender-health", "viewer");
+  assert.equal(h.statusCode, 200, h.body);
+  const H = h.json();
+  assert.equal(H.domain, "torerone.com", "the sender's domain (hello@torerone.com)");
+  assert.deepEqual(H.rows.map((r: Row) => [r.label, r.ok]), [["SPF", true], ["DKIM", true], ["DMARC", true]]);
+  assert.equal(H.allOk, true);
+  assert.equal(H.cached, false);
+  assert.match(H.provider.note, /can only send/, "a send-only key says so instead of guessing");
+  const n = lookups;
+  assert.equal((await call("GET", "/clients/toro/sender-health", "owner")).json().cached, true, "cached");
+  assert.equal(lookups, n, "no DNS for a cached answer");
+  delete zone["_dmarc.torerone.com"];
+  const re = (await call("GET", "/clients/toro/sender-health?refresh=1", "owner")).json();
+  assert.equal(re.cached, false, "Recheck skips the cache");
+  assert.ok(lookups > n);
+  const dmarc = re.rows.find((r: Row) => r.key === "dmarc");
+  assert.equal(dmarc.ok, false);
+  assert.deepEqual(dmarc.fix, { host: "_dmarc.torerone.com", type: "TXT", value: "v=DMARC1; p=none;" });
+  assert.equal(re.allOk, false);
+}
+
+// ---------------------------------------------------------------------------
+// 12. Send test email through the real send path, rate limited
+// ---------------------------------------------------------------------------
+{
+  resend.length = 0;
+  const t = await call("POST", "/clients/toro/sender-email/test", "owner", {});
+  assert.equal(t.statusCode, 201, t.body);
+  const T = t.json().send;
+  assert.equal(T.to, "tye@mail.grokbot.com", "default recipient, a different domain from the sender");
+  assert.equal(T.status, "accepted");
+  assert.equal(T.providerId, "re_msg_1");
+  assert.equal(T.from, "hello@torerone.com");
+  assert.equal(T.fromName, "Tyrone at Torerone");
+  assert.equal(T.replyTo, "tye@mail.grokbot.com");
+  const body = resend[0]!.body!;
+  assert.equal(resend[0]!.url, "https://api.resend.com/emails");
+  assert.equal(body.from, '"Tyrone at Torerone" <hello@torerone.com>', "the saved From name and sender, read at send time");
+  assert.equal(body.reply_to, "tye@mail.grokbot.com");
+  assert.deepEqual(body.to, ["tye@mail.grokbot.com"]);
+  assert.equal(resend[0]!.auth, "Bearer re_test");
+  // Changed values take effect on the next send.
+  await call("PUT", "/clients/toro/sender-email", "owner", { senderName: "", replyTo: "" });
+  await call("POST", "/clients/toro/sender-email/test", "owner", { to: "tye@mail.grokbot.com" });
+  assert.equal(resend.at(-1)!.body!.from, '"Tyrone Madison" <hello@torerone.com>');
+  assert.equal(resend.at(-1)!.body!.reply_to, undefined);
+  // Resend refuses: the answer says failed, with Resend's words.
+  resendAnswer = { status: 403, body: { message: "The torerone.com domain is not verified." } };
+  const f = (await call("POST", "/clients/toro/sender-email/test", "owner", {})).json().send;
+  assert.equal(f.status, "failed");
+  assert.match(f.error, /not verified/);
+  resendAnswer = { status: 200, body: { id: "re_msg_2" } };
+  assert.equal((await call("POST", "/clients/toro/sender-email/test", "owner", { to: "not-an-email" })).statusCode, 400);
+  assert.equal((await call("POST", "/clients/toro/sender-email/test", "viewer", {})).statusCode, 403, "viewers cannot send");
+  // Five an hour per brand.
+  const codes: number[] = [];
+  for (let i = 0; i < 3; i++) codes.push((await call("POST", "/clients/toro/sender-email/test", "owner", {})).statusCode);
+  assert.deepEqual(codes, [201, 201, 429]);
+  // The list, newest first; refresh asks Resend's status API (a send-only key cannot read it: said plainly).
+  const list = (await call("GET", "/clients/toro/sender-email/tests?refresh=1", "viewer")).json();
+  assert.equal(list.sends.length, 5);
+  assert.equal(list.sends[0].providerId, "re_msg_2");
+  assert.match(list.note, /can only send/);
+  assert.equal(list.webhook, false);
+}
+
+// ---------------------------------------------------------------------------
+// 20. The thank-you next step, per page (Torerone only)
+// ---------------------------------------------------------------------------
+{
+  assert.equal((await call("PATCH", `/clients/toro/landing-pages/${pageA.id}`, "owner", { nextStepLabel: "Book a call" })).statusCode, 400, "label without a link");
+  assert.equal((await call("PATCH", `/clients/toro/landing-pages/${pageA.id}`, "owner", { nextStepLabel: "Go", nextStepUrl: "javascript:alert(1)" })).statusCode, 400);
+  assert.equal((await call("PATCH", `/clients/toro/landing-pages/${pageA.id}`, "viewer", { nextStepLabel: "Go", nextStepUrl: "https://torerone.com" })).statusCode, 403);
+  const set = await call("PATCH", `/clients/toro/landing-pages/${pageA.id}`, "owner", { nextStepLabel: "Book a free call", nextStepUrl: "https://torerone.com/#contact" });
+  assert.equal(set.statusCode, 200, set.body);
+  assert.deepEqual(set.json().page.nextStep, { label: "Book a free call", url: "https://torerone.com/#contact" });
+  assert.deepEqual((await call("GET", `/public/landing-pages/${pageA.slug}`, null)).json().nextStep, { label: "Book a free call", url: "https://torerone.com/#contact" });
+  // 14. The page's Copy choices: one tracked link per source, all four utm fields.
+  const tl = set.json().page.trackedLinks;
+  assert.deepEqual(Object.keys(tl), ["youtube", "instagram", "tiktok", "x", "linkedin"]);
+  assert.equal(tl.youtube, `https://torerone.com/v/${pageA.slug}?kw=SYSTEM&utm_source=youtube&utm_medium=comment&utm_campaign=${pageA.slug}&utm_content=SYSTEM`);
+  assert.match(tl.instagram, /utm_medium=dm/);
+}
+
+// ---------------------------------------------------------------------------
+// 14 + 15. UTM on the lead (first touch) and on each touch; upsert by lower-cased email
+// ---------------------------------------------------------------------------
+let gLead: Row;
+{
+  const before = leads.length;
+  const a = await submit(pageA.slug, { firstName: "Grok", lastName: "Test", email: "tye@mail.grokbot.com", heardAbout: "YouTube", utm_source: "youtube", utm_medium: "comment", utm_campaign: pageA.slug, utm_content: "SYSTEM", kw: "SYSTEM" }, "192.0.2.10");
+  assert.equal(a.statusCode, 201, a.body);
+  assert.deepEqual(a.json().nextStep, { label: "Book a free call", url: "https://torerone.com/#contact" }, "the submit answer carries the next step");
+  const b = await app.inject({
+    method: "POST",
+    url: `/public/landing-pages/${pageA.slug}/submit`,
+    payload: { firstName: "Grok", lastName: "Test", email: " TYE@mail.grokbot.com ", heardAbout: "Friend / Referral", utm_source: "linkedin", utm_medium: "comment", utm_campaign: pageA.slug, utm_content: "SYSTEM" },
+    headers: { origin: "https://torerone.com", "x-forwarded-for": "192.0.2.11", "user-agent": "Mozilla/5.0 (Grok test)" },
+  });
+  assert.equal(b.statusCode, 201, b.body);
+  assert.equal(b.json().repeat, true);
+  assert.equal(leads.length, before + 1, "one lead for both submits");
+  gLead = leads.find((l) => l.email === "tye@mail.grokbot.com")!;
+  assert.equal(gLead.touchCount, 2);
+  assert.equal(gLead.utmSource, "youtube", "first touch kept");
+  assert.equal(gLead.utmMedium, "comment");
+  assert.equal(gLead.utmCampaign, pageA.slug);
+  assert.equal(gLead.utmContent, "SYSTEM");
+  assert.equal(gLead.heardAbout, "YouTube");
+  const gt = touches.filter((t) => t.leadId === gLead.id);
+  assert.equal(gt.length, 2);
+  assert.equal(gt[1]!.utmSource, "linkedin", "each touch has its own UTM");
+  assert.equal(gt[1]!.heardAbout, "Friend", "K1's old label is stored as the new one");
+  assert.match(gt[1]!.uaHash, /^[0-9a-f]{16}$/, "user agent hashed");
+  assert.ok(!JSON.stringify(gt).includes("Mozilla"), "never the raw user agent");
+  assert.equal(gt[0]!.slug, pageA.slug);
+  const view = (await call("GET", `/clients/toro/landing-pages/leads?pageId=${pageA.id}`, "viewer")).json().leads.find((l: Row) => l.id === gLead.id);
+  assert.equal(view.touchCount, 2);
+  assert.equal(view.state, "unverified");
+  assert.equal(view.utmContent, "SYSTEM");
+  const tv = (await call("GET", `/clients/toro/landing-pages/leads/${gLead.id}/touches`, "viewer")).json().touches;
+  assert.equal(tv.length, 2);
+  assert.equal(tv[0].utmSource, "linkedin", "newest first");
+  assert.equal((await call("GET", "/clients/toro/landing-pages/leads/missing/touches", "owner")).statusCode, 404);
+}
+
+// ---------------------------------------------------------------------------
+// 16. Verified by the email link: the tracked redirect
+// ---------------------------------------------------------------------------
+{
+  const tok = leadLinkToken(gLead.id, "verify", env.JWT_SECRET);
+  const v = await call("GET", `/public/leads/verify?t=${encodeURIComponent(tok)}`, null);
+  assert.equal(v.statusCode, 302);
+  assert.match(String(v.headers.location), /^https:\/\/api\.example\.test\/files\/toro\/landing\/.+\?e=\d+&s=/, "then the file");
+  assert.ok(gLead.verifiedAt instanceof Date, "marked Verified");
+  const firstAt = gLead.verifiedAt;
+  await call("GET", `/public/leads/verify?t=${encodeURIComponent(tok)}`, null);
+  assert.equal(gLead.verifiedAt, firstAt, "the first click is the verified time");
+  assert.equal((await call("GET", `/public/leads/verify?t=${gLead.id}.forged`, null)).statusCode, 404);
+  assert.equal((await call("GET", `/public/leads/verify?t=${encodeURIComponent(leadLinkToken(gLead.id, "unsub", env.JWT_SECRET))}`, null)).statusCode, 404, "an unsubscribe token cannot verify");
+  const view = (await call("GET", `/clients/toro/landing-pages/leads?pageId=${pageA.id}`, "owner")).json().leads.find((l: Row) => l.id === gLead.id);
+  assert.equal(view.state, "verified");
+}
+
+// ---------------------------------------------------------------------------
+// 18. Unsubscribe: GET page (changes nothing), POST and one-click POST
+// ---------------------------------------------------------------------------
+{
+  const tok = encodeURIComponent(leadLinkToken(gLead.id, "unsub", env.JWT_SECRET));
+  const g = await call("GET", `/public/unsubscribe?t=${tok}`, null);
+  assert.equal(g.statusCode, 200);
+  assert.match(String(g.headers["content-type"]), /text\/html/);
+  assert.match(g.body, /<form method="post" action="\/public\/unsubscribe\?t=/);
+  assert.match(g.body, /t\*\*\*e@mail\.grokbot\.com/, "the address masked");
+  assert.match(String(g.headers["content-security-policy"]), /default-src 'none'/);
+  assert.equal(gLead.unsubscribedAt, null, "opening the link changes nothing (mail scanners open links)");
+  // Same address on another Torerone page: one person, one choice.
+  pageB.enabled = true;
+  const other = await submit(pageB.slug, { firstName: "Grok", lastName: "Test", email: "tye@mail.grokbot.com", heardAbout: "YouTube" }, "192.0.2.12");
+  assert.equal(other.statusCode, 201);
+  const oneClick = await app.inject({ method: "POST", url: `/public/unsubscribe?t=${tok}`, payload: "List-Unsubscribe=One-Click", headers: { "content-type": "application/x-www-form-urlencoded" } });
+  assert.equal(oneClick.statusCode, 200, oneClick.body);
+  assert.match(oneClick.body, /You are unsubscribed/);
+  assert.ok(leads.filter((l) => l.email === "tye@mail.grokbot.com" && l.clientId === "toro").every((l) => l.unsubscribedAt instanceof Date), "every Torerone row of that address");
+  assert.equal((await call("POST", `/public/unsubscribe?t=${gLead.id}.nope`, null)).statusCode, 404);
+  const view = (await call("GET", `/clients/toro/landing-pages/leads?pageId=${pageA.id}`, "owner")).json().leads.find((l: Row) => l.id === gLead.id);
+  assert.equal(view.state, "unsubscribed");
+  // Resubmitting still delivers the requested file.
+  const again = await submit(pageA.slug, { firstName: "Grok", lastName: "Test", email: "tye@mail.grokbot.com", heardAbout: "YouTube" }, "192.0.2.13");
+  assert.equal(again.json().emailStatus, "queued");
+  assert.equal(gLead.emailStatus, "queued");
+  assert.ok((gLead.unsubscribedAt as unknown) instanceof Date, "still unsubscribed from anything else");
+}
+
+// Torerone only on the public lead links: a token for another brand's lead is 403.
+{
+  pages.push({ id: "lp-dud", clientId: "dud", slug: "dud-page", enabled: true, fileKey: null, destinationUrl: "https://example.com", title: "Dud" });
+  leads.push({ id: "ld-dud", landingPageId: "lp-dud", clientId: "dud", email: "x@example.com", verifiedAt: null, unsubscribedAt: null });
+  assert.equal((await call("GET", `/public/leads/verify?t=${encodeURIComponent(leadLinkToken("ld-dud", "verify", env.JWT_SECRET))}`, null)).statusCode, 403);
+  assert.equal((await call("GET", `/public/unsubscribe?t=${encodeURIComponent(leadLinkToken("ld-dud", "unsub", env.JWT_SECRET))}`, null)).statusCode, 403);
+  assert.equal((await call("POST", `/public/unsubscribe?t=${encodeURIComponent(leadLinkToken("ld-dud", "unsub", env.JWT_SECRET))}`, null)).statusCode, 403);
+  assert.equal(leads.find((l) => l.id === "ld-dud")!.verifiedAt, null);
+  assert.equal(leads.find((l) => l.id === "ld-dud")!.unsubscribedAt, null);
+}
+
+// ---------------------------------------------------------------------------
+// 12 + 16. The Resend webhook: dark until its secret is set; signed events land
+// ---------------------------------------------------------------------------
+{
+  const hook = (payload: string, headers: Record<string, string> = {}) => app.inject({ method: "POST", url: "/webhooks/resend", payload, headers: { "content-type": "application/json", ...headers } });
+  const dark = await hook("{}");
+  assert.equal(dark.statusCode, 503);
+  assert.match(dark.json().reason, /RESEND_WEBHOOK_SECRET/);
+  const secretBytes = Buffer.from("l2-webhook-secret-bytes-0123456789");
+  Object.assign(env, { RESEND_WEBHOOK_SECRET: `whsec_${secretBytes.toString("base64")}` });
+  const signed = (type: string, emailId: string, ts = Math.floor(Date.now() / 1000)) => {
+    const body = JSON.stringify({ type, created_at: new Date().toISOString(), data: { email_id: emailId } });
+    const id = `msg_${type}_${emailId}`;
+    const sig = createHmac("sha256", secretBytes).update(`${id}.${ts}.${body}`).digest("base64");
+    return hook(body, { "svix-id": id, "svix-timestamp": String(ts), "svix-signature": `v1,${sig}` });
+  };
+  assert.equal((await hook('{"type":"email.delivered"}', { "svix-id": "a", "svix-timestamp": String(Math.floor(Date.now() / 1000)), "svix-signature": "v1,bad" })).statusCode, 401);
+  assert.equal((await signed("email.delivered", "re_msg_2", Math.floor(Date.now() / 1000) - 3600)).statusCode, 401, "an old capture cannot replay");
+  // A test email: delivered shows on the Settings list.
+  assert.equal((await signed("email.delivered", "re_msg_2")).statusCode, 200);
+  assert.equal(emailSends.find((e) => e.providerId === "re_msg_2")!.delivery, "delivered");
+  // A lead email: delivered, then opened, then a complaint unsubscribes.
+  const lead2 = leads.find((l) => l.email === "ab@example.com")!;
+  emailSends.push({ id: "es-lead", clientId: "toro", kind: "lead_file", leadId: lead2.id, providerId: "re_lead_1", delivery: null });
+  lead2.emailMessageId = "re_lead_1";
+  await signed("email.delivered", "re_lead_1");
+  assert.equal(lead2.emailDelivery, "delivered");
+  await signed("email.opened", "re_lead_1");
+  assert.ok(lead2.openedAt instanceof Date, "opens recorded when the provider reports them");
+  assert.equal(lead2.emailDelivery, "delivered", "an open does not hide the delivery");
+  await signed("email.complained", "re_lead_1");
+  assert.equal(lead2.emailDelivery, "complained");
+  assert.ok(lead2.unsubscribedAt instanceof Date, "a spam complaint unsubscribes");
+  // Unknown ids and another brand's sends are ignored.
+  assert.equal((await signed("email.delivered", "re_unknown")).json().ignored, true);
+  emailSends.push({ id: "es-dud", clientId: "dud", kind: "test", providerId: "re_dud", delivery: null });
+  assert.equal((await signed("email.delivered", "re_dud")).json().ignored, true);
+  assert.equal(emailSends.find((e) => e.id === "es-dud")!.delivery, null);
+  Object.assign(env, { RESEND_WEBHOOK_SECRET: "" });
+}
+
+globalThis.fetch = realFetch;
 await app.close();
 console.log("landingPages.check: ok");
+

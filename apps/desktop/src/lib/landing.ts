@@ -1,4 +1,4 @@
-import { isOwnBrand, isValidKeyword, normalizeKeyword, NO_CTA_MESSAGE, type CtaHit, type CtaScan } from "@toreroflow/core";
+import { formLinkUrl, isOwnBrand, isValidKeyword, normalizeKeyword, NO_CTA_MESSAGE, utmMediumFor, type CtaHit, type CtaScan } from "@toreroflow/core";
 
 /**
  * Landing pages and leads on screen (K1): the upload transcript check, the
@@ -29,6 +29,10 @@ export interface LandingPage {
   thumbUrl: string | null;
   destinationUrl: string | null;
   formLink: string | null;
+  /** L2: the tracked link per utm_source (what Copy copies). */
+  trackedLinks?: Record<string, string> | null;
+  /** L2: the thank-you state's one next step. */
+  nextStep?: { label: string; url: string } | null;
   file: LandingFile | null;
   leads: number;
   createdAt: string;
@@ -57,7 +61,76 @@ export interface LandingLead {
   emailStatus: string;
   emailError: string | null;
   emailSentAt: string | null;
+  /** L2: submits by this address on this page, the last one, and the lead's state. */
+  touchCount?: number;
+  lastTouchAt?: string;
+  state?: "verified" | "unverified" | "unsubscribed";
+  verifiedAt?: string | null;
+  openedAt?: string | null;
+  unsubscribedAt?: string | null;
+  emailDelivery?: string | null;
 }
+
+export interface LeadTouch {
+  id: string;
+  createdAt: string;
+  slug: string;
+  utmSource: string | null;
+  utmMedium: string | null;
+  utmCampaign: string | null;
+  utmContent: string | null;
+  keyword: string | null;
+  platform: string | null;
+  heardAbout: string | null;
+  heardAboutOther: string | null;
+  referrer: string | null;
+}
+
+/** L2: Verified / Unverified / Unsubscribed, as a pill. */
+export const LEAD_STATE_PILL: Record<string, { label: string; tone: "ok" | "bad" | "info" | "warn" | "" }> = {
+  verified: { label: "Verified", tone: "ok" },
+  unverified: { label: "Unverified", tone: "" },
+  unsubscribed: { label: "Unsubscribed", tone: "warn" },
+};
+export const leadStatePill = (l: Pick<LandingLead, "state">) => LEAD_STATE_PILL[l.state ?? "unverified"] ?? LEAD_STATE_PILL.unverified!;
+
+/** What the provider said after it accepted the email (Resend webhook), in words. Null when nothing yet. */
+export function deliveryLabel(d: string | null | undefined): string | null {
+  const m: Record<string, string> = { delivered: "Delivered", bounced: "Bounced", complained: "Marked as spam", delivery_delayed: "Delayed", opened: "Opened", clicked: "Clicked", failed: "Failed" };
+  return d ? m[d] ?? d : null;
+}
+
+/** "1 submit", "3 submits". */
+export const submitsLabel = (n: number | undefined) => `${n ?? 1} ${(n ?? 1) === 1 ? "submit" : "submits"}`;
+
+/** The Copy choices for a tracked link (L2), in the order the picker shows them. */
+export const COPY_SOURCES: Array<{ id: string; label: string }> = [
+  { id: "youtube", label: "YouTube" },
+  { id: "instagram", label: "Instagram" },
+  { id: "tiktok", label: "TikTok" },
+  { id: "x", label: "X" },
+  { id: "linkedin", label: "LinkedIn" },
+];
+/** The link Copy copies: the tracked one for the source, else the bare link. */
+export const copyLinkFor = (links: Record<string, string> | null | undefined, source: string, bare: string | null): string | null => links?.[source] ?? bare;
+/**
+ * The tracked link built from the bare https://torerone.com/v/<slug> link, for
+ * a source and the keyword as typed (the keyword entry's Copy follows the
+ * field before it is saved). Null without a valid landing page link.
+ */
+export function trackedFromBare(bare: string | null, source: string, keyword: string): string | null {
+  if (!bare) return null;
+  try {
+    const u = new URL(bare);
+    const slug = u.pathname.split("/v/")[1]?.replace(/\/+$/, "") ?? "";
+    const k = normalizeKeyword(keyword);
+    return formLinkUrl(u.origin, slug, { keyword: k || null, platform: source, medium: utmMediumFor(source) }) ?? bare;
+  } catch {
+    return bare;
+  }
+}
+/** Copy's starting source: the first platform switched on that has a tracked link, else YouTube. */
+export const defaultCopySource = (on: string[]): string => on.find((p) => COPY_SOURCES.some((s) => s.id === p)) ?? "youtube";
 
 export interface OneClickRule {
   id: string;

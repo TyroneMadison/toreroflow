@@ -1,6 +1,6 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { navigatePath } from "../../lib/routes";
-import { entryPath, leadsPath, type CtaChoice, type OneClickResult } from "../../lib/landing";
+import { COPY_SOURCES, copyLinkFor, defaultCopySource, entryPath, leadsPath, type CtaChoice, type OneClickResult } from "../../lib/landing";
 import { useToast } from "../Toasts";
 import "./landing.css";
 
@@ -15,6 +15,10 @@ export type SuccessState = { status: "offer" | "busy" | "done" | "error"; choice
 export default function LandingSuccess({ state, card, phone, onCreate, onDismiss }: { state: SuccessState; card: ReactNode; phone: boolean; onCreate(): void; onDismiss(): void }) {
   const toast = useToast();
   const r = state.result;
+  // L2: the copied link is tracked for one source (the first platform with a rule, until changed).
+  const [src, setSrc] = useState<string | null>(null);
+  const source = src ?? defaultCopySource(r?.rules.map((x) => x.platform) ?? []);
+  const link = r ? copyLinkFor(r.page.trackedLinks, source, r.page.formLink) : null;
   const copy = async (link: string) => {
     try {
       await navigator.clipboard.writeText(link);
@@ -36,11 +40,21 @@ export default function LandingSuccess({ state, card, phone, onCreate, onDismiss
       {state.status === "done" && r ? (
         <>
           <div className="lp-linkrow">
+            <label className="vh" htmlFor="lp-success-src">
+              Copy the link for
+            </label>
+            <select id="lp-success-src" className="lp-copyfor" value={source} onChange={(e) => setSrc(e.target.value)} data-testid="landing.success.copyfor">
+              {COPY_SOURCES.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.label}
+                </option>
+              ))}
+            </select>
             <label className="vh" htmlFor="lp-success-link">
               Form link
             </label>
-            <input id="lp-success-link" className="field-in" readOnly value={r.page.formLink ?? ""} onFocus={(e) => e.currentTarget.select()} data-testid="landing.success.link" />
-            <button type="button" className="btn pri lp-copy" onClick={() => r.page.formLink && void copy(r.page.formLink)} data-testid="landing.success.copy">
+            <input id="lp-success-link" className="field-in" readOnly value={link ?? ""} onFocus={(e) => e.currentTarget.select()} data-testid="landing.success.link" />
+            <button type="button" className="btn pri lp-copy" onClick={() => link && void copy(link)} data-testid="landing.success.copy">
               Copy
             </button>
           </div>

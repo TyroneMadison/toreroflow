@@ -311,7 +311,23 @@ export function formLinkUrl(base: string, slug: string | null | undefined, track
   if (track.platform) q.set("utm_source", track.platform);
   q.set("utm_medium", track.medium ?? "dm");
   q.set("utm_campaign", slug);
+  // L2: the keyword rides along as utm_content too, so leads read it per touch.
+  if (track.keyword) q.set("utm_content", track.keyword);
   return `${root}?${q}`;
+}
+
+/** The utm_source values a tracked link can carry (L2). LinkedIn is for links pasted into a post, never a keyword rule. */
+export const UTM_SOURCES = ["youtube", "instagram", "tiktok", "x", "linkedin"] as const;
+export type UtmSource = (typeof UTM_SOURCES)[number];
+export const UTM_SOURCE_LABEL: Record<UtmSource, string> = { youtube: "YouTube", instagram: "Instagram", tiktok: "TikTok", x: "X", linkedin: "LinkedIn" };
+
+/** utm_medium for a link on a platform: dm where the keyword answer is a private message, comment where it is a public reply or a post. */
+export const utmMediumFor = (platform: string): "dm" | "comment" => (platform === "instagram" || platform === "x" ? "dm" : "comment");
+
+/** The tracked link for each source, the Copy button's choices (L2). Null without a valid slug. */
+export function trackedLinks(base: string, slug: string | null | undefined, keyword: string | null | undefined): Record<UtmSource, string> | null {
+  if (!isLandingSlug(slug)) return null;
+  return Object.fromEntries(UTM_SOURCES.map((s) => [s, formLinkUrl(base, slug, { keyword: keyword || null, platform: s, medium: utmMediumFor(s) })!])) as Record<UtmSource, string>;
 }
 
 /**
@@ -411,5 +427,7 @@ export interface VideoEntryView {
   formLink: string | null;
   formLinkBare: string | null;
   formLinkNote: string | null;
+  /** L2: the tracked link per utm_source, what the entry's Copy copies. Null without a landing page. */
+  trackedLinks: Record<UtmSource, string> | null;
   platforms: VideoEntryPlatform[];
 }

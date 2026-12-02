@@ -8,6 +8,7 @@ import {
   entryConfig,
   entryLabel,
   formLinkUrl,
+  trackedLinks,
   videoEntrySchema,
   videoEntryTestSchema,
   X_ANY_POST,
@@ -485,6 +486,7 @@ export async function triggerRoutes(app: FastifyInstance): Promise<void> {
       formLink: formLinkUrl(landingBase(), slug, { keyword: keyword || null, platform: null, medium: "dm" }),
       formLinkBare,
       formLinkNote: formLinkBare ? null : NO_LANDING_PAGE,
+      trackedLinks: trackedLinks(landingBase(), slug, keyword || null),
       platforms,
     };
   }

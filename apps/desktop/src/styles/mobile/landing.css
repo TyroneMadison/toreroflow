@@ -57,4 +57,26 @@
   .lp-extras.ph .lp-facts .ibx-btn,.lp-extras.ph .mb-btn{flex:1 1 0;min-height:44px;font-size:15px}
   .lp-extras.ph .lp-fname{font-size:14px}
   .mb-field .mb-hint{display:block;margin-top:6px;font-size:13px;color:var(--mb-muted,#999)}
+
+  /* L2: sender health, test email, lead state, Copy for, next step */
+  .lp-health.ph,.lp-test.ph{gap:10px;margin-top:4px}
+  .lp-health.ph .lp-hhead{flex-wrap:wrap}
+  .lp-health.ph .lp-recheck{min-height:44px;min-width:44px;padding:0 16px;font-size:15px}
+  .lp-health.ph .lp-hrow{padding:12px;gap:10px}
+  .lp-health.ph .lp-hbody b{font-size:15px}
+  .lp-health.ph .lp-hbody p{font-size:14px}
+  .lp-health.ph .lp-hfix code{font-size:13px}
+  .lp-health.ph .lp-hnote,.lp-test.ph .lp-hnote{font-size:13px}
+  .lp-test.ph .lp-testrow{display:grid;grid-template-columns:1fr;gap:8px}
+  .lp-test.ph .lp-testrow .mb-input{width:100%;min-height:44px;font-size:16px}
+  .lp-test.ph .lp-testrow .mb-btn{width:100%;min-height:44px}
+  .lp-test.ph .lp-check{min-height:44px;display:inline-flex;align-items:center;font-size:14px}
+  .lp-lcard .lp-state{flex-direction:row;flex-wrap:wrap;align-items:center;gap:8px}
+  .lp-lcard .lp-subs{min-height:44px;font-size:14px;display:inline-flex;align-items:center}
+  .lp-lcard .lp-touches{font-size:13px}
+  .lp-lcard .lp-deliv{font-size:13px}
+  .lp-pages.ph .lp-copyfor,.lp-done.ph .lp-copyfor{flex:1 1 100%;max-width:none;min-height:44px;font-size:16px;padding:0 12px}
+  .lp-pages.ph .lp-next .lp-nextrow{flex-wrap:wrap}
+  .lp-pages.ph .lp-next input{flex:1 1 100%;min-height:44px;font-size:16px;padding:0 12px}
+  .lp-pages.ph .lp-next .ibx-btn{flex:1 1 100%;min-height:44px;font-size:15px}
 }

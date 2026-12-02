@@ -132,7 +132,7 @@ assert.equal(formLinkUrl("", "free-guide"), "https://torerone.com/v/free-guide",
 assert.equal(formLinkUrl("https://torerone.com", null), null, "no slug: no link, never a made-up one");
 assert.equal(
   formLinkUrl("https://torerone.com", "free-guide", { keyword: "GUIDE", platform: "tiktok", medium: "comment" }),
-  "https://torerone.com/v/free-guide?kw=GUIDE&utm_source=tiktok&utm_medium=comment&utm_campaign=free-guide",
+  "https://torerone.com/v/free-guide?kw=GUIDE&utm_source=tiktok&utm_medium=comment&utm_campaign=free-guide&utm_content=GUIDE",
 );
 const L = "https://torerone.com/v/g";
 assert.equal(fillFormLink("Fill this out: {form_link} thanks", L, true), `Fill this out: ${L} thanks`, "placeholder expands in place");

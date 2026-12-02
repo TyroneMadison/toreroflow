@@ -172,7 +172,7 @@ assert.equal(zcalls.filter((z) => z.fn === "create").length, 0, "nothing created
 {
   const e = (await call("GET", "/clients/c-tor/triggers/video/p-sys", OWNER)).json();
   assert.equal(e.formLinkBare, "https://torerone.com/v/how-i-run-a-50-video-system");
-  assert.equal(e.formLink, "https://torerone.com/v/how-i-run-a-50-video-system?kw=SYSTEM&utm_medium=dm&utm_campaign=how-i-run-a-50-video-system");
+  assert.equal(e.formLink, "https://torerone.com/v/how-i-run-a-50-video-system?kw=SYSTEM&utm_medium=dm&utm_campaign=how-i-run-a-50-video-system&utm_content=SYSTEM");
   assert.equal(e.keyword, "SYSTEM");
   assert.equal(e.platforms.filter((p: Row) => p.on).length, 4);
 }

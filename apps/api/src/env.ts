@@ -213,6 +213,8 @@ export interface Env {
   PUBLIC_API_URL: string;
   /** Resend, the sender the worker uses. Read here only to tell a form submit whether an email can go. */
   RESEND_API_KEY: string;
+  /** L2: the signing secret (whsec_...) of the Resend webhook. Empty: /webhooks/resend answers 503 (dark launch). */
+  RESEND_WEBHOOK_SECRET: string;
 }
 
 export const env: Env = {
@@ -265,6 +267,7 @@ export const env: Env = {
   // The API's own domain (api.torerone.com) first: PUBLIC_API_URL on the server is the Tailscale name.
   PUBLIC_API_URL: /^[a-z0-9.-]+$/i.test(process.env.API_DOMAIN ?? "") ? `https://${process.env.API_DOMAIN}` : (process.env.PUBLIC_API_URL ?? "").trim().replace(/\/+$/, ""),
   RESEND_API_KEY: (process.env.RESEND_API_KEY ?? "").trim(),
+  RESEND_WEBHOOK_SECRET: (process.env.RESEND_WEBHOOK_SECRET ?? "").trim(),
 };
 
 /**

@@ -73,7 +73,9 @@ Optional body fields: `postId` (instead of `assetId`), `keyword`,
 `dmText` (must keep `{form_link}`), `title`. Also open to Polly on Torerone:
 `GET /clients/:id/landing-pages`, `PATCH .../landing-pages/:pid`,
 `PUT|DELETE .../landing-pages/:pid/file`, `GET .../landing-pages/leads`
-(and `leads.csv`), `POST .../landing-pages/scan`, `GET|PUT /clients/:id/sender-email`.
+(and `leads.csv`), `POST .../landing-pages/scan`, `GET|PUT /clients/:id/sender-email`,
+and (L2) `GET .../landing-pages/leads/:leadId/touches`, `GET /clients/:id/sender-health`,
+`POST /clients/:id/sender-email/test` (five an hour) and `GET /clients/:id/sender-email/tests`.
 `apps/api/src/routes/landingPages.check.ts` drives each one with Dud Rents and
 Caleb as owner and as Polly (all 403) and with a viewer (writes 403).
 
