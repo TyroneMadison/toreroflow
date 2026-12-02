@@ -19,6 +19,17 @@ export interface LandingFile {
   url: string | null;
 }
 
+/** LD1: the calendar video a page belongs to, as the card shows it. */
+export interface LinkedVideo {
+  id: string;
+  title: string;
+  thumbUrl: string | null;
+  status: string;
+  scheduledAt: string | null;
+  publishedAt: string | null;
+  platforms: string[];
+}
+
 export interface LandingPage {
   id: string;
   slug: string;
@@ -35,8 +46,33 @@ export interface LandingPage {
   nextStep?: { label: string; url: string } | null;
   file: LandingFile | null;
   leads: number;
+  /** LD1: the linked calendar video; null when not linked or its post was deleted. */
+  video?: LinkedVideo | null;
   createdAt: string;
   updatedAt: string;
+}
+
+/** LD1: the post status chip on a page's connected video, and the date beside it. */
+export function videoChip(v: LinkedVideo, fmt: (iso: string) => string = shortDate): { label: string; tone: "ok" | "bad" | "info" | ""; date: string | null } {
+  const label: Record<string, string> = { draft: "Draft", scheduled: "Scheduled", publishing: "Publishing", posted: "Posted", failed: "Failed" };
+  const tone: Record<string, "ok" | "bad" | "info" | ""> = { posted: "ok", failed: "bad", scheduled: "info", publishing: "info" };
+  const when = v.status === "posted" ? (v.publishedAt ?? v.scheduledAt) : v.scheduledAt;
+  return { label: label[v.status] ?? v.status, tone: tone[v.status] ?? "", date: when ? fmt(when) : null };
+}
+
+const shortDate = (iso: string) => new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+
+/** LD1: the page's public address as the delete confirmation names it: torerone.com/v/<slug>. */
+export const pageAddress = (p: Pick<LandingPage, "slug" | "formLink">): string => (p.formLink ? p.formLink.replace(/^https?:\/\//, "").replace(/[?#].*$/, "") : `torerone.com/v/${p.slug}`);
+
+/** LD1: what deleting a page does, line by line, for the confirmation. */
+export function deleteSummary(p: Pick<LandingPage, "slug" | "formLink" | "file" | "leads" | "calendarPostId">): string[] {
+  const out = [`${pageAddress(p)} stops working for good. Anyone with the link sees "not found".`];
+  if (p.file) out.push(`The attached file ${p.file.name} is deleted from storage.`);
+  out.push(p.leads ? `Its ${p.leads} ${p.leads === 1 ? "lead stays" : "leads stay"} in Leads and the CSV, under this page's name.` : "It has no leads yet.");
+  out.push("Its page views are removed.");
+  if (p.calendarPostId) out.push("Keyword rules on this video that send {form_link} are paused.");
+  return out;
 }
 
 export interface LandingLead {

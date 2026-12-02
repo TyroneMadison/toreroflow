@@ -5,6 +5,8 @@
 // refuses without a comment keyword, the file attach/replace/remove, the
 // public JSON (200, 404, no extra ids), the four-field submit (valid, invalid,
 // Other, honeypot, rate limit, email status) and torerone.com-only CORS.
+// LD1: deleting a page (leads kept, rules paused, views and file removed,
+// races, brands) and the linked calendar video on every page in one query.
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readdirSync } from "node:fs";
 import os from "node:os";
@@ -109,6 +111,18 @@ fake("post", {
     return { id: p.id, ...(select?.mediaAsset ? { mediaAsset: asset } : {}) };
   },
 });
+// LD1: the linked videos of a page list, one query however many pages (counted).
+let postFindMany = 0;
+(prisma.post as Row).findMany = async ({ where }: Row) => {
+  postFindMany++;
+  return POSTS.filter((x) => matches(x, where)).map((p) => ({
+    id: p.id,
+    clientId: p.clientId,
+    status: p.status ?? "scheduled",
+    mediaAsset: ASSETS.find((a) => a.id === p.mediaAssetId) ?? null,
+    targets: TARGETS.filter((t) => t.postId === p.id).map((t) => ({ platform: t.platform, scheduledAt: t.scheduledAt ?? null, publishedAt: t.publishedAt ?? null })),
+  }));
+};
 fake("postTarget", { findMany: async ({ where }: Row) => TARGETS.filter((t) => t.postId === where.postId) });
 fake("landingPage", {
   findUnique: async ({ where, select }: Row) => {
@@ -130,6 +144,15 @@ fake("landingPage", {
     Object.assign(p, data, { updatedAt: new Date() });
     return withCount(p, include);
   },
+  // LD1: the schema's onDelete rules: leads SET NULL, visits CASCADE; a missing row is P2025.
+  delete: async ({ where }: Row) => {
+    const i = pages.findIndex((x) => x.id === where.id);
+    if (i < 0) throw Object.assign(new Error("Record to delete does not exist."), { code: "P2025" });
+    const [p] = pages.splice(i, 1);
+    for (const l of leads) if (l.landingPageId === p!.id) l.landingPageId = null;
+    for (let j = visits.length - 1; j >= 0; j--) if (visits[j]!.landingPageId === p!.id) visits.splice(j, 1);
+    return p;
+  },
 });
 fake("landingLead", {
   findFirst: async ({ where }: Row) => leads.find((l) => matches(l, where)) ?? null,
@@ -150,8 +173,8 @@ fake("landingLead", {
   findUnique: async ({ where }: Row) => {
     const l = leads.find((x) => x.id === where.id);
     if (!l) return null;
-    const p = pages.find((x) => x.id === l.landingPageId)!;
-    return { ...l, page: { ...p, client: CLIENTS.find((c) => c.id === p.clientId) } };
+    const p = pages.find((x) => x.id === l.landingPageId);
+    return { ...l, page: p ? { ...p, client: CLIENTS.find((c) => c.id === p.clientId) } : null };
   },
 });
 fake("leadTouch", {
@@ -180,6 +203,14 @@ fake("landingVisit", {
     return {};
   },
 });
+(prisma.landingVisit as Row).aggregate = async ({ where }: Row) => ({ _sum: { count: visits.filter((v) => v.landingPageId === where.landingPageId).reduce((n, v) => n + v.count, 0) || null } });
+// LD1: keyword rules on a page's video (paused when their message needs {form_link}).
+const rules: Row[] = [];
+fake("dmAutomation", {
+  findMany: async ({ where }: Row) => rules.filter((r) => matches(r, where)),
+  updateMany: async ({ where, data }: Row) => ({ count: rules.filter((r) => matches(r, where)).map((r) => Object.assign(r, data)).length }),
+});
+fake("$transaction", async (fn: (tx: unknown) => Promise<unknown>) => fn(prisma));
 fake("rateLimitBucket", {
   upsert: async ({ where }: Row) => {
     const c = (buckets.get(where.key) ?? 0) + 1;
@@ -929,6 +960,159 @@ let gLead: Row;
   assert.equal((await signed("email.delivered", "re_dud")).json().ignored, true);
   assert.equal(emailSends.find((e) => e.id === "es-dud")!.delivery, null);
   Object.assign(env, { RESEND_WEBHOOK_SECRET: "" });
+}
+
+// ===========================================================================
+// LD1: the linked calendar video on each page, and deleting a page
+// ===========================================================================
+{
+  const { writeFileSync, mkdirSync } = await import("node:fs");
+  POSTS.push({ id: "p9", clientId: "toro", mediaAssetId: "as1", deletedAt: new Date(), createdAt: new Date(14) });
+  POSTS.find((x) => x.id === "p2")!.status = "scheduled";
+  TARGETS.push({ postId: "p2", platform: "instagram", publishedAt: null, scheduledAt: new Date("2026-12-10T15:00:00Z") });
+  TARGETS.push({ postId: "p2", platform: "tiktok", publishedAt: null, scheduledAt: new Date("2026-12-09T15:00:00Z") });
+  const mk = (id: string, extra: Row) =>
+    pages.push({ id, clientId: "toro", slug: id, title: `Page ${id}`, keyword: "GUIDE", enabled: true, thumbKey: null, destinationUrl: null, fileKey: null, fileName: null, fileSize: null, fileType: null, nextStepLabel: null, nextStepUrl: null, createdAt: new Date(), updatedAt: new Date(), calendarPostId: null, ...extra });
+  const fileKey = "toro/landing/ld-a/file-x.pdf";
+  mkdirSync(path.join(storage, "toro/landing/ld-a"), { recursive: true });
+  writeFileSync(path.join(storage, fileKey), "%PDF-1.4 sample");
+  mk("ld-a", { title: "Delete me", calendarPostId: "p2", fileKey, fileName: "guide.pdf", fileSize: 15, fileType: "application/pdf" });
+  mk("ld-b", { calendarPostId: null });
+  mk("ld-c", { calendarPostId: "p9", fileKey: "toro/landing/ld-c/file-gone.pdf" });
+  mk("ld-x", { calendarPostId: "p3" });
+
+  // The list: one post query for every page; linked, unlinked, deleted post, another brand's post.
+  postFindMany = 0;
+  const list = await call("GET", "/clients/toro/landing-pages", "viewer");
+  assert.equal(list.statusCode, 200);
+  assert.equal(postFindMany, 1, "one query for the linked videos");
+  const byId = (id: string) => (list.json().pages as Row[]).find((x) => x.id === id)!;
+  assert.deepEqual(byId("ld-a").video, {
+    id: "p2",
+    title: "Quiet video",
+    thumbUrl: byId("ld-a").video.thumbUrl,
+    status: "scheduled",
+    scheduledAt: "2026-12-09T15:00:00.000Z",
+    publishedAt: null,
+    platforms: ["instagram", "tiktok"],
+  });
+  assert.match(byId("ld-a").video.thumbUrl, /^\/files\/toro\/as2\/thumb\.jpg\?/, "the calendar's thumbnail");
+  assert.equal(byId("ld-b").video, null, "not linked");
+  assert.equal(byId("ld-c").video, null, "the linked post was deleted");
+  assert.equal(byId("ld-x").video, null, "another brand's post never shows");
+  assert.equal(byId(pageA.id).video.platforms.join(","), "instagram,youtube");
+  assert.equal(byId(pageA.id).video.publishedAt, "2026-12-03T12:00:00.000Z");
+  for (let i = 0; i < 20; i++) mk(`ld-many-${i}`, { calendarPostId: i % 2 ? "p1" : null });
+  postFindMany = 0;
+  await call("GET", "/clients/toro/landing-pages", "owner");
+  assert.equal(postFindMany, 1, "still one query with 20 more pages");
+  pages.splice(pages.findIndex((x) => x.id === "ld-many-0"), 20);
+  // Single-page answers carry it too (the card keeps its video after a save).
+  assert.equal((await call("PATCH", "/clients/toro/landing-pages/ld-a", "owner", { nextStepLabel: "", nextStepUrl: "" })).json().page.video.id, "p2");
+  assert.equal((await call("GET", "/clients/toro/landing-pages/ld-b", "owner")).json().page.video, null);
+
+  // What hangs off ld-a: two leads (one email still queued) with touches, views, rules on its video.
+  leads.push({ id: "ld-l1", landingPageId: "ld-a", clientId: "toro", firstName: "Sam", lastName: "Sample", email: "sam@example.test", heardAbout: "YouTube", heardAboutOther: null, keyword: "GUIDE", platform: "youtube", utmSource: "youtube", repeat: false, touchCount: 1, lastTouchAt: new Date(), emailStatus: "queued", emailError: null, emailSentAt: null, verifiedAt: null, openedAt: null, unsubscribedAt: null, contactedAt: null, createdAt: new Date(), updatedAt: new Date() });
+  leads.push({ id: "ld-l2", landingPageId: "ld-a", clientId: "toro", firstName: "Ari", lastName: "Example", email: "ari@example.test", heardAbout: "Instagram", heardAboutOther: null, keyword: "GUIDE", platform: "instagram", utmSource: "instagram", repeat: false, touchCount: 2, lastTouchAt: new Date(), emailStatus: "sent", emailError: null, emailSentAt: new Date(), verifiedAt: null, openedAt: null, unsubscribedAt: null, contactedAt: null, createdAt: new Date(), updatedAt: new Date() });
+  touches.push({ id: "ld-t1", leadId: "ld-l1", landingPageId: "ld-a", slug: "ld-a", createdAt: new Date() }, { id: "ld-t2", leadId: "ld-l2", landingPageId: "ld-a", slug: "ld-a", createdAt: new Date() });
+  visits.push({ landingPageId: "ld-a", day: "2026-12-01", source: "", count: 3 }, { landingPageId: "ld-a", day: "2026-12-02", source: "youtube", count: 2 }, { landingPageId: "ld-b", day: "2026-12-02", source: "", count: 7 });
+  const rule = (id: string, extra: Row) => rules.push({ id, clientId: "toro", linkedPostId: "p2", status: "live", deletedAt: null, autoPausedAt: null, pauseReason: null, published: { steps: [{ type: "message", text: "Here you go: {form_link}", button: null }] }, ...extra });
+  rule("r-form", {});
+  rule("r-reply", { published: { steps: [{ type: "message", text: "Thanks!", button: null }], publicReplyOn: true, publicReplies: ["Form: {form_link}"] } });
+  rule("r-plain", { published: { steps: [{ type: "message", text: "Thanks for the comment!", button: null }] } });
+  rule("r-other", { linkedPostId: "p1" });
+  rule("r-draft", { status: "draft" });
+  rule("r-dud", { clientId: "dud" });
+
+  // Who may: viewers 403, other brands 403 (Polly too), another brand's page id 404 and untouched.
+  const v = await call("DELETE", "/clients/toro/landing-pages/ld-a", "viewer");
+  assert.equal(v.statusCode, 403);
+  assert.equal(v.json().reason, "viewer_read_only");
+  for (const who of ["owner", "polly"] as const) {
+    const d = await call("DELETE", "/clients/dud/landing-pages/lp-dud", who);
+    assert.equal(d.statusCode, 403, who);
+    assert.equal(d.json().reason, "torerone_only");
+  }
+  const cross = await call("DELETE", "/clients/toro/landing-pages/lp-dud", "owner");
+  assert.equal(cross.statusCode, 404);
+  assert.deepEqual(cross.json(), { error: "landing page not found" }, "says nothing about the other brand's page");
+  assert.ok(pages.some((x) => x.id === "lp-dud") && pages.some((x) => x.id === "ld-a"), "nothing deleted yet");
+  assert.equal((await call("DELETE", "/clients/toro/landing-pages/never-was", "owner")).statusCode, 404);
+
+  // The owner deletes ld-a.
+  const del = await call("DELETE", "/clients/toro/landing-pages/ld-a", "owner");
+  assert.equal(del.statusCode, 200, del.body);
+  assert.deepEqual(del.json(), { deleted: true, pageId: "ld-a", slug: "ld-a", title: "Delete me", leadsKept: 2, emailsSkipped: 1, rulesPaused: 2, visitsRemoved: 5, fileRemoved: true });
+  assert.ok(!pages.some((x) => x.id === "ld-a"));
+  assert.ok(!existsSync(path.join(storage, fileKey)), "the file is gone from storage");
+  assert.ok(!existsSync(path.join(storage, "toro/landing/ld-a")), "and its folder");
+  // Leads kept: page link null, title and slug copied; the queued email skipped; touches kept.
+  for (const id of ["ld-l1", "ld-l2"]) {
+    const l = leads.find((x) => x.id === id)!;
+    assert.equal(l.landingPageId, null, id);
+    assert.equal(l.pageTitle, "Delete me");
+    assert.equal(l.pageSlug, "ld-a");
+  }
+  assert.equal(leads.find((x) => x.id === "ld-l1")!.emailStatus, "skipped_no_file");
+  assert.equal(leads.find((x) => x.id === "ld-l2")!.emailStatus, "sent", "a sent email stays sent");
+  assert.equal(touches.filter((t) => t.landingPageId === "ld-a").length, 2, "touches kept");
+  assert.equal(visits.filter((x) => x.landingPageId === "ld-a").length, 0, "its views went with it");
+  assert.equal(visits.filter((x) => x.landingPageId === "ld-b").length, 1, "other pages' views stay");
+  // Rules: the two whose message needs {form_link} paused with the reason; the rest untouched.
+  const st = (id: string) => rules.find((r) => r.id === id)!;
+  for (const id of ["r-form", "r-reply"]) {
+    assert.equal(st(id).status, "paused", id);
+    assert.match(st(id).pauseReason, /landing page was deleted/);
+    assert.ok(st(id).autoPausedAt instanceof Date);
+  }
+  for (const id of ["r-plain", "r-other", "r-dud"]) assert.equal(st(id).status, "live", id);
+  assert.equal(st("r-draft").status, "draft");
+
+  // A second delete is 404; the public page is the unknown-slug 404, CORS and all.
+  assert.equal((await call("DELETE", "/clients/toro/landing-pages/ld-a", "owner")).statusCode, 404);
+  const origin = { origin: "https://torerone.com" };
+  const gone = await call("GET", "/public/landing-pages/ld-a", null, undefined, origin);
+  const never = await call("GET", "/public/landing-pages/never-was", null, undefined, origin);
+  assert.equal(gone.statusCode, 404);
+  assert.deepEqual(gone.json(), never.json());
+  assert.equal(gone.headers["access-control-allow-origin"], never.headers["access-control-allow-origin"]);
+  assert.equal(gone.headers["access-control-allow-origin"], "https://torerone.com");
+  assert.equal((await call("POST", "/public/landing-pages/ld-a/submit", null, { firstName: "A", lastName: "B", email: "a@example.test", heardAbout: "YouTube" }, origin)).statusCode, 404);
+
+  // The kept leads still list, filter and export under the page's name.
+  const ll = (await call("GET", "/clients/toro/landing-pages/leads", "viewer")).json();
+  const kept = (ll.leads as Row[]).filter((l) => l.slug === "ld-a");
+  assert.equal(kept.length, 2);
+  assert.ok(kept.every((l) => l.videoTitle === "Delete me" && l.pageDeleted === true && l.landingPageId === null));
+  assert.equal((await call("GET", "/clients/toro/landing-pages/leads?keyword=GUIDE", "owner")).statusCode, 200);
+  const csv = await call("GET", "/clients/toro/landing-pages/leads.csv", "owner");
+  assert.equal(csv.statusCode, 200);
+  assert.ok(csv.body.includes("Delete me") && csv.body.includes("sam@example.test"));
+  assert.equal((await call("PATCH", "/clients/toro/landing-pages/leads/ld-l2", "owner", { contacted: true })).statusCode, 200, "Contacted still works");
+  assert.equal((await call("GET", "/clients/toro/landing-pages/leads/ld-l2/touches", "owner")).json().touches.length, 1);
+  // Their email links still answer: the file is gone (410), unsubscribe works.
+  const verify = await call("GET", `/public/leads/verify?t=${encodeURIComponent(leadLinkToken("ld-l2", "verify", env.JWT_SECRET))}`, null);
+  assert.equal(verify.statusCode, 410);
+  assert.ok(leads.find((x) => x.id === "ld-l2")!.verifiedAt instanceof Date);
+  assert.equal((await call("POST", `/public/unsubscribe?t=${encodeURIComponent(leadLinkToken("ld-l2", "unsub", env.JWT_SECRET))}`, null)).statusCode, 200);
+
+  // Polly may delete; no file: fileRemoved false. A file already missing from storage: still 200.
+  const b = await call("DELETE", "/clients/toro/landing-pages/ld-b", "polly");
+  assert.equal(b.statusCode, 200);
+  assert.equal(b.json().fileRemoved, false);
+  assert.equal(b.json().visitsRemoved, 7);
+  const c = await call("DELETE", "/clients/toro/landing-pages/ld-c", "owner");
+  assert.equal(c.statusCode, 200, "a missing file never fails the delete");
+  assert.equal(c.json().fileRemoved, false);
+  assert.equal(c.json().rulesPaused, 0);
+
+  // Two deletes at once: one 200, one 404, never a 500.
+  const both = await Promise.all([call("DELETE", "/clients/toro/landing-pages/ld-x", "owner"), call("DELETE", "/clients/toro/landing-pages/ld-x", "polly")]);
+  assert.deepEqual(both.map((r) => r.statusCode).sort(), [200, 404]);
+  assert.ok(!pages.some((x) => x.id === "ld-x"));
+  // The list no longer has any of them.
+  const after = (await call("GET", "/clients/toro/landing-pages", "owner")).json().pages as Row[];
+  assert.ok(!after.some((x) => ["ld-a", "ld-b", "ld-c", "ld-x"].includes(x.id)));
 }
 
 globalThis.fetch = realFetch;

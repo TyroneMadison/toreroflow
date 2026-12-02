@@ -98,6 +98,8 @@ fake("post", {
     const p = POSTS.filter((x) => (where.id ? x.id === where.id : x.mediaAssetId === where.mediaAssetId) && x.clientId === where.clientId && !x.deletedAt)[0];
     return p ? postView(p) : null;
   },
+  // LD1: the page's linked video on every page answer.
+  findMany: async ({ where }: Row) => POSTS.filter((x) => where.id.in.includes(x.id) && x.clientId === where.clientId && !x.deletedAt).map((p) => ({ ...postView(p), status: "scheduled", mediaAsset: null })),
 });
 fake("postTarget", { update: async ({ where, data }: Row) => apply(TARGETS.find((t) => t.id === where.id)!, data) });
 fake("landingPage", {

@@ -2715,8 +2715,13 @@ model YouTubeQuotaDay {
 /// Someone who filled in a landing page form.
 model LandingLead {
   id              String      @id @default(cuid())
-  landingPageId   String
+  /// Null once the page is deleted (LD1): the lead stays as history.
+  landingPageId   String?
   clientId        String
+  /// LD1: the page's title and slug, copied in when the page is deleted, so
+  /// the Leads list and CSV still name it.
+  pageTitle       String?
+  pageSlug        String?
   firstName       String
   lastName        String
   /// Trimmed and lower case.
@@ -2760,7 +2765,7 @@ model LandingLead {
   createdAt       DateTime    @default(now())
   updatedAt       DateTime    @updatedAt
 
-  page    LandingPage @relation(fields: [landingPageId], references: [id], onDelete: Cascade)
+  page    LandingPage? @relation(fields: [landingPageId], references: [id], onDelete: SetNull)
   touches LeadTouch[]
 
   @@unique([landingPageId, email])

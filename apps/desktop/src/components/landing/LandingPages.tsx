@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
-import { api, fileUrl, type ClientSummary } from "../../lib/api";
-import { COPY_SOURCES, copyLinkFor, leadsPath, showLanding, type LandingPage } from "../../lib/landing";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { platformLabel } from "@toreroflow/core";
+import { api, ApiError, fileUrl, type ClientSummary } from "../../lib/api";
+import { COPY_SOURCES, copyLinkFor, deleteSummary, leadsPath, pageAddress, showLanding, videoChip, type LandingPage } from "../../lib/landing";
 import { navigatePath } from "../../lib/routes";
-import { I, Switch } from "../automations/parts";
+import { Dialog, I } from "../automations/parts";
 import { useToast } from "../Toasts";
 import FileRow from "./FileRow";
 import "./landing.css";
@@ -10,9 +11,11 @@ import "./landing.css";
 /**
  * Create > Workflows > Automations: the brand's landing pages (K1, Torerone
  * only; nothing renders for any other brand). One per calendar video, each
- * with its torerone.com form link and Copy, on/off, the per-video file and
- * its leads count. A card in the area's existing side column (desktop) or one
- * more section under Basic replies (phone): no new tab or nav.
+ * with its torerone.com form link and Copy, the per-video file, its leads
+ * count, its connected calendar video and Delete (LD1: the page for good,
+ * after a confirmation; the old On/Off switch is gone from the card). A card
+ * in the area's existing side column (desktop) or one more section under
+ * Basic replies (phone): no new tab or nav.
  */
 export default function LandingPages({ client, phone, viewer }: { client: ClientSummary; phone: boolean; viewer: boolean }) {
   const toast = useToast();
@@ -20,6 +23,8 @@ export default function LandingPages({ client, phone, viewer }: { client: Client
   const [failed, setFailed] = useState(false);
   // L2: which source each page's Copy is for (YouTube until changed).
   const [src, setSrc] = useState<Record<string, string>>({});
+  // LD1: the page whose delete confirmation is open.
+  const [deleting, setDeleting] = useState<LandingPage | null>(null);
   const on = showLanding(client);
 
   const load = useCallback(async () => {
@@ -45,14 +50,10 @@ export default function LandingPages({ client, phone, viewer }: { client: Client
       toast.fail("Could not copy the link", err);
     }
   };
-  const toggle = async (p: LandingPage, enabled: boolean) => {
-    replace({ ...p, enabled });
-    try {
-      replace((await api.patch<{ page: LandingPage }>(`/clients/${client.id}/landing-pages/${p.id}`, { enabled })).page);
-    } catch (err) {
-      replace(p);
-      toast.fail(enabled ? "Could not turn the page on" : "Could not turn the page off", err);
-    }
+  const deleted = (p: LandingPage) => {
+    setDeleting(null);
+    setPages((ps) => (ps ?? []).filter((x) => x.id !== p.id));
+    toast.success(p.leads ? `Landing page deleted. Its ${p.leads} ${p.leads === 1 ? "lead stays" : "leads stay"} in Leads.` : "Landing page deleted.");
   };
   const total = (pages ?? []).reduce((n, p) => n + p.leads, 0);
 
@@ -100,8 +101,14 @@ export default function LandingPages({ client, phone, viewer }: { client: Client
                     {!p.enabled && <span className="au-pill nodot">Off</span>}
                   </small>
                 </span>
-                <Switch on={p.enabled} label={`${p.enabled ? "Turn off" : "Turn on"} the page for ${p.title}`} disabled={viewer} onChange={(v) => void toggle(p, v)} />
+                {!viewer && (
+                  <button type="button" className="lp-del" onClick={() => setDeleting(p)} aria-label={`Delete the landing page ${p.title}`} data-testid="landing-page-delete">
+                    <I name="i-trash" />
+                    Delete
+                  </button>
+                )}
               </div>
+              <ConnectedVideo page={p} />
               {p.formLink && (
                 <div className="lp-linkrow">
                   <label className="vh" htmlFor={`lp-src-${p.id}`}>
@@ -132,7 +139,135 @@ export default function LandingPages({ client, phone, viewer }: { client: Client
           ))}
         </ul>
       )}
+      {deleting && <DeletePage clientId={client.id} page={deleting} phone={phone} onCancel={() => setDeleting(null)} onDeleted={deleted} />}
     </section>
+  );
+}
+
+/**
+ * The calendar video the page belongs to (LD1): thumbnail, title (two lines
+ * at most), the post's status and date, and its platforms. Not tappable: the
+ * calendar has no route to one post. Unlinked, or its post deleted: one muted line.
+ */
+function ConnectedVideo({ page }: { page: LandingPage }) {
+  const v = page.video;
+  if (!v) {
+    return (
+      <p className="lp-vnone" data-testid={`landing.page.${page.id}.video.none`}>
+        Not linked to a calendar video
+      </p>
+    );
+  }
+  const chip = videoChip(v);
+  return (
+    <div className="lp-vid" data-testid={`landing.page.${page.id}.video`}>
+      <span className="lp-flab">Connected video</span>
+      <div className="lp-vrow">
+        <span className="lp-vthumb" aria-hidden="true">
+          {v.thumbUrl && <img src={fileUrl(v.thumbUrl) ?? undefined} alt="" />}
+        </span>
+        <span className="lp-vtxt">
+          <b className="lp-vtitle" title={v.title}>
+            {v.title}
+          </b>
+          <span className="lp-vmeta">
+            <span className={`au-pill${chip.tone ? ` ${chip.tone}` : ""}`}>{chip.label}</span>
+            {chip.date && <span className="lp-vdate">{chip.date}</span>}
+            {v.platforms.map((pl) => (
+              <span key={pl} className="au-pill nodot lp-vpf">
+                {platformLabel(pl)}
+              </span>
+            ))}
+          </span>
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Delete a landing page (LD1): names the page and its torerone.com address,
+ * says it is permanent and what goes with it. Cancel has the focus; Tab stays
+ * inside; Escape closes (not while the delete is running). Only Delete calls
+ * the API, once; a page someone else already deleted counts as deleted.
+ */
+function DeletePage({ clientId, page, phone, onCancel, onDeleted }: { clientId: string; page: LandingPage; phone: boolean; onCancel(): void; onDeleted(p: LandingPage): void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
+  useEffect(() => cancel.current?.focus(), []);
+  // Keep Tab inside the dialog.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Tab") return;
+      const box = document.querySelector<HTMLElement>('[data-testid="landing.delete"]');
+      const els = box ? [...box.querySelectorAll<HTMLElement>("button:not([disabled]), a[href], input, select, textarea")] : [];
+      if (!box || !els.length) return;
+      const first = els[0]!;
+      const last = els[els.length - 1]!;
+      if (!box.contains(document.activeElement)) {
+        e.preventDefault();
+        first.focus();
+      } else if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+  const confirm = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.del(`/clients/${clientId}/landing-pages/${page.id}`);
+      onDeleted(page);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) return onDeleted(page);
+      setError(err instanceof Error ? err.message : "Try again.");
+      setBusy(false);
+    }
+  };
+  const close = () => {
+    if (!busy) onCancel();
+  };
+  return (
+    <Dialog
+      phone={phone}
+      title="Delete this landing page?"
+      sub="Deleting is permanent. It cannot be undone."
+      onClose={close}
+      testId="landing.delete"
+      foot={
+        <>
+          <button ref={cancel} type="button" className={phone ? "mb-btn" : "au-hbtn"} onClick={close} disabled={busy} data-testid="landing.delete.cancel">
+            Cancel
+          </button>
+          <button type="button" className={phone ? "mb-btn danger solid" : "au-hbtn lp-danger"} onClick={() => void confirm()} disabled={busy} aria-busy={busy} data-testid="landing.delete.confirm">
+            {busy ? "Deleting..." : "Delete for good"}
+          </button>
+        </>
+      }
+    >
+      <div className="lp-delname" data-testid="landing.delete.name">
+        <b>{page.title}</b>
+        <span>{pageAddress(page)}</span>
+      </div>
+      <ul className="lp-delsum">
+        {deleteSummary(page).map((l) => (
+          <li key={l}>{l}</li>
+        ))}
+      </ul>
+      {error && (
+        <p className="lp-delerr" role="alert" data-testid="landing.delete.error">
+          Could not delete the page. {error}
+        </p>
+      )}
+    </Dialog>
   );
 }
 

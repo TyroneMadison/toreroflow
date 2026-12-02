@@ -41,7 +41,7 @@ const prisma = {
     findMany: async ({ where, take }: Row) => leads.filter((r) => matches(r, where)).slice(0, take).map((r) => ({ id: r.id })),
     findUnique: async ({ where }: Row) => {
       const r = leads.find((x) => x.id === where.id);
-      return r ? { ...r, page: pages[r.landingPageId] } : null;
+      return r ? { ...r, page: r.landingPageId ? pages[r.landingPageId] : null } : null;
     },
     update: async ({ where, data }: Row) => apply(leads.find((x) => x.id === where.id)!, data),
   },
@@ -111,6 +111,13 @@ assert.match(sent[3]!.html, /Download the file/);
 lead("d", "none");
 await run();
 assert.equal(byId("d").emailStatus, "skipped_no_file");
+assert.equal(sent.length, 4);
+
+// 4b. LD1: the landing page was deleted after the lead came in (its link is null): skipped, nothing sent.
+lead("d2", null as never);
+await run();
+assert.equal(byId("d2").emailStatus, "skipped_no_file");
+assert.match(byId("d2").emailError, /landing page was deleted/);
 assert.equal(sent.length, 4);
 
 // 5. Resend refuses (domain not verified): retried, then failed with Resend's words.
