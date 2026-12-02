@@ -1,7 +1,8 @@
 import type { FastifyRequest } from "fastify";
-import { decryptSecret, getPrisma, publishDmEvent, signedFilePath, type DmAccount, type Prisma } from "@toreroflow/db";
+import { decryptSecret, getPrisma, pullZernioThreads, signedFilePath, type DmAccount, type Prisma } from "@toreroflow/db";
 import {
   DM_STAGES,
+  dmPlatformOf,
   type DmAttachmentView,
   type DmContactView,
   type DmMessageView,
@@ -9,7 +10,7 @@ import {
   type DmStatus,
   type DmThreadView,
 } from "@toreroflow/core";
-import { ZernioProvider, type InboxConversation, type InboxMessage } from "@toreroflow/publishers";
+import { ZernioProvider, type InboxMessage } from "@toreroflow/publishers";
 import { env, missingMetaConfig } from "../env";
 
 /**
@@ -52,12 +53,15 @@ export async function ownedClient(clientId: string, agencyId: string): Promise<C
   });
 }
 
+/** The automations' platforms (F4): Instagram and Messenger. */
 export const DM_PLATFORMS = ["instagram", "facebook"] as const;
+/** The Inbox's, Contacts' and AI replies' (TT1): TikTok too, through Zernio, reply only. */
+export const INBOX_PLATFORMS = [...DM_PLATFORMS, "tiktok"] as const;
 
-/** The client's Instagram and Facebook accounts, each with its DM row if it has one. */
-export async function dmSocialAccounts(clientId: string) {
+/** The client's accounts on these platforms (Instagram and Facebook unless asked), each with its DM row if it has one. */
+export async function dmSocialAccounts(clientId: string, platforms: readonly string[] = DM_PLATFORMS) {
   return getPrisma().socialAccount.findMany({
-    where: { clientId, deletedAt: null, platform: { in: [...DM_PLATFORMS] } },
+    where: { clientId, deletedAt: null, platform: { in: [...platforms] as Array<"instagram" | "facebook" | "tiktok"> } },
     select: {
       id: true,
       platform: true,
@@ -109,103 +113,10 @@ export async function syncZernioThreads(client: ClientRow, socials: DmSocial[]):
   const key = `${client.id}:${targets.map((s) => s.id).sort().join(",")}`;
   const last = lastZernioSync.get(key);
   if (last && Date.now() - last.at < ZERNIO_SYNC_MS) return last.warnings;
-  const warnings = await pullZernio(z, client, targets);
+  // The mirror itself is shared with the worker's TikTok pass (packages/db zernioDm.ts).
+  const warnings = await pullZernioThreads(z, client, targets);
   lastZernioSync.set(key, { at: Date.now(), warnings });
   if (lastZernioSync.size > 2000) lastZernioSync.delete(lastZernioSync.keys().next().value!);
-  return warnings;
-}
-
-async function pullZernio(z: ZernioProvider, client: ClientRow, targets: DmSocial[]): Promise<string[]> {
-  if (!client.providerProfileId) return [];
-  const prisma = getPrisma();
-  const warnings: string[] = [];
-  for (const s of targets) {
-    let conversations: InboxConversation[];
-    try {
-      conversations = await z.conversations(client.providerProfileId, { accountId: s.providerAccountId! });
-    } catch (e) {
-      warnings.push(`Zernio could not read @${s.handle}: ${e instanceof Error ? e.message : "request failed"}`);
-      continue;
-    }
-    const account =
-      s.dmAccount ??
-      (await prisma.dmAccount.upsert({
-        where: { socialAccountId: s.id },
-        create: { clientId: client.id, socialAccountId: s.id, platform: s.platform, transport: "zernio", username: s.handle },
-        update: {},
-      }));
-    const ids = conversations.map((c) => c.id).filter(Boolean);
-    const existing = new Map(
-      (
-        await prisma.dmThread.findMany({
-          where: { dmAccountId: account.id, externalId: { in: ids } },
-          include: { contact: true },
-        })
-      ).map((t) => [t.externalId!, t]),
-    );
-    for (const c of conversations) {
-      if (!c.id) continue;
-      const at = c.updatedTime ? new Date(c.updatedTime) : null;
-      const have = existing.get(c.id);
-      // Read here after their last message: Zernio still counts it unread, we do not.
-      const unread = have?.readAt && at && have.readAt >= at ? 0 : c.unreadCount;
-      const preview = c.lastMessage?.slice(0, 200) ?? null;
-      // Zernio's list does not say who wrote last. Our own reply keeps its "out"
-      // (same words), unread words are theirs, anything else is not guessed
-      // (opening the thread fills it in from the messages).
-      const lastDirection = have && preview === have.lastPreview ? have.lastDirection : c.unreadCount > 0 ? "in" : null;
-      if (have) {
-        const moved = (at?.getTime() ?? 0) !== (have.lastMessageAt?.getTime() ?? 0);
-        if (moved || unread !== have.unread || preview !== have.lastPreview) {
-          await prisma.dmThread.update({
-            where: { id: have.id },
-            data: {
-              lastMessageAt: at,
-              lastPreview: preview,
-              lastDirection,
-              unread,
-              ...(moved && have.status === "done" ? { status: "open" } : {}),
-            },
-          });
-          // Zernio has no push to us: this poll is how a Zernio message reaches the other open Inboxes.
-          await publishDmEvent({ clientId: client.id, threadId: have.id, kind: "thread" });
-        }
-        if (c.participantPicture !== have.contact.avatarUrl || (c.participantName && c.participantName !== have.contact.displayName)) {
-          await prisma.dmContact.update({
-            where: { id: have.contactId },
-            data: { avatarUrl: c.participantPicture, displayName: c.participantName ?? have.contact.displayName },
-          });
-        }
-        continue;
-      }
-      const externalId = c.participantId ?? `conv:${c.id}`;
-      const contact = await prisma.dmContact.upsert({
-        where: { dmAccountId_externalId: { dmAccountId: account.id, externalId } },
-        create: {
-          dmAccountId: account.id,
-          externalId,
-          displayName: c.participantName,
-          avatarUrl: c.participantPicture,
-        },
-        update: { displayName: c.participantName ?? undefined, avatarUrl: c.participantPicture },
-      });
-      const created = await prisma.dmThread.upsert({
-        where: { dmAccountId_contactId: { dmAccountId: account.id, contactId: contact.id } },
-        create: {
-          dmAccountId: account.id,
-          contactId: contact.id,
-          source: "zernio",
-          externalId: c.id,
-          lastMessageAt: at,
-          lastPreview: preview,
-          lastDirection,
-          unread,
-        },
-        update: { externalId: c.id, lastMessageAt: at, lastPreview: preview, lastDirection, unread },
-      });
-      if (created?.id) await publishDmEvent({ clientId: client.id, threadId: created.id, kind: "thread" });
-    }
-  }
   return warnings;
 }
 
@@ -239,10 +150,11 @@ export function contactView(c: ContactRow): DmContactView {
 
 export function threadView(t: ThreadRow): DmThreadView {
   const native = t.source === "native";
+  const tiktok = t.dmAccount.platform === "tiktok";
   return {
     id: t.id,
     source: native ? "native" : "zernio",
-    platform: t.dmAccount.platform === "facebook" ? "facebook" : "instagram",
+    platform: dmPlatformOf(t.dmAccount.platform),
     accountId: t.dmAccount.socialAccount.id,
     accountHandle: t.dmAccount.socialAccount.handle,
     status: (["open", "waiting", "done"].includes(t.status) ? t.status : "open") as DmStatus,
@@ -251,7 +163,7 @@ export function threadView(t: ThreadRow): DmThreadView {
     lastMessageAt: iso(t.lastMessageAt),
     lastPreview: t.lastPreview,
     lastDirection: t.lastDirection === "in" || t.lastDirection === "out" ? t.lastDirection : null,
-    windowEndsAt: native ? iso(t.windowEndsAt) : null,
+    windowEndsAt: native || tiktok ? iso(t.windowEndsAt) : null,
     // A thread only exists once they wrote, so a reply is always into an existing conversation.
     canReply: native ? t.dmAccount.status === "active" && t.dmAccount.transport === "native" : !!t.externalId,
     contact: contactView(t.contact),

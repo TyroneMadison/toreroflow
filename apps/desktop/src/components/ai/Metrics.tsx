@@ -20,7 +20,7 @@ import "./areas.css";
  */
 
 type MetricsResponse = DmMetricsView & {
-  accounts: Array<{ accountId: string; platform: "instagram" | "facebook"; handle: string; transport: "native" | "zernio"; chosen: boolean }>;
+  accounts: Array<{ accountId: string; platform: "instagram" | "facebook" | "tiktok"; handle: string; transport: "native" | "zernio"; chosen: boolean }>;
   partial: boolean;
 };
 
@@ -240,7 +240,7 @@ export default function Metrics({ client }: { client: ClientSummary }) {
               <Pf p={PF_ID[a.platform]} size="sm" />
               <span className="lt">
                 <b>{a.platform === "facebook" ? "Messenger" : `@${a.handle}`}</b>
-                <small>{a.platform === "facebook" ? `${client.name} page` : "Instagram"}</small>
+                <small>{a.platform === "facebook" ? `${client.name} page` : a.platform === "tiktok" ? "TikTok" : "Instagram"}</small>
               </span>
             </button>
           );

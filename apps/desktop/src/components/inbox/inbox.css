@@ -14,6 +14,8 @@
   --ibx-ok:#16784f;--ibx-bad:#b4233f;--ibx-info:#1d5fc0;--ibx-warn:#8a5200;--ibx-paused:#8a5200;--ibx-trial:#0f766e;--ibx-drive:#7e3fc0}
 :where(.ibx-wrap,.ibx-phone-thread,.ibx-detsheet,.ibx-actsheet) button{font-family:inherit;color:inherit;letter-spacing:inherit;cursor:pointer;border:0;background:none;text-align:inherit;padding:0}
 :where(.ibx-wrap,.ibx-phone-thread) button:disabled{cursor:not-allowed;opacity:.5}
+/* TikTok text or photo (TT1): the attach button looks off but still answers a tap with the hint. */
+:where(.ibx-wrap,.ibx-phone-thread) .ibx-ib[aria-disabled="true"]{opacity:.5}
 .ibx-wrap :focus-visible{outline:2px solid var(--accent-hi);outline-offset:2px}
 .ibx-i{width:16px;height:16px;flex:none;stroke:currentColor;stroke-width:1.8;fill:none;stroke-linecap:round;stroke-linejoin:round}
 .ibx-wrap .vh,.ibx-phone-thread .vh,.vh{position:absolute !important;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}

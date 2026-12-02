@@ -23,10 +23,11 @@ const PHONE_SUB: Partial<Record<ScreenId, string>> = {
 };
 
 /** Desktop subtitles for the Workflows areas that have their own screen (mockups round 1 02, round 2 04). */
-const AREA_SUB: Partial<Record<string, (brand: string) => string>> = {
-  inbox: (b) => `Instagram and Messenger conversations for ${b}, in one list.`,
+/** tiktok: the brand has a TikTok account (TT1), so its DMs are in these lists too. */
+const AREA_SUB: Partial<Record<string, (brand: string, tiktok: boolean) => string>> = {
+  inbox: (b, tt) => (tt ? `Instagram, Messenger and TikTok conversations for ${b}, in one list.` : `Instagram and Messenger conversations for ${b}, in one list.`),
   automations: (b) => `${b}. Each automation is a trigger plus the messages it sends.`,
-  contacts: (b) => `Everyone who has messaged ${b} on Instagram or Messenger.`,
+  contacts: (b, tt) => (tt ? `Everyone who has messaged ${b} on Instagram, Messenger or TikTok.` : `Everyone who has messaged ${b} on Instagram or Messenger.`),
   "ai-replies": (b) => `Answers DMs for ${b} and hands the chat to your team when it is not sure.`,
   metrics: (b) => `How DMs and automations did for ${b}.`,
   "auto-post": () => "Videos that post on their own: Drive auto-post, plus the fan-out rules you have saved.",
@@ -151,7 +152,7 @@ export default function PageHeader({
             ))}
           </div>
           <h1>{own?.title ?? title ?? area?.label ?? page.label}</h1>
-          <div className="tf-sub">{own?.sub ?? subtitle ?? (area && AREA_SUB[area.id]?.(selectedClient?.name ?? "this brand")) ?? "Toreroflow by Torerone"}</div>
+          <div className="tf-sub">{own?.sub ?? subtitle ?? (area && AREA_SUB[area.id]?.(selectedClient?.name ?? "this brand", !!selectedClient?.accounts.some((a) => a.platform === "tiktok" && a.status === "connected"))) ?? "Toreroflow by Torerone"}</div>
         </div>
       </div>
       <div className="tf-ctr">{own?.controls ?? controls}</div>

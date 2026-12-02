@@ -2573,6 +2573,9 @@ model DmAiSettings {
   handoffWords     String[] @default([])
   /// Most AI replies sent per account per day; past it they stay drafts.
   dailyCap         Int      @default(50)
+  /// When AI replies were last turned on (TT1). TikTok chats answer only
+  /// messages after it, never history the first sync pulled in.
+  enabledAt        DateTime?
   updatedById      String?
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt

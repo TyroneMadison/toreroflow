@@ -594,8 +594,9 @@ function postComment(raw: unknown): PostComment {
 export class ZernioProvider {
   constructor(private readonly apiKey: string) {}
 
-  private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  private async request<T>(method: string, path: string, body?: unknown, extra: Record<string, string> = {}): Promise<T> {
     const headers: Record<string, string> = {
+      ...extra,
       Authorization: `Bearer ${this.apiKey}`,
     };
     if (body !== undefined) headers["Content-Type"] = "application/json";
@@ -1323,16 +1324,26 @@ export class ZernioProvider {
     return { count, exact: false, stopped: false };
   }
 
-  /** Reply in a thread as the connected account. */
+  /**
+   * Reply in a thread as the connected account. TikTok (TT1): text, or one
+   * public image by attachmentUrl, never both. idempotencyKey goes as
+   * Zernio's Idempotency-Key header: the same key and body within 24 hours
+   * replays the first answer instead of sending again.
+   */
   async sendMessage(
     conversationId: string,
-    input: { accountId: string; message: string; buttons?: DmButton[] },
-  ): Promise<void> {
-    await this.request(
+    input:
+      | { accountId: string; message: string; buttons?: DmButton[] }
+      | { accountId: string; attachmentUrl: string; attachmentType: "image" },
+    opts: { idempotencyKey?: string } = {},
+  ): Promise<{ messageId: string | null }> {
+    const data = await this.request<{ data?: { messageId?: unknown } } | null>(
       "POST",
       `/inbox/conversations/${encodeURIComponent(conversationId)}/messages`,
       input,
+      opts.idempotencyKey ? { "Idempotency-Key": opts.idempotencyKey } : {},
     );
+    return { messageId: str(data?.data?.messageId) };
   }
 
   /**

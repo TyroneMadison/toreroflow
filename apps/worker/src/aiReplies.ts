@@ -1,5 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { decryptSecret, getPrisma, Prisma, publishDmEvent, type DmAccount, type DmAiDraft } from "@toreroflow/db";
+import { decryptSecret, getPrisma, Prisma, publishDmEvent, tiktokThreadState, type DmAccount, type DmAiDraft } from "@toreroflow/db";
 import {
   costCents,
   DM_AI_DECISION_SCHEMA,
@@ -7,19 +7,24 @@ import {
   DM_AI_QUIET_MS,
   DM_WINDOW_MS,
   dmAiBrandOf,
+  dmAiChannelOf,
   dmAiDelayMs,
   dmAiNoDraft,
   dmAiNoSend,
   dmAiSettingsOf,
   dmAiTranscript,
   dmAiTurn,
+  dmPlatformOf,
   DM_AI_OPT_OUT_WHY,
+  TIKTOK_DM,
+  tiktokSendError,
+  tiktokWindow,
   type DmAiContext,
   type DmAiLine,
   type DmAiSettings,
   type DmStage,
 } from "@toreroflow/core";
-import { igSend, igTyping, InstagramError, previewOf, ZernioProvider } from "@toreroflow/publishers";
+import { igSend, igTyping, InstagramError, previewOf, ZernioError, ZernioProvider } from "@toreroflow/publishers";
 import { markRevoked } from "./dm";
 import { env } from "./env";
 
@@ -37,6 +42,13 @@ import { env } from "./env";
  * never written for unprompted and never sent by the AI: a person asks for a
  * draft there, and sends it. One draft per inbound message (unique), so a
  * retry or a second tick never writes or sends twice.
+ *
+ * TikTok (TT1) goes through Zernio and is answered on its own like native
+ * Instagram, inside TikTok's rules: 10 replies within 48 hours of their last
+ * message, read fresh from Zernio before every send, and only messages that
+ * came after AI replies were turned on (enabledAt), never the history the
+ * first sync pulled in. Each bubble goes with an Idempotency-Key of its draft
+ * and position, so a retried send is replayed by Zernio, not sent twice.
  */
 
 const prisma = getPrisma();
@@ -120,8 +132,13 @@ const isFriend = (t: ThreadRow) => t.contact.tags.some((x) => x.tag.name.trim().
 const sentToday = (dmAccountId: string, now: Date) =>
   prisma.dmAiDraft.count({ where: { dmAccountId, status: "sent", sentHow: "auto", sentAt: { gt: new Date(now.getTime() - DAY) } } });
 
-async function contextOf(t: ThreadRow, settings: DmAiSettings, now: Date, forExternalId: string | null): Promise<DmAiContext> {
+/** TikTok live state for the gates: the window from Zernio's newest messages, not the stored row. */
+type TikTokLive = { lastInboundAt: Date | null; lastDirection: "in" | "out" | null; repliesLeft: number };
+
+async function contextOf(t: ThreadRow, settings: DmAiSettings, now: Date, forExternalId: string | null, live?: TikTokLive): Promise<DmAiContext> {
   const a = t.dmAccount;
+  const platform = dmPlatformOf(a.platform);
+  const lastInboundAt = live ? (live.lastInboundAt ?? t.lastInboundAt) : t.lastInboundAt;
   const answered = forExternalId
     ? await prisma.dmAutomationRun.findFirst({
         where: { dmAccountId: a.id, eventKey: `message:${forExternalId}`, status: { in: ["sent", "queued", "gated", "dry_run"] } },
@@ -132,17 +149,24 @@ async function contextOf(t: ThreadRow, settings: DmAiSettings, now: Date, forExt
     now,
     settings,
     killed: !!(await killedAt(a.client.agencyId)),
-    platform: a.platform === "facebook" ? "facebook" : "instagram",
+    platform,
     native: !!tokenOf(a),
+    ...(platform === "tiktok"
+      ? {
+          zernio: !!zernio() && !!a.socialAccount.providerAccountId && !!t.externalId,
+          enabledAt: a.aiSettings?.enabledAt ?? null,
+          repliesLeft: live?.repliesLeft ?? TIKTOK_DM.maxReplies,
+        }
+      : {}),
     thread: {
       status: t.status,
       pausedAt: t.pausedAt,
       aiOff: t.aiOff,
       aiHandoffAt: t.aiHandoffAt,
       aiPausedUntil: t.aiPausedUntil,
-      lastDirection: t.lastDirection,
-      lastInboundAt: t.lastInboundAt,
-      windowEndsAt: t.windowEndsAt,
+      lastDirection: live?.lastDirection ?? t.lastDirection,
+      lastInboundAt,
+      windowEndsAt: platform === "tiktok" ? (lastInboundAt ? new Date(lastInboundAt.getTime() + TIKTOK_DM.windowMs) : null) : t.windowEndsAt,
     },
     friend: isFriend(t),
     automationAnswered: !!answered,
@@ -182,8 +206,11 @@ export const setAiZernio = (z: ZernioProvider | null): void => {
   zernioClient = z;
 };
 
-/** The chat as the model reads it, and the message the reply answers. */
-async function chatOf(t: ThreadRow, now: Date): Promise<{ lines: DmAiLine[]; lastIn: { id: string; text: string | null; at: Date } | null } | { error: string }> {
+/** The chat as the model reads it, the message the reply answers, and (TikTok) our replies since it. */
+async function chatOf(
+  t: ThreadRow,
+  now: Date,
+): Promise<{ lines: DmAiLine[]; lastIn: { id: string; text: string | null; at: Date } | null; live?: TikTokLive } | { error: string }> {
   if (t.source === "native") {
     const rows = await prisma.dmMessage.findMany({
       where: { threadId: t.id, unsentAt: null, status: "sent" },
@@ -205,12 +232,18 @@ async function chatOf(t: ThreadRow, now: Date): Promise<{ lines: DmAiLine[]; las
   const sorted = [...messages].sort((a, b) => Date.parse(a.createdAt ?? "") - Date.parse(b.createdAt ?? ""));
   const last = [...sorted].reverse().find((m) => m.direction === "incoming");
   const lastAt = last?.createdAt ? new Date(last.createdAt) : null;
+  const lines: DmAiLine[] = sorted.map((m) => ({ direction: m.direction === "outgoing" ? "out" : "in", text: m.message || null, kinds: m.attachments.map((x) => x.type ?? "attachment") }));
+  if (t.dmAccount.platform === "tiktok") {
+    // TikTok (TT1): 10 replies within 48 hours of their last message.
+    const state = tiktokThreadState(sorted);
+    const w = tiktokWindow(state.lastInboundAt, state.outSince, now);
+    if (!last || !lastAt) return { error: "They have not written yet, so there is nothing to answer" };
+    if (!w.open) return { error: w.reason === "cap" ? "TikTok's 10 replies are used until they write again" : "The 48 hour TikTok reply window closed" };
+    return { lines, lastIn: { id: last.id, text: last.message || null, at: lastAt }, live: { lastInboundAt: state.lastInboundAt, lastDirection: state.lastDirection, repliesLeft: w.left } };
+  }
   // Messenger only takes a reply inside the 24h window too: no draft for a closed one.
   if (!last || !lastAt || now.getTime() - lastAt.getTime() >= DM_WINDOW_MS) return { error: "The 24 hour reply window closed" };
-  return {
-    lines: sorted.map((m) => ({ direction: m.direction === "outgoing" ? "out" : "in", text: m.message || null, kinds: m.attachments.map((x) => x.type ?? "attachment") })),
-    lastIn: { id: last.id, text: last.message || null, at: lastAt },
-  };
+  return { lines, lastIn: { id: last.id, text: last.message || null, at: lastAt } };
 }
 
 /**
@@ -234,7 +267,7 @@ export async function draftThread(threadId: string, origin: "auto" | "request", 
   const lastId = "error" in chat ? null : (chat.lastIn?.id ?? null);
   if (origin === "auto") {
     if (!lastId) return null;
-    if (dmAiNoDraft(await contextOf(t, settings, now, lastId))) return null;
+    if (dmAiNoDraft(await contextOf(t, settings, now, lastId, "error" in chat ? undefined : chat.live))) return null;
   }
   // One row per inbound message claims the work; a person's request is its own row.
   const forExternalId = origin === "request" ? `${lastId ?? "none"}#request:${now.getTime()}` : lastId!;
@@ -262,7 +295,7 @@ export async function draftThread(threadId: string, origin: "auto" | "request", 
     clientId: t.dmAccount.clientId,
     brandName: t.dmAccount.client.name,
     handle: t.dmAccount.socialAccount.handle,
-    channel: t.dmAccount.platform === "facebook" ? "Messenger" : "Instagram",
+    channel: dmAiChannelOf(dmPlatformOf(t.dmAccount.platform)),
     settings,
     brand: dmAiBrandOf(t.dmAccount.client.dmAiBrand as unknown as Record<string, unknown> | null, decryptSecret),
     text: chat.lastIn.text,
@@ -321,6 +354,10 @@ export async function sendDueDrafts(now = new Date()): Promise<number> {
     if (!t) continue;
     const settings = dmAiSettingsOf(t.dmAccount.aiSettings as unknown as Record<string, unknown> | null);
     const finish = (data: Prisma.DmAiDraftUpdateInput) => prisma.dmAiDraft.update({ where: { id }, data });
+    if (t.dmAccount.platform === "tiktok") {
+      if (await sendTikTok(t, d, settings, now, finish)) sent++;
+      continue;
+    }
     // They wrote again while it waited: this answer is stale; the next tick writes a fresh one.
     const newest = await prisma.dmMessage.findFirst({ where: { threadId: t.id, direction: "in" }, orderBy: [{ sentAt: "desc" }, { id: "desc" }], select: { externalId: true } });
     if (newest && newest.externalId !== d.forExternalId) {
@@ -376,6 +413,77 @@ export async function sendDueDrafts(now = new Date()): Promise<number> {
   return sent;
 }
 
+/**
+ * One due TikTok draft (TT1), already leased ("sending"). The chat is read
+ * fresh from Zernio first: a newer message from them makes it stale, and the
+ * window and the 10 replies are counted from what TikTok holds now, replies
+ * sent in the TikTok app included. All its bubbles must fit in what is left,
+ * or it stays a draft for a person. True when it went out.
+ */
+async function sendTikTok(
+  t: ThreadRow,
+  d: DmAiDraft,
+  settings: DmAiSettings,
+  now: Date,
+  finish: (data: Prisma.DmAiDraftUpdateInput) => Promise<unknown>,
+): Promise<boolean> {
+  const z = zernio();
+  const accountId = t.dmAccount.socialAccount.providerAccountId;
+  if (!z || !accountId || !t.externalId) {
+    await finish({ status: "draft", reason: "Zernio cannot reach this TikTok chat: left as a draft", sendAt: null });
+    return false;
+  }
+  let messages: Awaited<ReturnType<ZernioProvider["conversationMessages"]>>;
+  try {
+    messages = await z.conversationMessages(t.externalId, accountId, 50);
+  } catch (e) {
+    await finish({ status: "draft", reason: "Could not read the TikTok chat before sending: left as a draft", sendAt: null });
+    console.error("[ai] tiktok read", t.id, msg(e));
+    return false;
+  }
+  const newestIn = [...messages].filter((m) => m.direction === "incoming").sort((a, b) => Date.parse(b.createdAt ?? "") - Date.parse(a.createdAt ?? ""))[0];
+  if (newestIn && newestIn.id !== d.forExternalId) {
+    await finish({ status: "discarded", reason: "They wrote again before it went out" });
+    return false;
+  }
+  const state = tiktokThreadState(messages);
+  const w = tiktokWindow(state.lastInboundAt, state.outSince, now);
+  const block = dmAiNoSend(await contextOf(t, settings, now, null, { lastInboundAt: state.lastInboundAt, lastDirection: state.lastDirection, repliesLeft: w.left }));
+  if (block) {
+    await finish({ status: block.keep === "draft" ? "draft" : "skipped", reason: block.reason, sendAt: null });
+    return false;
+  }
+  if (w.left < d.bubbles.length) {
+    await finish({ status: "draft", reason: `Only ${w.left} of TikTok's 10 replies left: left as a draft`, sendAt: null });
+    return false;
+  }
+  const ids: string[] = [];
+  try {
+    for (const [k, text] of d.bubbles.entries()) {
+      if (k) await pause(800);
+      // Same draft, same bubble, same key: a retry after a crash is replayed by Zernio, never sent twice.
+      const r = await z.sendMessage(t.externalId, { accountId, message: text.slice(0, TIKTOK_DM.textMax) }, { idempotencyKey: `tf-ai-${d.id}-${k}` });
+      ids.push(r.messageId ?? `${d.id}:${k}`);
+    }
+  } catch (e) {
+    const why = e instanceof ZernioError ? tiktokSendError(e).error : msg(e);
+    await finish({
+      status: ids.length ? "sent" : "failed",
+      sentHow: ids.length ? "auto" : null,
+      sentAt: ids.length ? now : null,
+      messageExternalId: ids[0] ?? null,
+      reason: `${ids.length ? `Sent ${ids.length} of ${d.bubbles.length}: ` : ""}${why}`,
+    });
+    return false;
+  }
+  const last = d.bubbles[d.bubbles.length - 1] ?? "";
+  await prisma.dmThread.update({ where: { id: t.id }, data: { lastMessageAt: new Date(), lastPreview: previewOf(last, []), lastDirection: "out" } });
+  await publishDmEvent({ clientId: t.dmAccount.clientId, threadId: t.id, kind: "out" });
+  if (d.stage && d.stage !== t.contact.stage) await prisma.dmContact.update({ where: { id: t.contactId }, data: { stage: d.stage } });
+  await finish({ status: "sent", sentHow: "auto", sentAt: now, messageExternalId: ids[0] ?? null, reason: null });
+  return true;
+}
+
 /** Native Instagram chats that went quiet on accounts with AI replies on. */
 export async function draftQuietThreads(now = new Date()): Promise<number> {
   const threads = await prisma.dmThread.findMany({
@@ -395,6 +503,30 @@ export async function draftQuietThreads(now = new Date()): Promise<number> {
     take: 25,
     select: { id: true },
   });
+  // TikTok through Zernio (TT1): the same quiet chats inside its 48 hour window, and only
+  // messages after AI replies were turned on (draftThread checks enabledAt; this narrows the read).
+  const tiktok = await prisma.dmThread.findMany({
+    where: {
+      source: "zernio",
+      externalId: { not: null },
+      lastDirection: "in",
+      status: { not: "done" },
+      pausedAt: null,
+      aiOff: false,
+      aiHandoffAt: null,
+      lastInboundAt: { lte: new Date(now.getTime() - DM_AI_QUIET_MS), gt: new Date(now.getTime() - TIKTOK_DM.windowMs) },
+      windowEndsAt: { gt: now },
+      OR: [{ aiPausedUntil: null }, { aiPausedUntil: { lte: now } }],
+      dmAccount: { platform: "tiktok", aiSettings: { is: { enabled: true, enabledAt: { not: null } } } },
+    },
+    orderBy: { lastInboundAt: "asc" },
+    take: 25,
+    select: { id: true, lastInboundAt: true, dmAccount: { select: { aiSettings: { select: { enabledAt: true } } } } },
+  });
+  for (const t of tiktok) {
+    const on = t.dmAccount.aiSettings?.enabledAt;
+    if (on && t.lastInboundAt && t.lastInboundAt > on) threads.push({ id: t.id });
+  }
   let n = 0;
   for (const t of threads) {
     try {

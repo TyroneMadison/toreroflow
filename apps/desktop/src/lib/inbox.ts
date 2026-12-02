@@ -1,9 +1,17 @@
-import { DM_STAGE_LABEL, type DmContactView, type DmMessageView, type DmStage, type DmThreadView } from "@toreroflow/core";
+import { DM_STAGE_LABEL, TIKTOK_DM, type DmContactView, type DmMessageView, type DmPlatform, type DmStage, type DmThreadView } from "@toreroflow/core";
 
 /*
  * The Inbox and Contacts (F3): the rules the screens share, kept out of the
  * components so inbox.check.ts can run them without a browser.
  */
+
+/** The Inbox's channels (TT1 adds TikTok, through Zernio, reply only). */
+export const DM_CHANNELS: readonly DmPlatform[] = ["instagram", "facebook", "tiktok"];
+export const isDmChannel = (p: string): p is DmPlatform => (DM_CHANNELS as readonly string[]).includes(p);
+/** "Instagram", "Messenger", "TikTok". */
+export const channelName = (p: DmPlatform): string => (p === "facebook" ? "Messenger" : p === "tiktok" ? "TikTok" : "Instagram");
+/** An account as chips and lists name it: Messenger by name, the others by handle. */
+export const accountName = (a: { platform: string; handle: string }): string => (a.platform === "facebook" ? "Messenger" : `@${a.handle.replace(/^@/, "")}`);
 
 /** The four states a conversation shows (mockups 02, 02d), from the API's status and pause. */
 export const CONVO_STATES = ["active", "paused", "flagged", "done"] as const;
@@ -28,7 +36,7 @@ export interface InboxFilters {
   stage: DmStage | null;
   tag: string | null;
   unread: boolean;
-  platform: "instagram" | "facebook" | null;
+  platform: DmPlatform | null;
 }
 export const NO_FILTERS: InboxFilters = { tab: "all", search: "", accountId: null, stage: null, tag: null, unread: false, platform: null };
 
@@ -141,20 +149,55 @@ export function agoWords(ms: number): string {
  * stay open and the send answers if it was too late.
  */
 export type ReplyState =
-  | { kind: "open"; left: string | null }
+  | { kind: "open"; left: string | null; replies?: number | null }
   | { kind: "closed"; closedAgo: string | null }
+  | { kind: "cap" }
   | { kind: "reconnect" }
   | { kind: "viewer" };
-export function replyState(t: Pick<DmThreadView, "source" | "canReply" | "windowEndsAt">, viewer: boolean, now = Date.now()): ReplyState {
+export function replyState(
+  t: Pick<DmThreadView, "source" | "canReply" | "windowEndsAt"> & Partial<Pick<DmThreadView, "platform" | "repliesLeft">>,
+  viewer: boolean,
+  now = Date.now(),
+): ReplyState {
   if (viewer) return { kind: "viewer" };
   if (!t.canReply) return { kind: "reconnect" };
+  // TikTok (TT1): 10 replies within 48 hours of their last message, known once the thread was read.
+  if (t.platform === "tiktok") {
+    if (!t.windowEndsAt) return { kind: "closed", closedAgo: null };
+    const end = new Date(t.windowEndsAt).getTime();
+    if (end <= now) return { kind: "closed", closedAgo: agoWords(now - end) };
+    if (t.repliesLeft === 0) return { kind: "cap" };
+    return { kind: "open", left: span(end - now), replies: t.repliesLeft ?? null };
+  }
   if (t.source !== "native") return { kind: "open", left: null };
   if (!t.windowEndsAt) return { kind: "closed", closedAgo: null };
   const end = new Date(t.windowEndsAt).getTime();
   return end > now ? { kind: "open", left: span(end - now) } : { kind: "closed", closedAgo: agoWords(now - end) };
 }
 
-/** The green dot on the avatar: their 24 hour window is open. */
+/**
+ * TikTok sends text or one image, never both (TT1): what the composer allows
+ * now and the short hint that says why. A JPG or PNG up to 3 MB.
+ */
+export function tiktokCompose(text: string, hasPhoto: boolean): { canAttach: boolean; canType: boolean; hint: string | null } {
+  if (hasPhoto) return { canAttach: false, canType: false, hint: "TikTok sends text or one photo, not both. Remove the photo to type." };
+  if (text.trim()) return { canAttach: false, canType: true, hint: "TikTok sends text or one photo, not both. Clear the text to attach a photo." };
+  return { canAttach: true, canType: true, hint: null };
+}
+/** Why this file cannot go to TikTok, or null. */
+export function tiktokPhotoProblem(f: { type: string; size: number }): string | null {
+  if (!(TIKTOK_DM.imageTypes as readonly string[]).includes(f.type)) return "TikTok takes one JPG or PNG in a message.";
+  if (f.size > TIKTOK_DM.imageMaxBytes) return "TikTok takes images up to 3 MB in a message.";
+  return null;
+}
+/** The composer's line under the box on TikTok: "47h 12m left in the reply window · 7 of 10 replies left" (phone: "47h 12m left · ..."). */
+export function tiktokFoot(s: ReplyState, phone = false): string {
+  if (s.kind !== "open") return "";
+  const parts = [s.left ? (phone ? `${s.left} left` : `${s.left} left in the reply window`) : "48 hour reply window", s.replies === null || s.replies === undefined ? null : `${s.replies} of ${TIKTOK_DM.maxReplies} replies left`];
+  return parts.filter(Boolean).join(" \u00b7 ");
+}
+
+/** The green dot on the avatar: their reply window is open. */
 export const windowOpen = (t: Pick<DmThreadView, "windowEndsAt">, now = Date.now()): boolean =>
   !!t.windowEndsAt && new Date(t.windowEndsAt).getTime() > now;
 
@@ -271,7 +314,7 @@ export interface ContactFilters {
   tag: string | null;
   unread: boolean;
   stages: DmStage[];
-  platform: "instagram" | "facebook" | null;
+  platform: DmPlatform | null;
   accountId: string | null;
   sort: ContactSort;
 }

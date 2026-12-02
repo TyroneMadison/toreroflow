@@ -1,4 +1,4 @@
-import { decryptSecret, encryptSecret, getPrisma, Prisma, publishDmEvent, type DmAccount } from "@toreroflow/db";
+import { decryptSecret, encryptSecret, getPrisma, Prisma, publishDmEvent, pullZernioThreads, type DmAccount, type ZernioDmReader } from "@toreroflow/db";
 import { DM_WINDOW_MS } from "@toreroflow/core";
 import {
   igConversations,
@@ -265,6 +265,40 @@ export async function syncAccount(account: DmAccount, now = new Date()): Promise
     data: { lastSyncAt: new Date(newest || now.getTime()), error: null },
   });
   return added;
+}
+
+/**
+ * TikTok DMs (TT1): every brand's connected TikTok accounts read through
+ * Zernio into the inbox mirror (packages/db zernioDm.ts, the same code the
+ * Inbox's own poll runs), so new chats and each one's 48 hour window are
+ * here for AI replies with no Inbox open. Zernio has no webhook to us, so this
+ * pass is the push. Per brand, like the Messenger inbox: nothing crosses
+ * brands. Returns the warnings, for the log.
+ */
+export async function syncZernioTikTok(z: ZernioDmReader | null): Promise<string[]> {
+  if (!z) return [];
+  const socials = await prisma.socialAccount.findMany({
+    where: {
+      platform: "tiktok",
+      status: "connected",
+      deletedAt: null,
+      providerAccountId: { not: null },
+      client: { deletedAt: null, providerProfileId: { not: null } },
+    },
+    select: { id: true, platform: true, handle: true, providerAccountId: true, dmAccount: true, client: { select: { id: true, providerProfileId: true } } },
+    orderBy: { createdAt: "asc" },
+  });
+  const byClient = new Map<string, typeof socials>();
+  for (const s of socials) byClient.set(s.client.id, [...(byClient.get(s.client.id) ?? []), s]);
+  const warnings: string[] = [];
+  for (const group of byClient.values()) {
+    try {
+      warnings.push(...(await pullZernioThreads(z, group[0]!.client, group)));
+    } catch (e) {
+      warnings.push(`TikTok DM sync failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  return warnings;
 }
 
 /** A token Instagram refused: stop using it, say so where the operator looks. */

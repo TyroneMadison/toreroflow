@@ -37,7 +37,7 @@ export interface DmMetricsInput {
   /** Automation runs (tests left out by the caller). */
   runs: Array<{ at: Date; sentAt: Date | null; status: string; trigger: string; automationId: string | null; contact: string; clicks: number; reason: string | null }>;
   /** Threads that began in the period, with what their first message was. */
-  threads: Array<{ createdAt: Date; platform: "instagram" | "facebook"; contact: string; firstKind: "story_reply" | "story_mention" | "dm" | null }>;
+  threads: Array<{ createdAt: Date; platform: "instagram" | "facebook" | "tiktok"; contact: string; firstKind: "story_reply" | "story_mention" | "dm" | null }>;
   drafts: Array<{ at: Date; status: string; sentHow: string | null; costCents: number }>;
   automations: Array<{ id: string; name: string; status: string }>;
 }
@@ -95,6 +95,7 @@ export const STARTED_LABEL: Record<string, string> = {
   welcome: "Welcome message",
   story_mention: "Story mention",
   messenger: "Messenger",
+  tiktok: "TikTok DM",
   dm: "Direct message",
 };
 
@@ -230,6 +231,8 @@ export function computeDmMetrics(i: DmMetricsInput): DmMetricsView {
         ? run.trigger
         : t.platform === "facebook"
           ? "messenger"
+          : t.platform === "tiktok"
+            ? "tiktok"
           : t.firstKind === "story_reply" || t.firstKind === "story_mention"
             ? t.firstKind
             : "dm";
