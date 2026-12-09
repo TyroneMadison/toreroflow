@@ -15,9 +15,9 @@ directly, the browser's back and forward, and a copied link all work.
 | `/financials` | Financials | `financials` |
 | `/accounts` | Account Overview | `account-overview` |
 | `/create/upload` | Upload & Schedule | `upload` |
-| `/create/edit` | Edit | `edit` |
+| `/create/edit` | Studio (Analyze and Ideas) | `edit` |
 | `/calendar` | Calendar | `calendar` |
-| `/create/carousels` | Carousels | `carousels` |
+| `/create/knowledge` | Knowledge base | `knowledge` |
 | `/create/workflows` | Workflows (its Overview area) | `workflows` |
 | `/create/workflows/<area>` | Workflows, one area (desktop and web) | `workflows` |
 | `/create/workflows/automations/<id>` | One automation in the editor | `workflows` |
@@ -258,7 +258,7 @@ on their own (Workflows' DM sections, Upload's drop zones).
 - `brand-switcher.open`, `brand-switcher.option.<clientId>`, `brand-switcher.add-client`
 - per screen: `dashboard.range.<30|60|90>`, `analytics.range.<7|30|60|90|all>`,
   `dashboard.refresh`, `analytics.refresh`, `calendar.new-post`,
-  `carousels.upload-images`, `settings.automation`, and the states above
+  `knowledge.add-note`, `settings.automation`, and the states above
 
 Dock sections and tabs are real `<a href>` links: a plain click navigates in
 place, middle-click or ctrl-click opens a new tab.

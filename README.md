@@ -35,7 +35,7 @@ and hand the client something worth reading.
 - [Features](#features)
   - [Dashboard](#dashboard)
   - [Create: upload and schedule](#create-upload-and-schedule)
-  - [Edit: Studio, Analyze, Ideas](#edit-studio-analyze-ideas)
+  - [Studio: Analyze and Ideas](#studio-analyze-and-ideas)
   - [Trello pipeline](#trello-pipeline)
   - [Caption block](#caption-block)
   - [Calendar](#calendar)
@@ -76,19 +76,15 @@ between 30, 60 and 90 days, refresh live data, or export a report.
 Drop videos in, name them, write or generate captions, and schedule to every
 connected platform at once.
 
-### Edit: Studio, Analyze, Ideas
-
-The editing app lives inside Toreroflow.
+### Studio: Analyze and Ideas
 
 <table>
   <tr>
-    <td width="33%" valign="top"><b>Studio</b><br/>Cut a video by editing its words: transcription, auto cut, B-roll timeline, caption style and render.</td>
-    <td width="33%" valign="top"><b>Analyze</b><br/>Hook, retention, payoff and a peak score, with key moments marked and an action plan for the next cut.</td>
-    <td width="33%" valign="top"><b>Ideas</b><br/>Hooks, scripts and shot lists for the brand's niche, grounded in a knowledge base you drag files into.</td>
+    <td width="50%" valign="top"><b>Analyze</b><br/>Hook, retention, payoff and a peak score, with key moments marked and an action plan for the next cut.</td>
+    <td width="50%" valign="top"><b>Ideas</b><br/>Hooks, scripts and shot lists for the brand's niche, grounded in the brand's knowledge base (Create &gt; Knowledge base).</td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/edit-studio.png" alt="Edit: Studio" /></td>
-    <td><img src="docs/screenshots/edit-analyze.png" alt="Edit: Analyze" /></td>
+    <td><img src="docs/screenshots/edit-analyze.png" alt="Studio: Analyze" /></td>
     <td valign="top"><sub>Ideas redesign coming.</sub></td>
   </tr>
 </table>
