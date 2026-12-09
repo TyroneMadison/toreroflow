@@ -29,11 +29,6 @@ export const ENDPOINTS = {
   getReportJobConfig: { method: "GET", path: "/reports/job-config", response: I.ReportJobConfigSchema },
   putReportJobConfig: { method: "PUT", path: "/reports/job-config", request: I.ReportJobConfigSchema, response: I.ReportJobConfigSchema },
   insights: { method: "GET", path: "/insights/:postId", response: I.InsightsResponseSchema },
-  sunraModels: { method: "GET", path: "/carousels/sunra/models", response: I.SunraModelsResponseSchema },
-  sunraQuote: { method: "POST", path: "/sunra/carousel/quote", request: I.SunraCarouselRequestSchema, response: I.SunraCarouselQuoteSchema },
-  sunraGenerate: { method: "POST", path: "/sunra/carousel/:quoteId/generate", request: I.SunraGenerateRequestSchema, response: I.SunraGenerateResultSchema },
-  getSunraSettings: { method: "GET", path: "/sunra/settings", response: I.SunraStatusSchema },
-  putSunraSettings: { method: "PUT", path: "/sunra/settings", request: I.SunraSettingsSchema, response: I.SunraSettingsSchema },
   // Document signing
   createSignatureRequest: { method: "POST", path: "/signature-requests", response: S.SignatureRequestSchema },
   updateSignatureRequest: { method: "PATCH", path: "/signature-requests/:id", request: S.SignatureRequestCreateSchema, response: S.SignatureRequestSchema },

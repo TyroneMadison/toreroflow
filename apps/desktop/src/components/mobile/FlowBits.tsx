@@ -1,83 +1,10 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { useToast } from "../Toasts";
 
 /*
- * Phone parts for the Carousels and Workflows pages (mobile pass): the sticky
- * chip row that jumps between the areas of one long page, a minus and plus
- * stepper, and delete with Undo. Phone markup only.
+ * Phone parts for the Knowledge base and Workflows pages (mobile pass): a
+ * minus and plus stepper, and delete with Undo. Phone markup only.
  */
-
-export interface JumpItem {
-  id: string;
-  label: ReactNode;
-}
-
-/**
- * A sticky row of chips: a tap scrolls to the element with that id, and the
- * chip of the area on screen stays lit while the page scrolls.
- */
-export function JumpChips({ items, label }: { items: JumpItem[]; label: string }) {
-  const row = useRef<HTMLElement>(null);
-  const [on, setOn] = useState(items[0]?.id);
-  // A jump's own smooth scroll should not light the chips it passes on the way.
-  const lockUntil = useRef(0);
-  const ids = items.map((i) => i.id).join(" ");
-
-  useEffect(() => {
-    const main = row.current?.closest<HTMLElement>(".main");
-    if (!main) return;
-    const list = ids.split(" ");
-    const spy = () => {
-      if (!row.current || Date.now() < lockUntil.current) return;
-      const edge = row.current.getBoundingClientRect().bottom + 24;
-      let cur = list[0];
-      for (const id of list) {
-        const el = document.getElementById(id);
-        if (el && el.getBoundingClientRect().top <= edge) cur = id;
-      }
-      // The last area may be too short to ever reach the top.
-      if (main.scrollTop > 0 && main.scrollTop + main.clientHeight >= main.scrollHeight - 2) cur = list[list.length - 1];
-      setOn(cur);
-    };
-    main.addEventListener("scroll", spy, { passive: true });
-    return () => main.removeEventListener("scroll", spy);
-  }, [ids]);
-
-  // Keep the lit chip in view when the row is wider than the phone.
-  useEffect(() => {
-    const r = row.current;
-    const c = r?.querySelector<HTMLElement>(".on");
-    if (r && c && (c.offsetLeft < r.scrollLeft || c.offsetLeft + c.offsetWidth > r.scrollLeft + r.clientWidth))
-      r.scrollTo({ left: c.offsetLeft - 16, behavior: "smooth" });
-  }, [on]);
-
-  const jump = (id: string) => {
-    const main = row.current?.closest<HTMLElement>(".main");
-    const el = document.getElementById(id);
-    if (!main || !el || !row.current) return;
-    const top = main.scrollTop + el.getBoundingClientRect().top - row.current.getBoundingClientRect().bottom - 8;
-    const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    lockUntil.current = Date.now() + 700;
-    main.scrollTo({ top, behavior: still ? "auto" : "smooth" });
-    setOn(id);
-  };
-
-  return (
-    <nav ref={row} className="mb-chips fl-jump" aria-label={label}>
-      {items.map((i) => (
-        <button
-          key={i.id}
-          type="button"
-          className={`mb-chip${on === i.id ? " on" : ""}`}
-          aria-current={on === i.id ? "true" : undefined}
-          onClick={() => jump(i.id)}
-        >
-          {i.label}
-        </button>
-      ))}
-    </nav>
-  );
-}
 
 /** Minus, the number and plus. `children` replaces the number, for one that can also be typed. */
 export function Stepper({

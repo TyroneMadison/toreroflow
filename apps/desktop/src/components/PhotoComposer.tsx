@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import { api, fileUrl, uploadCarousel, videoLabel, type MediaAssetInfo } from "../lib/api";
-import { linkProps } from "../lib/routes";
 import { COMPOSER_MAX, intake, waitReady } from "../lib/postDetails";
 import { useAppState } from "../state/AppState";
 import CarouselBuilderModal, { type CropRect } from "../modals/CarouselBuilderModal";
@@ -37,7 +36,7 @@ export default function PhotoComposer({
   onOpenConnect(): void;
 }) {
   const toast = useToast();
-  const { selectedClient, pendingCarouselDraft, setPendingCarouselDraft } = useAppState();
+  const { selectedClient } = useAppState();
   const max = COMPOSER_MAX[type];
   const [items, setItems] = useState<Item[]>([]);
   const [picked, setPicked] = useState<MediaAssetInfo | null>(null);
@@ -96,10 +95,8 @@ export default function PhotoComposer({
     const created = await uploadCarousel(
       selectedClient!.id,
       items.map((i) => i.file),
-      pendingCarouselDraft?.id,
       items.map((i) => i.crop),
     );
-    setPendingCarouselDraft(null);
     if (d.caption.trim() || hashtags.length) {
       await api.patch(`/media/${created.id}/draft`, {
         ...(d.caption.trim() ? { description: d.caption.trim() } : {}),
@@ -288,7 +285,7 @@ export default function PhotoComposer({
           {type === "carousel" && finished.length > 0 && !items.length && (
             <div className="postcomposer-finished">
               <label className="flabel">
-                Finished carousels<span className="hint">saved drafts and the Carousels tab</span>
+                Finished carousels<span className="hint">saved drafts</span>
               </label>
               <div className="postcomposer-picks">
                 {finished.map((a) => (
@@ -315,13 +312,6 @@ export default function PhotoComposer({
                 ))}
               </div>
             </div>
-          )}
-          {type === "carousel" && (
-            <p className="lnote">
-              <a {...linkProps("carousels")} className="link" data-testid="composer-carousels-link">
-                Write a new carousel in Carousels
-              </a>
-            </p>
           )}
         </section>
 

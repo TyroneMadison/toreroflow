@@ -35,7 +35,7 @@ import { inspirationFor, mineHooksBounded } from "../hooks/mine";
  * the three model calls that fill the Ideas screen: formats with hooks, a
  * script for one idea, and the brainstorm chat.
  *
- * KnowledgeNote routes stay in carousels.ts; these are the dropped files whose
+ * KnowledgeNote routes live in knowledge.ts; these are the dropped files whose
  * contents the knowledge worker extracts once, on drop.
  *
  * Every model call here is pressed by a person and grounded in the same block:

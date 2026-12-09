@@ -1,33 +1,19 @@
-/* Phone: Create > Carousels and Create > Workflows (mobile pass). One long
-   page each, with a sticky row of area chips; the layout follows the approved
-   mockups (carousels.html, workflows.html). Every class here starts with fl-. */
+/* Phone: Create > Knowledge base and Create > Workflows (mobile pass). The
+   layout follows the approved mockups (carousels.html, workflows.html). Every
+   class here starts with fl-. */
 @media (max-width:768px){
-  /* ---- page and the sticky area chips ---- */
-  /* the page behind is solid.css (#000 dark, #fff light), so the stuck row matches it;
-     top:-4px covers .main's 4px top padding, which sticky offsets from */
-  .fl-jump{position:sticky;top:-4px;z-index:6;margin:-8px -16px;padding:8px 16px;background:var(--solid-bg,var(--mb-bg))}
-  .main .fl-jump>button{min-height:0}
-  [data-screen="carousels"] .fl-jump>.mb-chip{padding:0 13px}
+  /* ---- page and cards ---- */
   .fl-card{display:flex;flex-direction:column;gap:14px}
   .fl-h3{margin:0;font-size:16px;font-weight:650;letter-spacing:-.005em;line-height:1.3;color:var(--mb-ink)}
   .fl-cardh{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:22px}
   .fl-cardh>small{font-size:12px;color:var(--mb-muted)}
-  .fl-cardsub{margin:-6px 0 0;font-size:14px;line-height:1.45;color:var(--mb-muted)}
   .fl-help{margin:0;font-size:12.5px;line-height:1.45;color:var(--mb-muted)}
   .fl-help a[href]{display:inline;min-height:0;color:var(--mb-acc);font-weight:650;text-decoration:none}
-  .fl-tight,.fl-card>.mb-btn.pri+.fl-help{margin-top:-6px}
-  .fl-under{margin:-8px 4px 0}
-  .fl-warn{margin:0;font-size:13px;line-height:1.4;color:var(--c-warn)}
-  .fl-warnc{margin:0;font-size:13px;font-weight:600;color:var(--c-warn)}
-  .fl-labrow{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:2px 2px -6px}
   .fl-rows{display:flex;flex-direction:column}
   textarea.fl-ta.mb-input{line-height:1.5;resize:none}
   .fl-note{white-space:pre-wrap}
 
   /* ---- stepper ---- */
-  .fl-steprow{display:flex;align-items:center;gap:12px;min-height:48px}
-  .fl-steprow .mb-lt b,.fl-optrow .mb-lt b{font-size:15.5px;font-weight:620}
-  .fl-steprow .mb-lt small,.fl-optrow .mb-lt small{font-size:12.5px}
   .fl-stepper{flex:none;display:flex;align-items:center;gap:4px;padding:2px;border-radius:15px;background:var(--mb-raised)}
   .fl-stepper>button{display:grid;place-items:center;width:44px;height:44px;padding:0;border:0;border-radius:13px;background:var(--mb-raised2);
     color:var(--mb-ink);font:inherit;font-size:22px;font-weight:500;line-height:1;cursor:pointer}
@@ -38,19 +24,6 @@
   .fl-stepper input.fl-num::-webkit-inner-spin-button,.fl-stepper input.fl-num::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
   .fl-stepper input.fl-num::placeholder{color:var(--mb-faint)}
 
-  /* ---- switches and pills that are buttons: the button is the 44px target ---- */
-  .fl-sw{flex:none;display:grid;place-items:center;padding:0;border:0;background:none;color:inherit;cursor:pointer}
-  .fl-swlab{display:flex;align-items:center;gap:6px;margin:-8px -4px -8px 0;font-size:13px;font-weight:650;color:var(--mb-muted)}
-
-  /* ---- big icon tiles (two or three in a row) ---- */
-  .fl-tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
-  .main .fl-tiles>button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;min-height:64px;padding:0 6px;border:0;border-radius:15px;
-    background:var(--mb-raised);color:var(--mb-ink);font:inherit;font-size:13.5px;font-weight:650;line-height:1.2;text-align:center;cursor:pointer}
-  .fl-tiles>button svg{width:22px;height:22px;stroke:var(--mb-acc);stroke-width:1.9;fill:none;stroke-linecap:round;stroke-linejoin:round}
-  .fl-tiles>button:disabled{opacity:.45;cursor:default}
-  .fl-tiles.three{grid-template-columns:repeat(3,minmax(0,1fr))}
-  .main .fl-tiles.three>button{gap:5px;min-height:62px;padding:0 4px;font-size:12.5px}
-
   /* ---- swipe-to-delete rows: the row slides off a red tile ---- */
   .fl-swwrap{position:relative;overflow:hidden;border-bottom:1px solid var(--mb-hair)}
   .fl-swwrap:last-child{border-bottom:0}
@@ -59,66 +32,7 @@
     border-radius:14px;background:var(--c-bad);color:#fff;font-size:13px;font-weight:700}
   .fl-swdel svg{width:18px;height:18px;stroke:currentColor;stroke-width:2;fill:none;stroke-linecap:round;stroke-linejoin:round}
 
-  /* ================= Carousels ================= */
-  /* written carousels */
-  .fl-draft{gap:12px}
-  .fl-dh{display:flex;align-items:flex-start;gap:10px}
-  .fl-dh .mb-grow b{display:block;font-size:16px;font-weight:650;line-height:1.3;color:var(--mb-ink)}
-  .fl-dh .mb-grow small{display:block;margin-top:2px;font-size:13px;color:var(--mb-muted)}
-  .fl-dh .mb-ib{margin:-6px -8px 0 0}
-  .fl-slides{display:flex;flex-direction:column;margin:0;padding:0;list-style:none}
-  .fl-slides li{display:flex;gap:10px;padding:8px 0;border-top:1px solid var(--mb-hair)}
-  .fl-sn{flex:none;display:grid;place-items:center;width:24px;height:24px;margin-top:1px;border-radius:8px;background:var(--mb-raised);font-size:12px;font-weight:800;color:var(--mb-muted)}
-  .fl-slides b{display:block;font-size:14.5px;font-weight:650;line-height:1.35;color:var(--mb-ink)}
-  .fl-slides small{display:block;margin-top:1px;font-size:13px;line-height:1.35;color:var(--mb-muted)}
-  .fl-cap{padding:12px 14px;border-radius:var(--mb-r-tile);background:var(--mb-raised);font-size:14px;line-height:1.45;color:var(--mb-ink)}
-  .fl-cap>.mb-lab{display:block;margin-bottom:4px}
-  .fl-cap p{margin:0;white-space:pre-wrap}
-  .fl-cap .fl-tags{margin-top:6px;color:var(--c-info);font-weight:600}
-  .main .fl-fold{display:flex;align-items:center;gap:12px;width:100%;min-height:72px;padding:12px 14px 12px 16px;border:0;color:var(--mb-ink);font:inherit;text-align:left;cursor:pointer}
-  .fl-fold .mb-lt b{font-size:15.5px;font-weight:650}
-  .fl-fold>svg{flex:none;width:18px;height:18px;stroke:var(--mb-muted);stroke-width:2;fill:none;stroke-linecap:round;stroke-linejoin:round}
-  .fl-fic{flex:none;display:grid;place-items:center;width:44px;height:44px;border-radius:12px;background:linear-gradient(160deg,#3fae84,#16302a 60%,#0f1412);color:#fff}
-  .fl-fic svg{width:18px;height:18px;stroke:currentColor;stroke-width:2;fill:none;stroke-linecap:round;stroke-linejoin:round}
-
-  /* Sunra */
-  .fl-models{display:flex;flex-direction:column}
-  .main .fl-mrow{display:flex;align-items:center;gap:12px;width:100%;min-height:54px;padding:6px 0;border:0;border-bottom:1px solid var(--mb-hair);background:none;
-    color:var(--mb-ink);font:inherit;text-align:left;cursor:pointer}
-  .fl-mrow:last-child{border-bottom:0}
-  .fl-mrow .mb-lt b{font-size:15px;font-weight:620}
-  .fl-mrow .mb-lt small{font-size:12.5px}
-  .fl-radio{flex:none;width:24px;height:24px;border-radius:50%;box-shadow:inset 0 0 0 2px var(--mb-hair2)}
-  .fl-mrow[aria-checked="true"] .fl-radio{box-shadow:inset 0 0 0 7px var(--mb-coral)}
-  .fl-cr{flex:none;font-size:13px;color:var(--mb-muted);white-space:nowrap}
-  .fl-cr b{font-family:var(--mb-disp);font-size:17px;font-weight:700;color:var(--mb-ink)}
-  .fl-quote{display:flex;flex-direction:column;gap:10px;padding:14px;border-radius:var(--mb-r-tile);background:var(--mb-raised)}
-  .fl-quote>p{margin:0;font-size:14px;line-height:1.45;color:var(--mb-ink)}
-  .fl-quote>p.fl-warnc{font-size:13px;font-weight:600;color:var(--c-warn)}
-  .fl-qh{display:flex;align-items:center;justify-content:space-between;gap:12px}
-  .fl-qh .mb-btn{margin:-12px -8px}
-  .fl-quote .fl-ink{background:var(--mb-ink);color:var(--mb-bg)}
-  .fl-retry{margin-left:8px}
-  .fl-strip{display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;margin:0 -16px;padding:2px 16px}
-  .fl-strip::-webkit-scrollbar{display:none}
-  .fl-strip img{flex:none;width:96px;height:120px;border-radius:12px;object-fit:cover;background:var(--mb-raised)}
-
-  /* finished carousels */
-  .fl-frow{display:flex;align-items:center;gap:12px;min-height:76px;padding:10px 0;border-bottom:1px solid var(--mb-hair)}
-  .fl-frow:last-child{border-bottom:0}
-  .fl-frow .mb-lt b{font-size:15.5px;font-weight:620}
-  .fl-fthumb{position:relative;isolation:isolate;flex:none;width:44px;height:55px;margin:4px 4px 0 0}
-  .fl-fthumb::before{content:"";position:absolute;inset:0;z-index:-1;border-radius:10px;background:var(--mb-raised2);transform:translate(4px,-4px) scale(.94);opacity:.8}
-  .fl-fthumb img{display:block;width:100%;height:100%;border-radius:10px;object-fit:cover;background:linear-gradient(160deg,#3d6fb8,#1d2440 60%,#0f1018)}
-  .fl-fthumb:empty{border-radius:10px;background:linear-gradient(160deg,#3d6fb8,#1d2440 60%,#0f1018)}
-  .overlay .fl-phead{justify-content:flex-start;gap:12px}
-  .fl-phead>img{flex:none;width:44px;height:55px;border-radius:10px;object-fit:cover}
-  .fl-phead>div{flex:1;min-width:0}
-  .fl-phead p{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .fl-psheet{display:flex;flex-direction:column;gap:14px}
-  .modal-foot>.fl-why{flex:1 1 100%;margin:0;font-size:12.5px;font-weight:600;color:var(--c-bad)}
-
-  /* knowledge base */
+  /* ================= Knowledge base ================= */
   .fl-krow{display:flex;align-items:flex-start;gap:12px;width:100%;padding:11px 0;border:0;background:none;color:var(--mb-ink);font:inherit;text-align:left;cursor:pointer}
   .fl-krow .mb-grow b{display:block;font-size:15px;font-weight:650;line-height:1.3}
   .fl-krow .mb-grow small{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;margin-top:2px;font-size:13px;line-height:1.4;color:var(--mb-muted)}

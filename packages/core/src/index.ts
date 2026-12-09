@@ -18,7 +18,6 @@ export * from "./banking";
 export * from "./filingReminder";
 export * from "./business";
 export * from "./tax";
-export * from "./carousel";
 export * from "./knowledgeContext";
 export * from "./welcome";
 export * from "./weeks";

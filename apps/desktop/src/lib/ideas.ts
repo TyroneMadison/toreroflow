@@ -1,6 +1,6 @@
 /*
  * Pure helpers behind the ideas screens (monthly report, insights and best
- * time, failed posts, Sunra carousels). No DOM and no fetch, so ideas.check.ts runs
+ * time, failed posts). No DOM and no fetch, so ideas.check.ts runs
  * them under plain node.
  */
 
@@ -183,28 +183,3 @@ export const RETRY_OUTCOME: Record<"queued" | "already_live" | "needs_reconnect"
   already_live: "It was already live. Nothing was re-uploaded.",
   needs_reconnect: "The account needs reconnecting first.",
 };
-
-/* ---- Sunra carousels ---- */
-
-export function maxSlides(platform: "instagram" | "tiktok"): number {
-  return platform === "instagram" ? 10 : 20;
-}
-
-/**
- * What a failed Sunra call means for the operator, by status. 503 is the
- * server having no Sunra key; 502 is Sunra itself failing or unreachable.
- */
-export function sunraProblem(status: number | null, message: string): { text: string; notConnected?: true; newPrice?: true } {
-  if (status === 503) return { text: "Sunra is not connected on the server yet. Pricing works; building does not.", notConnected: true };
-  if (status === 502) return { text: `Sunra did not answer properly: ${message}. Nothing was charged for a failed build. Try again in a minute.` };
-  if (status === 403) return { text: "Sunra spending is OFF. Turn it on to build." };
-  if (status === 410 || status === 409) return { text: `${message}. Get a new price.`, newPrice: true };
-  if (status === 400) return { text: `Sunra cannot build that: ${message}.`, newPrice: true };
-  return { text: message };
-}
-
-/** Models that can make this platform's slide shape. An empty list means Sunra did not say, so the model stays. */
-export function modelsFor<T extends { supportedAspectRatios: string[] }>(models: T[], platform: "instagram" | "tiktok"): T[] {
-  const ratio = platform === "instagram" ? "4:5" : "9:16";
-  return models.filter((m) => !m.supportedAspectRatios.length || m.supportedAspectRatios.includes(ratio));
-}

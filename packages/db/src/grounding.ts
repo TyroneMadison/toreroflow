@@ -6,7 +6,7 @@ import { knowledgeContext } from "@toreroflow/core";
  *
  * Every AI feature reads this same block, and that is the whole point of it
  * living in one place. Before this each feature grew its own hand-rolled join,
- * which is how the analyzer and the carousel writer ended up disagreeing about
+ * which is how two of them ended up disagreeing about
  * what a brand does: one could see the niche profile and the dropped files, the
  * other only ever saw typed notes.
  *

@@ -1,5 +1,5 @@
 /* ============================== Ideas screens ==============================
-   Monthly report, insights, failed posts and the Sunra carousel card. The mockups' look on the app's
+   Monthly report, insights and failed posts. The mockups' look on the app's
    tokens: glass cards, small-caps labels, full-width coral buttons, 44px
    targets. Every colour comes from tokens.css, so light and dark both hold.
    ========================================================================== */
@@ -10,7 +10,6 @@
 .id-two + .id-two,.id-card + .id-two,.id-two + .id-card,.id-card + .id-card{margin-top:16px}
 .id-card{padding:20px;display:flex;flex-direction:column;gap:12px;min-width:0}
 .id-lbl{font-variant:all-small-caps;letter-spacing:.08em;font-size:14px;font-weight:700;color:var(--text-2);margin:0}
-.id-h3{margin:0;font-size:18px;line-height:1.3}
 .id-cardhead{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .id-month{min-width:180px}
 .id-note{margin:0;font-size:13px;line-height:1.45;color:var(--text-2)}
@@ -18,13 +17,6 @@
 .id-err{color:var(--c-bad)}
 [data-theme="light"] .id-err{color:#b3233f}
 
-.id-field{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:600}
-.id-field>span{color:var(--text-2)}
-.id-field .field-in{min-height:44px;margin-top:0;width:100%;box-sizing:border-box}
-.id-field textarea.field-in{min-height:88px;resize:vertical}
-.id-full{width:100%;min-height:48px;justify-content:center}
-.id-acts{display:flex;flex-wrap:wrap;gap:8px}
-.id-acts .btn{min-height:44px;flex:1 1 auto;justify-content:center}
 .id-row .btn,.id-alert .btn{min-height:44px;flex:none}
 
 .id-badge{display:inline-block;padding:2px 8px;border-radius:7px;font-size:12px;font-weight:700;line-height:1.5;vertical-align:baseline}
@@ -87,19 +79,8 @@
 .id-dismiss:hover:not(:disabled){color:#FA614B}
 .id-dismiss:disabled{opacity:.5;cursor:default}
 
-/* ---- Sunra carousel card ---- */
-.id-filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
-
-.id-models{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:8px;list-style:none;margin:0;padding:0}
-.id-model{width:100%;min-height:44px;text-align:left;padding:10px 12px;border-radius:12px;border:1px solid var(--hair);background:var(--tint-1);color:var(--text);font:inherit;font-size:14px;cursor:pointer}
-.id-model small{display:block;color:var(--text-2);font-size:12px}
-.id-model[aria-pressed="true"]{border-color:var(--accent);background:rgba(250,97,75,.16)}
-.id-model:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.id-slides{display:flex;gap:8px;flex-wrap:wrap}
-.id-slides img{width:120px;border-radius:8px}
-
 @media (max-width:900px){
-  .id-two,.id-filters{grid-template-columns:1fr}
+  .id-two{grid-template-columns:1fr}
   .id-stats{grid-template-columns:repeat(3,minmax(0,1fr))}
   .id-stat b{font-size:20px}
 }

@@ -3,13 +3,10 @@
  * The pure logic behind the ideas screens.
  */
 import {
-  modelsFor,
-  sunraProblem,
   bestTime,
   compact,
   etDayHour,
   insightTable,
-  maxSlides,
   monthLabel,
   nextRunLabel,
   previousMonth,
@@ -64,20 +61,5 @@ const t = insightTable([
   { metric: "likes", value: 4 },
 ]);
 eq(t.map((r) => [r.metric, Object.keys(r.cells)]), [["views", ["instagram", "total", "tiktok"]], ["likes", ["total"]]], "one row per metric");
-
-// Sunra.
-eq([maxSlides("instagram"), maxSlides("tiktok")], [10, 20], "slide caps per platform");
-const ms = [
-  { id: "a", supportedAspectRatios: ["4:5", "1:1"] },
-  { id: "b", supportedAspectRatios: ["9:16"] },
-  { id: "c", supportedAspectRatios: [] },
-];
-eq(modelsFor(ms, "instagram").map((m) => m.id), ["a", "c"], "Instagram shows 4:5 models and the ones Sunra did not describe");
-eq(modelsFor(ms, "tiktok").map((m) => m.id), ["b", "c"], "TikTok shows 9:16 models");
-eq(sunraProblem(503, "x").notConnected, true, "503 is not connected");
-eq(sunraProblem(400, "Unknown Sunra image model: z").newPrice, true, "a 400 needs a new price");
-eq(sunraProblem(502, "timeout").text.includes("Nothing was charged"), true, "a 502 says nothing was charged");
-eq(sunraProblem(410, "this quote has expired").newPrice, true, "an expired quote needs a new price");
-eq(sunraProblem(null, "offline").text, "offline", "no status passes the message through");
 
 console.log("ideas: all checks passed");

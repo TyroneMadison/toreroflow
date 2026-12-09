@@ -62,7 +62,7 @@ const STATUS_LABEL: Record<MediaAssetInfo["status"], string> = {
 };
 
 export default function UploadSchedule({ onPreview, onOpenConnect }: UploadScheduleProps) {
-  const { selectedClient, pendingCarouselDraft, setPendingCarouselDraft } = useAppState();
+  const { selectedClient } = useAppState();
   const toast = useToast();
   const [assets, setAssets] = useState<MediaAssetInfo[]>([]);
   // The video list is the screen's primary load. The screen remounts per
@@ -111,8 +111,8 @@ export default function UploadSchedule({ onPreview, onOpenConnect }: UploadSched
   const [clearing, setClearing] = useState(false);
   const [bestTimePosts, setBestTimePosts] = useState<ClientPost[]>([]);
   const [quotaKey, setQuotaKey] = useState(0);
-  /** The composer's post type. Images coming back from the Carousels tab land on Carousel. */
-  const [ctype, setCtype] = useState<ComposerType>(pendingCarouselDraft ? "carousel" : "reel");
+  /** The composer's post type. */
+  const [ctype, setCtype] = useState<ComposerType>("reel");
   /** Instagram's rolling 24 hour allowance, from Zernio, for the counter line. */
   const [igAllowance, setIgAllowance] = useState<{ used: number; total: number } | null>(null);
   const [revBusy, setRevBusy] = useState<string | null>(null);
@@ -261,7 +261,7 @@ export default function UploadSchedule({ onPreview, onOpenConnect }: UploadSched
   const igLimit = igLimitText(igAllowance);
   const igLimitTotal = igAllowance?.total ?? null;
 
-  /** Ready carousels not yet scheduled: the Carousels tab's finished images included. */
+  /** Ready carousels not yet scheduled. */
   const finished = assets.filter((a) => a.kind === "carousel" && a.status === "ready");
 
   // Poll while anything is still working its way through the pipeline.
@@ -762,19 +762,6 @@ export default function UploadSchedule({ onPreview, onOpenConnect }: UploadSched
           )}
         </div>
 
-        {pendingCarouselDraft && (
-          <p className="insworking" style={{ marginTop: 8 }}>
-            Adding the images for "{pendingCarouselDraft.topic}" from the Carousels tab. Its
-            caption and hashtags will be attached to the upload.{" "}
-            <span
-              className="link"
-              onClick={() => setPendingCarouselDraft(null)}
-              title="Upload these images without attaching that carousel's words"
-            >
-              Not these images? Detach.
-            </span>
-          </p>
-        )}
         <div className="split">
           <div>
 

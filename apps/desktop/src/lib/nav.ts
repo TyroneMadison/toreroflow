@@ -13,7 +13,7 @@ export type ScreenId =
   | "reports"
   | "overview"
   | "financials"
-  | "carousels"
+  | "knowledge"
   | "workflows"
   | "ready"
   | "schedule"
@@ -79,7 +79,7 @@ export const SECTIONS: SectionDef[] = [
       { id: "schedule", label: "Schedule card", slug: "schedule", hidden: true },
       { id: "edit", label: "Studio", slug: "edit", icon: "#i-film" },
       { id: "calendar", label: "Calendar", slug: "calendar", icon: "#i-cal" },
-      { id: "carousels", label: "Carousels", slug: "carousels", icon: "#i-layers" },
+      { id: "knowledge", label: "Knowledge base", slug: "knowledge", icon: "#i-folder" },
       { id: "workflows", label: "Workflows", slug: "workflows", icon: "#i-repeat" },
     ],
   },

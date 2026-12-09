@@ -17,8 +17,8 @@ function localInputValue(d: Date): string {
 /**
  * The details of an image or carousel post (mockup ig-05): caption with the
  * live checker, location, collaborators, tags, post time and where it goes.
- * One hook so the composer and the Carousels tab ask the same questions and
- * send the same schedule body.
+ * One hook so every composer that schedules one asks the same questions and
+ * sends the same schedule body.
  */
 export function usePhotoDetails(id: string, hashtags: string[] = []) {
   const { selectedClient } = useAppState();

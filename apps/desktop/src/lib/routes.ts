@@ -28,7 +28,7 @@ export const PATHS: Record<ScreenId, string> = {
   upload: "/create/upload",
   edit: "/create/edit",
   calendar: "/calendar",
-  carousels: "/create/carousels",
+  knowledge: "/create/knowledge",
   workflows: "/create/workflows",
   ready: "/create/ready",
   schedule: "/create/schedule",

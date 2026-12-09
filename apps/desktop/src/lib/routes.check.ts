@@ -48,6 +48,8 @@ eq(canonicalUrl("/r/ck9z.sig"), "/dashboard", "an old request form link lands on
 eq(canonicalUrl("/v/ck7.sig"), "/dashboard", "an old edit review link lands on the dashboard");
 eq(parseUrl("/create/approvals").screen, "upload", "the removed Approvals page opens Upload & Schedule");
 eq(parseUrl("/create/requests").screen, "upload", "the removed Requests page opens Upload & Schedule");
+eq(parseUrl("/create/carousels").screen, "upload", "the removed Carousels page opens Upload & Schedule");
+eq(parseUrl("/create/knowledge").screen, "knowledge", "the knowledge base has its own page");
 
 // Query.
 const q = parseUrl("/dashboard?client=c_123&range=90");

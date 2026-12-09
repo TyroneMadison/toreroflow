@@ -237,45 +237,13 @@ export async function mediaRoutes(app: FastifyInstance): Promise<void> {
    * The order files arrive in is the order Instagram shows them, and the first
    * one decides the aspect ratio of the whole post.
    */
-  app.post<{ Params: { id: string }; Querystring: { draftId?: string } }>(
+  app.post<{ Params: { id: string } }>(
     "/clients/:id/carousel",
     async (request, reply) => {
     const client = await prisma.client.findFirst({
       where: { id: request.params.id, agencyId: request.user.agencyId, deletedAt: null },
     });
     if (!client) return reply.status(404).send({ error: "client not found" });
-
-    /*
-     * The words written in Create > Carousels ride along with the images.
-     *
-     * The loop is: write the carousel there, let Canva bulk create make the
-     * slides, upload them here. Without this the caption and hashtags written
-     * in the first step had to be retyped in the third, which is the kind of
-     * step people skip, and then a designed carousel posts captionless.
-     *
-     * Looked up before anything is written so a bad id fails the upload
-     * loudly rather than quietly dropping the words.
-     */
-    let draftWords: { name: string; description: string; hashtags: string[] } | null = null;
-    if (request.query.draftId) {
-      const carouselDraft = await prisma.carouselDraft.findFirst({
-        where: { id: request.query.draftId, clientId: client.id },
-      });
-      if (!carouselDraft) {
-        return reply.status(404).send({
-          error: "that carousel draft is gone",
-          detail:
-            "The carousel this upload was started from no longer exists. Go back to the Carousels tab and pick again, or upload without one.",
-        });
-      }
-      draftWords = {
-        name: carouselDraft.topic,
-        description: carouselDraft.caption,
-        hashtags: Array.isArray(carouselDraft.hashtags)
-          ? (carouselDraft.hashtags as string[])
-          : [],
-      };
-    }
 
     /*
      * The originals land untouched, plus a crops.json carrying the builder's
@@ -374,18 +342,7 @@ export async function mediaRoutes(app: FastifyInstance): Promise<void> {
         // that reads storageKey points at the right place the moment the
         // worker sets the asset ready.
         storageKey: `${client.id}/${asset.id}/slide-1.jpg`,
-        // The draft's topic names the carousel; a file name like
-        // "slide-1.png" names nothing.
-        originalName: draftWords?.name ?? firstName ?? "carousel",
-        ...(draftWords
-          ? {
-              draftCopy: {
-                name: draftWords.name,
-                description: draftWords.description,
-                hashtags: draftWords.hashtags,
-              },
-            }
-          : {}),
+        originalName: firstName ?? "carousel",
       },
     });
     await enqueue("media", { assetId: asset.id });

@@ -106,7 +106,7 @@ export default function CarouselBuilderModal({
   initialWords,
 }: CarouselBuilderModalProps) {
   const toast = useToast();
-  const { selectedClient, pendingCarouselDraft, setPendingCarouselDraft } = useAppState();
+  const { selectedClient } = useAppState();
   const [items, setItems] = useState<BuilderItem[]>(() =>
     initialFiles
       .map((f, i) => {
@@ -354,17 +354,12 @@ export default function CarouselBuilderModal({
       return;
     }
     setUploading(true);
-    const draft = pendingCarouselDraft;
     try {
       const created = await uploadCarousel(
         selectedClient.id,
         items.map((i) => i.file),
-        draft?.id,
         items.map((i) => i.crop),
       );
-      setPendingCarouselDraft(null);
-      // The words written here win over a Create-tab draft's, because they
-      // are the ones the operator was just looking at.
       if (description.trim() || hashtags.length) {
         await api.patch<MediaAssetInfo>(`/media/${created.id}/draft`, {
           ...(description.trim() ? { description: description.trim() } : {}),
@@ -536,9 +531,6 @@ export default function CarouselBuilderModal({
           {!verdict.instagram.eligible && items.length > 0 && <p className="mb-err">{verdict.instagram.reason}</p>}
           {!verdict.tiktok.eligible && items.length > 0 && <p className="mb-err">{verdict.tiktok.reason}</p>}
           {verdict.unpostable && <p className="mb-err">As it stands nothing can take this set. Fix one of the two above first.</p>}
-          {pendingCarouselDraft && (
-            <p className="mb-help">The caption and hashtags from "{pendingCarouselDraft.topic}" ride along unless you write over them below.</p>
-          )}
 
           <div className="mb-field">
             <div className="mb-cardh flat">
@@ -745,13 +737,6 @@ export default function CarouselBuilderModal({
               <p className="insfailed" style={{ marginTop: 8 }}>
                 As it stands nothing can take this set. Fix one of the two above before
                 uploading.
-              </p>
-            )}
-
-            {pendingCarouselDraft && (
-              <p className="insworking" style={{ marginTop: 10 }}>
-                The caption and hashtags from "{pendingCarouselDraft.topic}" ride along unless
-                you write over them below.
               </p>
             )}
 

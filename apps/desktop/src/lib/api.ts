@@ -894,8 +894,6 @@ export interface BankCashflowView {
 export async function uploadCarousel(
   clientId: string,
   files: File[],
-  /** A Create > Carousels draft whose caption and hashtags ride along. */
-  draftId?: string,
   /** Per-item crop rects from the builder, aligned by position. */
   crops?: Array<{ x: number; y: number; width: number; height: number } | null>,
 ): Promise<MediaAssetInfo> {
@@ -907,8 +905,7 @@ export async function uploadCarousel(
   const headers: Record<string, string> = {};
   const token = getToken();
   if (token) headers.Authorization = `Bearer ${token}`;
-  const query = draftId ? `?draftId=${encodeURIComponent(draftId)}` : "";
-  const res = await fetch(`${API_URL}/clients/${clientId}/carousel${query}`, {
+  const res = await fetch(`${API_URL}/clients/${clientId}/carousel`, {
     method: "POST",
     headers,
     body: form,

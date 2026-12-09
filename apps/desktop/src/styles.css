@@ -2071,20 +2071,12 @@
   .pd-seg button{flex:1;min-width:0;padding:0 8px}
 }
 
-/* Create > Carousels: the post card keeps the tab's look (dark glass, small
-   caps labels, coral full-width button). */
-.cpost-thumb{width:120px;aspect-ratio:4/5;object-fit:cover;border-radius:12px;border:1px solid var(--brd-soft)}
+/* The photo composer's platform list (PhotoDetails). */
 .cpost-plats{display:flex;flex-direction:column}
-.cpost-lab{font-size:10px;letter-spacing:1.4px;text-transform:uppercase;color:var(--txt-3);font-weight:600}
-.cpost-go{width:100%;min-height:48px;font-size:14px;margin-top:6px}
-.cpost-go:disabled{opacity:.5;cursor:not-allowed}
-[data-screen="carousels"] .pd-handles .flabel,[data-screen="carousels"] .pd-caption .flabel,
-[data-screen="carousels"] .pd-tiktok .flabel{font-size:10px;letter-spacing:1.4px;text-transform:uppercase;color:var(--txt-3);font-weight:600}
 
 /* Post-details notes sit flush under their field, and the sticky modal head
    stays above the switch knobs that scroll under it. */
-.pd-caption .lnote,.pd-handles .lnote,.pd-tiktok .lnote,.igopts .lnote,.postcomposer .lnote,
-[data-testid="carousel-post-card"] .lnote{margin:6px 0 4px;font-size:12px;color:var(--txt-2)}
+.pd-caption .lnote,.pd-handles .lnote,.pd-tiktok .lnote,.igopts .lnote,.postcomposer .lnote{margin:6px 0 4px;font-size:12px;color:var(--txt-2)}
 .modal-head{z-index:3}
 /* Short-form / long-form toggle on the upload card. Narrow cards stack the
    two long labels instead of squeezing them into a pill. */

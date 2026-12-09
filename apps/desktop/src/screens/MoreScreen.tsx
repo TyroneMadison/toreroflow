@@ -44,7 +44,7 @@ export default function MoreScreen({
       items: [
         { label: "Upload and schedule", icon: "#i-upload", screen: "upload" },
         { label: "Analyze", icon: "#i-target", screen: "edit", area: "analyze" },
-        { label: "Carousels", icon: "#i-layers", screen: "carousels" },
+        { label: "Knowledge base", icon: "#i-folder", screen: "knowledge" },
         { label: "Workflows", icon: "#i-repeat", screen: "workflows" },
       ],
     },

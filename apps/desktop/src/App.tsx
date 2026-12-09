@@ -12,7 +12,7 @@ import AnalyticsScreen from "./screens/AnalyticsScreen";
 import ReportsScreen from "./screens/ReportsScreen";
 import AccountOverviewScreen from "./screens/AccountOverviewScreen";
 import FinancialsScreen from "./screens/FinancialsScreen";
-import CarouselsScreen from "./screens/CarouselsScreen";
+import KnowledgeScreen from "./screens/KnowledgeScreen";
 import WorkflowsScreen from "./screens/WorkflowsScreen";
 import { QueueScreen } from "./screens/WorkflowScreens";
 import ContractsScreen from "./screens/ContractsScreen";
@@ -238,12 +238,7 @@ function Shell() {
             />
           )}
           {activeScreen === "financials" && <FinancialsScreen key="financials" />}
-          {activeScreen === "carousels" && (
-            <CarouselsScreen
-              key={`carousels-${selectedClientId ?? "none"}`}
-              onUploadImages={() => navigate("upload")}
-            />
-          )}
+          {activeScreen === "knowledge" && <KnowledgeScreen key={`knowledge-${selectedClientId ?? "none"}`} />}
           {activeScreen === "workflows" && (
             <WorkflowsScreen key={`workflows-${selectedClientId ?? "none"}`} />
           )}

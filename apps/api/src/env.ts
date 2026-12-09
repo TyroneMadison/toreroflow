@@ -157,10 +157,6 @@ export interface Env {
   IS_PRODUCTION: boolean;
   /** The commit this server is running, for the deploy card. Empty off a server. */
   GIT_COMMIT: string;
-  /** Sunra multimodal API key. Empty keeps the observed model list and generate answers 503. */
-  SUNRA_API_KEY: string;
-  /** Empty means https://api.sunra.ai. */
-  SUNRA_API_BASE: string;
   /**
    * Drive API v3 key for listing publicly shared folders (Drive trial reels).
    * Falls back to YOUTUBE_API_KEY (same Google project); empty means folder
@@ -238,8 +234,6 @@ export const env: Env = {
     .filter(Boolean),
   IS_PRODUCTION: isProduction,
   GIT_COMMIT: process.env.GIT_COMMIT ?? "",
-  SUNRA_API_KEY: process.env.SUNRA_API_KEY ?? "",
-  SUNRA_API_BASE: process.env.SUNRA_API_BASE ?? "",
   META_IG_APP_ID: (process.env.META_IG_APP_ID ?? "").trim(),
   META_IG_APP_SECRET: (process.env.META_IG_APP_SECRET ?? "").trim(),
   META_VERIFY_TOKEN: (process.env.META_VERIFY_TOKEN ?? "").trim(),

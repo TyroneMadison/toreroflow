@@ -6,7 +6,7 @@ import { hashtagCount, mentionCount } from "@toreroflow/core";
 
 /**
  * The post-details pieces from mockups ig-02 and ig-03, shared by the
- * schedule modal, the long-form wizard and the Carousels tab so a caption
+ * schedule modal, the long-form wizard and the photo composer so a caption
  * limit or a trial explanation reads the same everywhere.
  */
 

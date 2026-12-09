@@ -1,10 +1,10 @@
 /**
  * One grounding block, used by every AI feature.
  *
- * The carousel writer, the insights job, the analyzer, the brainstorm and the
- * script generator all need the same answer to "what do we know about this
- * brand". Before this there was one hand-rolled join in carousels.ts and each
- * new feature was about to grow its own, which is how two features end up
+ * The insights job, the analyzer, the brainstorm and the script generator all
+ * need the same answer to "what do we know about this brand". Before this the
+ * first feature had a hand-rolled join and each new feature was about to grow
+ * its own, which is how two features end up
  * disagreeing about what the brand does.
  *
  * The result is plain text for a prompt, not markdown for a reader. Callers
