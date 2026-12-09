@@ -83,11 +83,6 @@ enum QueuePriority {
   normal
 }
 
-enum TemplateScope {
-  client
-  brand
-}
-
 model Agency {
   id               String   @id @default(cuid())
   name             String
@@ -126,7 +121,6 @@ model Agency {
   bankConnections BankConnection[]
   bots            BotIdentity[]
   settings        AppSetting[]
-  libraryAssets   LibraryAsset[]
 
   signatureRequests SignatureRequest[]
 }
@@ -223,16 +217,6 @@ model Client {
   /// "northstar-end-of-month-report". Assigned once and never regenerated on
   /// rename, because the link may already be sitting in a client's inbox.
   reportSlug            String?        @unique
-  /// Phase 7 censor word list (a trailing * matches any word starting so).
-  /// The editor snapshots it into doc.censor.words when censor is switched on.
-  censorWords           String[]       @default([])
-  /// Phase 9: { terms: TrendTerm[], at } rebuilt daily from niche, keywords
-  /// and top posts (no web search, see smartAi.ts).
-  trends                Json?
-  /// Phase 9: JudgeTuning from likes, dislikes and post performance.
-  judgeTuning           Json?
-  /// Phase 8: AutoImportSettings from @toreroflow/core (own YouTube channel).
-  autoImport            Json?
   /// Drive source settings, read with readDriveSource from @toreroflow/core.
   driveSource           Json?
   driveImports          DriveImport[]
@@ -310,42 +294,27 @@ model Client {
   updatedAt             DateTime       @updatedAt
   deletedAt             DateTime?
 
-  agency           Agency               @relation(fields: [agencyId], references: [id])
-  socialAccounts   SocialAccount[]
-  mediaAssets      MediaAsset[]
-  posts            Post[]
-  scheduleSlots    ScheduleSlot[]
-  workflows        Workflow[]
-  reports          ClientReport[]
-  alerts           SystemAlert[]
-  insight          ClientInsight?
-  inspirations     InspirationAccount[]
-  researchRuns     ResearchRun[]
-  knowledgeNotes   KnowledgeNote[]
-  carouselDrafts   CarouselDraft[]
-  clipJobs         ClipJob[]
-  editProjects     EditProject[]
-  recipes          Recipe[]
-  clipCollections  ClipCollection[]
-  clipActivity     ClipActivity[]
-  youtubeImports   YouTubeImport[]
-  captionTemplates CaptionTemplate[]
-  videoAnalyses    VideoAnalysis[]
-  contentIdeas     ContentIdea[]
-  hooks            Hook[]
-  hookSeen         HookSeenVideo[]
-  knowledgeFiles   KnowledgeFile[]
-  brainstormChats  BrainstormChat[]
-  superGenRuns     SuperGenerateRun[]
-  templates        Template[]
-  monthlyReports   MonthlyReportRun[]
-  contentRequests  ContentRequest[]
-  requestFormLinks RequestFormLink[]
-  libraryAssets    LibraryAsset[]
-  brandKit         BrandKit?
-  sunraQuotes      SunraQuote[]
-  repurposeJobs    RepurposeJob[]
-  xPostedDays      XPostedDay[]
+  agency            Agency               @relation(fields: [agencyId], references: [id])
+  socialAccounts    SocialAccount[]
+  mediaAssets       MediaAsset[]
+  posts             Post[]
+  scheduleSlots     ScheduleSlot[]
+  workflows         Workflow[]
+  reports           ClientReport[]
+  alerts            SystemAlert[]
+  insight           ClientInsight?
+  inspirations      InspirationAccount[]
+  researchRuns      ResearchRun[]
+  knowledgeNotes    KnowledgeNote[]
+  videoAnalyses     VideoAnalysis[]
+  contentIdeas      ContentIdea[]
+  hooks             Hook[]
+  hookSeen          HookSeenVideo[]
+  knowledgeFiles    KnowledgeFile[]
+  brainstormChats   BrainstormChat[]
+  superGenRuns      SuperGenerateRun[]
+  monthlyReports    MonthlyReportRun[]
+  xPostedDays       XPostedDay[]
   signatureRequests SignatureRequest[]
   dmAccounts        DmAccount[]
   dmTags            DmTag[]
@@ -504,12 +473,11 @@ model MediaAsset {
   createdAt       DateTime         @default(now())
   updatedAt       DateTime         @updatedAt
 
-  client        Client         @relation(fields: [clientId], references: [id])
-  renders       Render[]
-  posts         Post[]
-  revisionOf    MediaAsset?    @relation("AssetRevisions", fields: [revisionOfId], references: [id])
-  revisions     MediaAsset[]   @relation("AssetRevisions")
-  approvalLinks ApprovalLink[]
+  client     Client       @relation(fields: [clientId], references: [id])
+  renders    Render[]
+  posts      Post[]
+  revisionOf MediaAsset?  @relation("AssetRevisions", fields: [revisionOfId], references: [id])
+  revisions  MediaAsset[] @relation("AssetRevisions")
 
   @@index([clientId, status])
 }
@@ -547,13 +515,12 @@ model Post {
   queuePriority QueuePriority @default(normal)
   queuePosition Int?
 
-  client             Client              @relation(fields: [clientId], references: [id])
-  mediaAsset         MediaAsset?         @relation(fields: [mediaAssetId], references: [id])
-  createdBy          User                @relation(fields: [createdById], references: [id])
-  idea               ContentIdea?        @relation(fields: [ideaId], references: [id], onDelete: SetNull)
-  targets            PostTarget[]
-  preflightOverrides PreflightOverride[]
-  dmAutomations      DmAutomation[]
+  client        Client         @relation(fields: [clientId], references: [id])
+  mediaAsset    MediaAsset?    @relation(fields: [mediaAssetId], references: [id])
+  createdBy     User           @relation(fields: [createdById], references: [id])
+  idea          ContentIdea?   @relation(fields: [ideaId], references: [id], onDelete: SetNull)
+  targets       PostTarget[]
+  dmAutomations DmAutomation[]
 
   @@index([clientId, status])
   @@index([ideaId])
@@ -568,10 +535,6 @@ model PostTarget {
   hashtags           String[]         @default([])
   /// Per-platform publish options: { instagram: {...} } or { youtubeTitle }.
   options            Json?
-  /// Fan-out (W1): fields this target overrides from the draft
-  /// ({ caption, title, cover, cutId, postAt }). Present key = overridden;
-  /// reset deletes the key.
-  overrides          Json             @default("{}")
   scheduledAt        DateTime?
   status             PostTargetStatus @default(scheduled)
   remotePostId       String?
@@ -1174,95 +1137,6 @@ model KnowledgeNote {
   @@index([clientId])
 }
 
-/// One Studio project: its sources, its edit document, and where the render
-/// landed. Past renders never mutate; Save Copy forks the row.
-model EditProject {
-  id            String   @id @default(cuid())
-  clientId      String
-  name          String   @default("Untitled project")
-  /// draft | rendering | rendered | failed
-  status        String   @default("draft")
-  /// The whole edit document as one versioned JSON blob (v:1), autosaved.
-  doc           Json?
-  /// Storage key of the finished render.
-  renderedKey   String?
-  /// Render progress percent, parsed from ffmpeg while rendering.
-  renderPct     Int?
-  renderError   String?
-  /// Phase 6: {send, title, description, hashtags} handled by the worker
-  /// once a render lands (batch "Render + send to Uploads").
-  afterRender   Json?
-  /// The MediaAsset a render was sent to, so batch status can say "Sent".
-  uploadAssetId String?
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
-
-  client      Client        @relation(fields: [clientId], references: [id], onDelete: Cascade)
-  assets      EditAsset[]
-  versions    EditVersion[]
-  comments    EditComment[]
-  reviewLinks ReviewLink[]
-
-  @@index([clientId])
-}
-
-/// A source file owned by one project: not a MediaAsset, so the publish
-/// pipeline's quota counts and retention sweeps never see it.
-model EditAsset {
-  id           String   @id @default(cuid())
-  projectId    String
-  /// clip | audio | graphic
-  kind         String
-  storageKey   String
-  /// Browser-safe 1080p proxy the preview plays; the render uses the original.
-  proxyKey     String?
-  /// Filmstrip image for the timeline lane.
-  stripKey     String?
-  originalName String
-  durationSec  Float?
-  width        Int?
-  height       Int?
-  /// Word-level transcript for clips: [{ start, end, word, kind? }]
-  words        Json?
-  /// Sources over 15 min keep their words in a storage file instead of the
-  /// row (an hour of words is megabytes of JSON on every asset read).
-  wordsKey     String?
-  /// Spoken language whisper used or detected (ISO code).
-  language     String?
-  /// Phase 9: whisper's detection probability (null when set up front).
-  languageProb Float?
-  /// Phase 9: "set" | "detected" | "fallback" (weak detection -> hint/en).
-  languageSource String?
-  /// Waveform peaks file (JSON number[], 50 per second, 0..100).
-  peaksKey     String?
-  /// Why words are missing on a ready asset, e.g. a transcription timeout.
-  error        String?
-  /// uploaded | processing | ready | failed
-  status       String   @default("uploaded")
-  createdAt    DateTime @default(now())
-
-  project  EditProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  clipJobs ClipJob[]
-
-  @@index([projectId])
-}
-
-/// A caption style a client saved in the Studio editor, shared by everyone
-/// on that client. Replaces the per-browser localStorage list.
-model CaptionTemplate {
-  id        String   @id @default(cuid())
-  clientId  String
-  name      String
-  /// CaptionStyle JSON, validated by the API before it lands here.
-  style     Json
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  client Client @relation(fields: [clientId], references: [id], onDelete: Cascade)
-
-  @@index([clientId])
-}
-
 /// One run of the AI content analyzer over one video. This is AI analysis of
 /// the content itself, never platform retention data; no platform exposes it.
 model VideoAnalysis {
@@ -1419,8 +1293,7 @@ model BrainstormChat {
   /// The first thing the operator asked, trimmed. What the list shows.
   title     String
   /// The whole thread as [{ role, content }]. One blob rather than a row per
-  /// message: it is only ever read and written whole, the same way
-  /// EditProject.doc is, and a thread is small.
+  /// message: it is only ever read and written whole, and a thread is small.
   messages  Json
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1441,25 +1314,6 @@ model KnowledgeFile {
   /// processing | ready | failed
   status        String   @default("processing")
   createdAt     DateTime @default(now())
-
-  client Client @relation(fields: [clientId], references: [id], onDelete: Cascade)
-
-  @@index([clientId])
-}
-
-/// A carousel's words, before anything has been designed. Kept server side so
-/// closing the screen never loses a generation that was paid for.
-model CarouselDraft {
-  id        String   @id @default(cuid())
-  clientId  String
-  topic     String
-  /// [{ headline, body }], in order. At most 10, which is Instagram's limit.
-  slides    Json
-  caption   String   @default("")
-  /// Bare words, no leading hash. The hash is added when the caption is built.
-  hashtags  String[] @default([])
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
 
   client Client @relation(fields: [clientId], references: [id], onDelete: Cascade)
 
@@ -1521,42 +1375,6 @@ model IdeaFeedback {
   @@index([clientId, createdAt])
 }
 
-/// Preflight override (W2): who posted past a blocking issue, why, and when.
-/// actorKind is "operator" or "bot"; actorId is the user id or the bot name.
-model PreflightOverride {
-  id        String   @id @default(cuid())
-  postId    String
-  reason    String
-  actorKind String
-  actorId   String
-  createdAt DateTime @default(now())
-
-  post Post @relation(fields: [postId], references: [id], onDelete: Cascade)
-
-  @@index([postId])
-}
-
-/// Posting template (W5). The operator and Polly (full access) write; other bots read and apply at most, per scope.
-model Template {
-  id             String        @id @default(cuid())
-  clientId       String
-  scope          TemplateScope @default(brand)
-  name           String
-  platforms      Platform[]    @default([])
-  captionPattern String        @default("")
-  hashtags       String[]      @default([])
-  coverStyle     String        @default("")
-  /// "HH:mm" in ET.
-  postTimes      String[]      @default([])
-  cadence        String        @default("")
-  createdAt      DateTime      @default(now())
-  updatedAt      DateTime      @updatedAt
-
-  client Client @relation(fields: [clientId], references: [id], onDelete: Cascade)
-
-  @@index([clientId])
-}
-
 /// A named bot token identity. fullAccess grants the operator's access
 /// (read, write, edit, publish); off by default, every other bot keeps the
 /// route whitelist. No row: Polly defaults to full access (botAccess.ts).
@@ -1565,7 +1383,6 @@ model BotIdentity {
   agencyId   String
   name       String
   fullAccess Boolean  @default(false)
-  scopes     String[] @default([])
   createdAt  DateTime @default(now())
 
   agency Agency @relation(fields: [agencyId], references: [id], onDelete: Cascade)
@@ -1611,166 +1428,6 @@ model MonthlyReportRun {
   @@unique([clientId, month])
 }
 
-/// A client content request from the public form, and the Trello card it
-/// became on the editor pipeline's "To edit" list. status: "pending" until
-/// Trello answers, then "created" or "failed" (the operator can retry).
-model ContentRequest {
-  id            String   @id @default(cuid())
-  clientId      String
-  what          String
-  dueDate       String?
-  footageUrl    String?
-  notes         String?
-  /// The form link it came in through. Null for requests from before links.
-  linkId        String?
-  /// Optional reference file, type checked by its bytes (png, jpg, webp, pdf).
-  attachmentKey String?
-  status        String   @default("pending")
-  trelloCardId  String?
-  trelloUrl     String?
-  error         String?
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
-
-  client Client @relation(fields: [clientId], references: [id], onDelete: Cascade)
-
-  @@index([clientId, createdAt])
-}
-
-/// A file in the asset library (logos, videos, templates, audio, images).
-/// clientId null means shared across every brand; set means only that brand
-/// sees it. A brand kit logo is one of these, type "logo".
-model LibraryAsset {
-  id         String   @id @default(cuid())
-  agencyId   String
-  clientId   String?
-  /// logo | video | template | audio | image
-  type       String
-  name       String
-  storageKey String
-  mimeType   String?
-  sizeBytes  Int?
-  createdAt  DateTime @default(now())
-
-  agency Agency  @relation(fields: [agencyId], references: [id], onDelete: Cascade)
-  client Client? @relation(fields: [clientId], references: [id], onDelete: Cascade)
-
-  @@index([agencyId, clientId, type])
-}
-
-/// Per-brand kit: Google Fonts families, colors, logo, caption voice notes.
-model BrandKit {
-  clientId    String   @id
-  /// [{ family: "Inter", weights: [400, 700] }]
-  fonts       Json     @default("[]")
-  /// "#RRGGBB"
-  colors      String[] @default([])
-  logoAssetId String?
-  voiceNotes  String   @default("")
-  updatedAt   DateTime @updatedAt
-
-  client Client @relation(fields: [clientId], references: [id], onDelete: Cascade)
-}
-
-/// A Sunra carousel price quote, and its generation once approved.
-/// status: quoted, generating, done, failed. Nothing is spent until a person
-/// (or Polly) approves this exact quote before it expires, and a quote is
-/// used at most once.
-model SunraQuote {
-  id         String    @id @default(cuid())
-  clientId   String
-  /// instagram | tiktok
-  platform   String
-  slides     Int
-  prompt     String
-  /// Sunra image model id, one of GET /carousels/sunra/models
-  model      String    @default("nano-banana-2")
-  /// Sunra credits approved for this carousel: slides x credits per image.
-  credits    Int
-  expiresAt  DateTime
-  status     String    @default("quoted")
-  approvedBy String?
-  approvedAt DateTime?
-  /// Storage keys of the generated slides, in order.
-  resultKeys String[]  @default([])
-  error      String?
-  createdAt  DateTime  @default(now())
-  updatedAt  DateTime  @updatedAt
-
-  client Client @relation(fields: [clientId], references: [id], onDelete: Cascade)
-
-  @@index([clientId, createdAt])
-}
-
-/// A client approval link for one video version (a MediaAsset). The token is
-/// never stored: it is the id plus an HMAC over the id and expiry, so a
-/// leaked database row cannot be turned into a working link. Revoke sets
-/// revokedAt. status: pending, approved, changes_requested.
-model ApprovalLink {
-  id           String    @id @default(cuid())
-  mediaAssetId String
-  createdById  String?
-  expiresAt    DateTime
-  revokedAt    DateTime?
-  status       String    @default("pending")
-  decidedAt    DateTime?
-  createdAt    DateTime  @default(now())
-
-  mediaAsset MediaAsset        @relation(fields: [mediaAssetId], references: [id], onDelete: Cascade)
-  comments   ApprovalComment[]
-
-  @@index([mediaAssetId])
-}
-
-/// A client comment on a version through an approval link, pinned to a
-/// moment in the video when atMs is set.
-model ApprovalComment {
-  id        String   @id @default(cuid())
-  linkId    String
-  atMs      Int?
-  body      String
-  createdAt DateTime @default(now())
-
-  link ApprovalLink @relation(fields: [linkId], references: [id], onDelete: Cascade)
-
-  @@index([linkId, createdAt])
-}
-
-/// Repurpose job (Create > Studio > Edit): one long video in, a step by step
-/// pipeline out. A stub for now: the steps are tracked and resumable, nothing
-/// runs them yet and no outside provider is called.
-/// step: transcribe, find_moments, cut, captions, thumbnails, review, done.
-/// state: queued, running, failed, done.
-model RepurposeJob {
-  id            String   @id @default(cuid())
-  clientId      String
-  sourceVideoId String
-  step          String   @default("transcribe")
-  state         String   @default("queued")
-  error         String?
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
-
-  client Client @relation(fields: [clientId], references: [id], onDelete: Cascade)
-
-  @@index([clientId, createdAt])
-}
-
-/// A brand's public request form link. The token is "<id>.<HMAC of the id>"
-/// (JWT_SECRET), never stored. Rotating revokes this row and makes a new one;
-/// a revoked link answers 410 for good.
-model RequestFormLink {
-  id          String    @id @default(cuid())
-  clientId    String
-  createdById String
-  revokedAt   DateTime?
-  createdAt   DateTime  @default(now())
-
-  client Client @relation(fields: [clientId], references: [id], onDelete: Cascade)
-
-  @@index([clientId, createdAt])
-}
-
 /// Fixed-window hit counters for the public routes, shared by every API
 /// process. key is "<scope>|<subject>|<window start ms>"; rows past
 /// expiresAt are swept now and then.
@@ -1780,228 +1437,6 @@ model RateLimitBucket {
   expiresAt DateTime
 
   @@index([expiresAt])
-}
-
-/// Who did what to a request form: submissions, rejections, rate limits,
-/// captcha failures, and link create, rotate, revoke. Kept after a brand is
-/// deleted, so no relation.
-model RequestFormAudit {
-  id        String   @id @default(cuid())
-  clientId  String?
-  linkId    String?
-  /// submitted | rejected | rate_limited | captcha_failed | bad_token | link_created | link_rotated | link_revoked
-  action    String
-  /// operator user id, "bot:<name>", or "public"
-  actor     String
-  ip        String?
-  detail    String?
-  createdAt DateTime @default(now())
-
-  @@index([clientId, createdAt])
-  @@index([createdAt])
-}
-
-/// One long source being cut into scored short clips (Studio > Clips). The
-/// source is an EditAsset in a holder EditProject (status "clipsource"), so
-/// transcription, words files and reframe reuse the editor's pipeline.
-model ClipJob {
-  id            String   @id @default(cuid())
-  clientId      String
-  sourceAssetId String
-  /// queued | transcribing | analyzing | curating | scoring | ready | failed
-  status        String   @default("queued")
-  /// Human line for the progress screen, e.g. "judge batch 3/7".
-  stage         String?
-  pct           Int      @default(0)
-  error         String?
-  /// { length, genre, prompt, keywords[], aspect, range:[s,e], language, provider, log[] }
-  options       Json?
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
-
-  client     Client          @relation(fields: [clientId], references: [id], onDelete: Cascade)
-  source     EditAsset       @relation(fields: [sourceAssetId], references: [id], onDelete: Cascade)
-  candidates ClipCandidate[]
-
-  @@index([clientId])
-}
-
-/// One scored clip of a ClipJob: source ranges in play order plus scores.
-model ClipCandidate {
-  id            String    @id @default(cuid())
-  jobId         String
-  rank          Int       @default(0)
-  /// [[start, end], ...] seconds in the source, in play order.
-  ranges        Json
-  duration      Float
-  /// The length bucket it was curated for, e.g. "15-60".
-  lengthTarget  String
-  title         String
-  why           String?
-  description   String?
-  hashtags      String[]  @default([])
-  /// The clip's words in play order, for transcript search.
-  text          String?
-  hook          Int       @default(0)
-  flow          Int       @default(0)
-  value         Int       @default(0)
-  trend         Int       @default(0)
-  relevance     Int?
-  sponsorship   Int?
-  /// Phase 9: 0-10 from scene cuts and sampled face frames.
-  visual        Int?
-  raw           Int       @default(0)
-  /// Shown 0-99 score (rank curve within the job).
-  score         Int       @default(0)
-  /// { hook, flow, value, trend, relevance? } judge comments.
-  comments      Json?
-  /// up | down
-  feedback      String?
-  /// "curate" | "refine": refine rows survive a curate rerun.
-  origin        String    @default("curate")
-  /// The EditProject "Open in editor" made, reused on a second open.
-  editProjectId String?
-  /// Phase 8: starred in Collections.
-  favorite      Boolean   @default(false)
-  /// Phase 8: ClipPerformance from @toreroflow/core, pulled from post metrics.
-  perf          Json?
-  perfAt        DateTime?
-  createdAt     DateTime  @default(now())
-
-  job         ClipJob              @relation(fields: [jobId], references: [id], onDelete: Cascade)
-  collections ClipCollectionItem[]
-
-  @@index([jobId])
-}
-
-/// Phase 6: a client's saved edit style (captions, framing, AI passes),
-/// applied when a clip opens. At most one isDefault per client (API-enforced).
-model Recipe {
-  id        String   @id @default(cuid())
-  clientId  String
-  name      String
-  isDefault Boolean  @default(false)
-  /// RecipeSettings from @toreroflow/core.
-  settings  Json
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  client Client @relation(fields: [clientId], references: [id], onDelete: Cascade)
-
-  @@index([clientId])
-}
-
-/// Phase 6: a saved snapshot of an EditProject doc. Capped at 50 per project.
-model EditVersion {
-  id        String   @id @default(cuid())
-  projectId String
-  label     String
-  /// true for the snapshot taken automatically before each render.
-  auto      Boolean  @default(false)
-  doc       Json
-  createdAt DateTime @default(now())
-
-  project EditProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
-
-  @@index([projectId, createdAt])
-}
-
-/// Phase 8: a timestamped note on an edit, from the team or a client
-/// through a review link. Replies hang off a root; only roots carry atSec.
-model EditComment {
-  id         String    @id @default(cuid())
-  projectId  String
-  parentId   String?
-  /// Output time in seconds (roots only).
-  atSec      Float?
-  body       String
-  authorName String
-  /// team | client
-  authorKind String    @default("team")
-  userId     String?
-  resolvedAt DateTime?
-  createdAt  DateTime  @default(now())
-
-  project EditProject   @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  parent  EditComment?  @relation("CommentReplies", fields: [parentId], references: [id], onDelete: Cascade)
-  replies EditComment[] @relation("CommentReplies")
-
-  @@index([projectId, createdAt])
-}
-
-/// Phase 8: signed read-only review link for an edit project. The token is
-/// "<id>.<HMAC>", never stored, like ApprovalLink.
-model ReviewLink {
-  id          String    @id @default(cuid())
-  projectId   String
-  createdById String?
-  expiresAt   DateTime
-  revokedAt   DateTime?
-  createdAt   DateTime  @default(now())
-
-  project EditProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
-
-  @@index([projectId])
-}
-
-/// Phase 8: a named folder of clips per client.
-model ClipCollection {
-  id        String   @id @default(cuid())
-  clientId  String
-  name      String
-  createdAt DateTime @default(now())
-
-  client Client               @relation(fields: [clientId], references: [id], onDelete: Cascade)
-  items  ClipCollectionItem[]
-
-  @@unique([clientId, name])
-}
-
-model ClipCollectionItem {
-  collectionId String
-  candidateId  String
-  addedAt      DateTime @default(now())
-
-  collection ClipCollection @relation(fields: [collectionId], references: [id], onDelete: Cascade)
-  candidate  ClipCandidate  @relation(fields: [candidateId], references: [id], onDelete: Cascade)
-
-  @@id([collectionId, candidateId])
-}
-
-/// Phase 8: who did what to which clip (team activity feed).
-model ClipActivity {
-  id          String   @id @default(cuid())
-  clientId    String
-  actor       String
-  /// favorited, collected, opened, rendered, sent, commented, review_link, imported, ...
-  action      String
-  candidateId String?
-  jobId       String?
-  projectId   String?
-  detail      String?
-  createdAt   DateTime @default(now())
-
-  client Client @relation(fields: [clientId], references: [id], onDelete: Cascade)
-
-  @@index([clientId, createdAt])
-}
-
-/// Phase 8: one video seen on the client's own YouTube channel by auto-import.
-model YouTubeImport {
-  id          String    @id @default(cuid())
-  clientId    String
-  videoId     String
-  title       String
-  publishedAt DateTime?
-  /// imported | skipped | failed
-  status      String
-  reason      String?
-  clipJobId   String?
-  createdAt   DateTime  @default(now())
-
-  client Client @relation(fields: [clientId], references: [id], onDelete: Cascade)
-
-  @@unique([clientId, videoId])
 }
 
 /// One file seen in a client's linked Drive folder. The row is written BEFORE
@@ -2106,26 +1541,26 @@ model SignatureRequest {
   @@index([status])
 }
 
-/// A person who has to sign. The token is minted from the id and expiry, as
-/// approval links are, so it is unforgeable and never stored.
+/// A person who has to sign. The token is minted from the id and expiry, so
+/// it is unforgeable and never stored.
 model SignatureSigner {
-  id        String       @id @default(cuid())
-  requestId String
-  email     String
-  name      String       @default("")
+  id              String       @id @default(cuid())
+  requestId       String
+  email           String
+  name            String       @default("")
   /// 1-based. Signers with the same number are asked together.
-  order     Int          @default(1)
-  status    SignerStatus @default(pending)
+  order           Int          @default(1)
+  status          SignerStatus @default(pending)
   /// ESIGN requires consent to transact electronically before any signature counts.
-  consentAt DateTime?
-  viewedAt  DateTime?
-  signedAt  DateTime?
-  declinedAt DateTime?
-  declineReason String    @default("")
+  consentAt       DateTime?
+  viewedAt        DateTime?
+  signedAt        DateTime?
+  declinedAt      DateTime?
+  declineReason   String       @default("")
   /// Attribution evidence, captured at the moment of signing.
-  signedIp  String       @default("")
-  signedUserAgent String @default("")
-  createdAt DateTime     @default(now())
+  signedIp        String       @default("")
+  signedUserAgent String       @default("")
+  createdAt       DateTime     @default(now())
 
   request SignatureRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
   fields  SignatureField[]
@@ -2273,27 +1708,27 @@ model DmContact {
 
 /// A conversation. One per contact per account.
 model DmThread {
-  id            String    @id @default(cuid())
-  dmAccountId   String
-  contactId     String
+  id              String    @id @default(cuid())
+  dmAccountId     String
+  contactId       String
   /// native | zernio
-  source        String
+  source          String
   /// The conversation id the transport knows it by (Zernio's, or Instagram's
   /// once the sync has seen it). Null for a native thread only seen by webhook.
-  externalId    String?
+  externalId      String?
   /// open | waiting | done
-  status        String    @default("open")
-  unread        Int       @default(0)
+  status          String    @default("open")
+  unread          Int       @default(0)
   /// Automations and AI leave a paused thread alone.
-  pausedAt      DateTime?
-  lastMessageAt DateTime?
-  lastPreview   String?
+  pausedAt        DateTime?
+  lastMessageAt   DateTime?
+  lastPreview     String?
   /// in | out, for the "You:" prefix.
-  lastDirection String?
-  lastInboundAt DateTime?
+  lastDirection   String?
+  lastInboundAt   DateTime?
   /// lastInboundAt + 24h: Meta's standard messaging window.
-  windowEndsAt  DateTime?
-  readAt        DateTime?
+  windowEndsAt    DateTime?
+  readAt          DateTime?
   /// AI replies (F5): a person turned the AI off for this one chat.
   aiOff           Boolean   @default(false)
   /// The AI stepped back (a handoff rule matched, or it was not sure) and
@@ -2302,8 +1737,8 @@ model DmThread {
   aiHandoffReason String?
   /// The team replied by hand: the AI waits until then (pause on team reply).
   aiPausedUntil   DateTime?
-  createdAt     DateTime  @default(now())
-  updatedAt     DateTime  @updatedAt
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
 
   dmAccount DmAccount   @relation(fields: [dmAccountId], references: [id], onDelete: Cascade)
   contact   DmContact   @relation(fields: [contactId], references: [id], onDelete: Cascade)
@@ -2396,49 +1831,49 @@ model DmContactTag {
 /// Publish. Hangs on the social account, so one can be drafted before the
 /// account is connected through our Meta app; nothing sends until it is.
 model DmAutomation {
-  id                String    @id @default(cuid())
-  clientId          String
-  socialAccountId   String
-  name              String
+  id                   String    @id @default(cuid())
+  clientId             String
+  socialAccountId      String
+  name                 String
   /// draft (never published) | live | paused
-  status            String    @default("draft")
+  status               String    @default("draft")
   /// comment | story_reply | story_mention | dm_keyword | welcome
-  trigger           String
-  keywords          String[]  @default([])
+  trigger              String
+  keywords             String[]  @default([])
   /// contains | word | exact | any
-  matchMode         String    @default("contains")
-  excludeKeywords   String[]  @default([])
+  matchMode            String    @default("contains")
+  excludeKeywords      String[]  @default([])
   /// all | next | posts
-  scope             String    @default("all")
+  scope                String    @default("all")
   /// Instagram media ids: the picked posts, or the one "next" locked onto.
-  postIds           String[]  @default([])
+  postIds              String[]  @default([])
   /// [{ type: "message", text, button?: { title, url } }]. One message today;
   /// delays and conditions join the array with the flow builder (phase 2).
-  steps             Json      @default("[]")
-  publicReplyOn     Boolean   @default(false)
+  steps                Json      @default("[]")
+  publicReplyOn        Boolean   @default(false)
   /// Variants, one picked at random per comment.
-  publicReplies     String[]  @default([])
-  oncePerContact    Boolean   @default(true)
-  followersOnly     Boolean   @default(false)
-  trackLinks        Boolean   @default(true)
-  alsoDmKeyword     Boolean   @default(false)
-  folder            String?
+  publicReplies        String[]  @default([])
+  oncePerContact       Boolean   @default(true)
+  followersOnly        Boolean   @default(false)
+  trackLinks           Boolean   @default(true)
+  alsoDmKeyword        Boolean   @default(false)
+  folder               String?
   /// The live version: the config fields above as they were at Publish.
-  published         Json?
-  publishedAt       DateTime?
+  published            Json?
+  publishedAt          DateTime?
   /// Three digits. Whoever DMs it gets the working copy, as a test.
-  testCode          String?
-  testCodeExpiresAt DateTime?
-  lastTestAt        DateTime?
+  testCode             String?
+  testCodeExpiresAt    DateTime?
+  lastTestAt           DateTime?
   /// Real runs only; tests and dry runs are not counted.
-  runCount          Int       @default(0)
-  sentCount         Int       @default(0)
-  failedCount       Int       @default(0)
-  clickCount        Int       @default(0)
-  lastRunAt         DateTime?
-  createdById       String?
+  runCount             Int       @default(0)
+  sentCount            Int       @default(0)
+  failedCount          Int       @default(0)
+  clickCount           Int       @default(0)
+  lastRunAt            DateTime?
+  createdById          String?
   /// In the trash.
-  deletedAt         DateTime?
+  deletedAt            DateTime?
   /// Keyword triggers on more platforms (J1). The account's platform:
   /// instagram | facebook | tiktok | youtube | x.
   platform             String    @default("instagram")
@@ -2469,8 +1904,8 @@ model DmAutomation {
   /// Set when the worker paused it after too many failures; cleared by Resume.
   autoPausedAt         DateTime?
   pauseReason          String?
-  createdAt         DateTime  @default(now())
-  updatedAt         DateTime  @updatedAt
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
 
   client        Client            @relation(fields: [clientId], references: [id], onDelete: Cascade)
   socialAccount SocialAccount     @relation(fields: [socialAccountId], references: [id], onDelete: Cascade)
@@ -2545,40 +1980,40 @@ model DmAutomationRun {
 /// No row means the defaults. Ported in idea from fewchat's AI setter (MIT,
 /// Copyright (c) 2026 Jason Cooperson), generalised away from one offer.
 model DmAiSettings {
-  id               String   @id @default(cuid())
-  dmAccountId      String   @unique
-  enabled          Boolean  @default(false)
+  id               String    @id @default(cuid())
+  dmAccountId      String    @unique
+  enabled          Boolean   @default(false)
   /// drafts (a person sends each one) | autopilot (sends on its own)
-  mode             String   @default("drafts")
+  mode             String    @default("drafts")
   /// About the business and how to answer: the persona and instructions.
-  instructions     String   @default("")
+  instructions     String    @default("")
   /// Links it may send: [{ label, url }]
-  links            Json     @default("[]")
+  links            Json      @default("[]")
   /// What it learned from handoffs, the knowledge notes: [{ id, text, from, at }]
-  lessons          Json     @default("[]")
+  lessons          Json      @default("[]")
   /// A random wait before an autopilot reply, in seconds, capped at 5 minutes.
-  replyDelayMinSec Int      @default(20)
-  replyDelayMaxSec Int      @default(90)
+  replyDelayMinSec Int       @default(20)
+  replyDelayMaxSec Int       @default(90)
   /// The typing dots in their chat while it "writes".
-  typing           Boolean  @default(true)
+  typing           Boolean   @default(true)
   /// A reply by the team pauses the AI in that chat...
-  pauseOnTeamReply Boolean  @default(true)
+  pauseOnTeamReply Boolean   @default(true)
   /// ...for this many hours (0: until someone turns it back on).
-  resumeAfterHours Int      @default(12)
+  resumeAfterHours Int       @default(12)
   /// No autopilot sends between these hours (BUSINESS_TIMEZONE); null is none.
   quietStartHour   Int?
   quietEndHour     Int?
   /// Handoff rules: topics (price | refund | complaint | person | custom) and own words.
-  handoffTopics    String[] @default(["price", "refund", "complaint", "person", "custom"])
-  handoffWords     String[] @default([])
+  handoffTopics    String[]  @default(["price", "refund", "complaint", "person", "custom"])
+  handoffWords     String[]  @default([])
   /// Most AI replies sent per account per day; past it they stay drafts.
-  dailyCap         Int      @default(50)
+  dailyCap         Int       @default(50)
   /// When AI replies were last turned on (TT1). TikTok chats answer only
   /// messages after it, never history the first sync pulled in.
   enabledAt        DateTime?
   updatedById      String?
-  createdAt        DateTime @default(now())
-  updatedAt        DateTime @updatedAt
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
 
   dmAccount DmAccount @relation(fields: [dmAccountId], references: [id], onDelete: Cascade)
 }
@@ -2601,7 +2036,7 @@ model DmAiBrand {
   updatedById     String?
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
-  client Client @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  client          Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
 }
 
 /// One AI reply (F5): written for the newest message of a chat, then either
@@ -2651,12 +2086,12 @@ model DmAiDraft {
 /// form a keyword DM links to. One per calendar video. The public page is
 /// built on torerone.com from GET /public/landing-pages/:slug.
 model LandingPage {
-  id             String        @id @default(cuid())
+  id             String   @id @default(cuid())
   clientId       String
   /// The path on torerone.com: /v/<slug>. Unique across every brand.
-  slug           String        @unique
+  slug           String   @unique
   /// The calendar video (Post.id) this page belongs to. One page per video.
-  calendarPostId String?       @unique
+  calendarPostId String?  @unique
   title          String
   /// The video thumbnail, copied into storage when the page was made so the
   /// month-after-posting sweep of the video's own images cannot break it.
@@ -2665,7 +2100,7 @@ model LandingPage {
   destinationUrl String?
   /// The comment keyword the video asks for (normalized, upper case).
   keyword        String?
-  enabled        Boolean       @default(true)
+  enabled        Boolean  @default(true)
   /// The one downloadable file, emailed to every lead. Storage key under /files.
   fileKey        String?
   fileName       String?
@@ -2675,8 +2110,8 @@ model LandingPage {
   /// L2: the one next step on the thank-you state (label + https link). Hidden when empty.
   nextStepLabel  String?
   nextStepUrl    String?
-  createdAt      DateTime      @default(now())
-  updatedAt      DateTime      @updatedAt
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
 
   client Client         @relation(fields: [clientId], references: [id], onDelete: Cascade)
   leads  LandingLead[]
@@ -2689,12 +2124,12 @@ model LandingPage {
 /// page did not say), counted when torerone.com loads its JSON. The "clicks"
 /// on the Workflows video cards. Views, not unique people.
 model LandingVisit {
-  id            String      @id @default(cuid())
+  id            String   @id @default(cuid())
   landingPageId String
   day           String
-  source        String      @default("")
-  count         Int         @default(0)
-  updatedAt     DateTime    @updatedAt
+  source        String   @default("")
+  count         Int      @default(0)
+  updatedAt     DateTime @updatedAt
 
   page LandingPage @relation(fields: [landingPageId], references: [id], onDelete: Cascade)
 
@@ -2714,7 +2149,7 @@ model YouTubeQuotaDay {
 
 /// Someone who filled in a landing page form.
 model LandingLead {
-  id              String      @id @default(cuid())
+  id              String    @id @default(cuid())
   /// Null once the page is deleted (LD1): the lead stays as history.
   landingPageId   String?
   clientId        String
@@ -2740,11 +2175,11 @@ model LandingLead {
   utmContent      String?
   referrer        String?
   /// The same email submitted this page more than once (touchCount > 1).
-  repeat          Boolean     @default(false)
+  repeat          Boolean   @default(false)
   /// L2: one lead per (page, lower-cased email). Every submit is a LeadTouch;
   /// the utm and keyword columns above stay the first touch.
-  touchCount      Int         @default(1)
-  lastTouchAt     DateTime    @default(now())
+  touchCount      Int       @default(1)
+  lastTouchAt     DateTime  @default(now())
   /// Set when the lead opens the tracked link in the email (proves the address).
   verifiedAt      DateTime?
   /// Set when the provider reports the email was opened (Resend webhook).
@@ -2756,14 +2191,14 @@ model LandingLead {
   /// delivered | bounced | complained | delivery_delayed (Resend webhook)
   emailDelivery   String?
   /// queued | sending | sent | failed | skipped_no_file | not_configured
-  emailStatus     String      @default("queued")
+  emailStatus     String    @default("queued")
   emailError      String?
-  emailAttempts   Int         @default(0)
+  emailAttempts   Int       @default(0)
   emailSentAt     DateTime?
   /// L1: set when Tyrone marks the lead as contacted in the Leads list.
   contactedAt     DateTime?
-  createdAt       DateTime    @default(now())
-  updatedAt       DateTime    @updatedAt
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
 
   page    LandingPage? @relation(fields: [landingPageId], references: [id], onDelete: SetNull)
   touches LeadTouch[]
@@ -2847,7 +2282,7 @@ model LinkedInMetricSnapshot {
 
 /// L2: one form submit by a lead (the first one included). Attribution per touch.
 model LeadTouch {
-  id              String      @id @default(cuid())
+  id              String   @id @default(cuid())
   leadId          String
   landingPageId   String
   clientId        String
@@ -2863,7 +2298,7 @@ model LeadTouch {
   referrer        String?
   /// sha256 of the browser's user agent, first 16 hex characters. Never the raw string.
   uaHash          String?
-  createdAt       DateTime    @default(now())
+  createdAt       DateTime @default(now())
 
   lead LandingLead @relation(fields: [leadId], references: [id], onDelete: Cascade)
 
