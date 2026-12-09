@@ -823,9 +823,6 @@ reconnect ? (
                   <h3>Nothing planned this week</h3>
                   <p>Posts you schedule for {selectedClient?.name ?? "this brand"} show up here, one card per post.</p>
                   <div className="mb-btnrow">
-                    <button type="button" className="mb-btn ghost" onClick={() => navigate("fanout")}>
-                      Plan a post
-                    </button>
                     <button type="button" className="mb-btn pri" onClick={onNewPost}>
                       <svg viewBox="0 0 24 24" aria-hidden="true">
                         <use href="#i-upload" />
@@ -865,14 +862,11 @@ reconnect ? (
                   </svg>
                 </span>
                 <h3>Nothing on {weekday} yet</h3>
-                <p>{isPast(anchor) ? "Nothing went out this day." : "Upload a video for this day, or plan one from a draft."}</p>
+                <p>{isPast(anchor) ? "Nothing went out this day." : "Upload a video for this day."}</p>
                 {!isPast(anchor) && (
                   <div className="mb-btnrow">
                     <button type="button" className="mb-btn pri" onClick={onNewPost}>
                       Upload
-                    </button>
-                    <button type="button" className="mb-btn ghost" onClick={() => navigate("fanout")}>
-                      Plan a post
                     </button>
                   </div>
                 )}

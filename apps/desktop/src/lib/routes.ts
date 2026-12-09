@@ -32,10 +32,7 @@ export const PATHS: Record<ScreenId, string> = {
   workflows: "/create/workflows",
   ready: "/create/ready",
   schedule: "/create/schedule",
-  fanout: "/create/fanout",
-  preflight: "/create/preflight",
   queue: "/create/queue",
-  templates: "/templates",
   contracts: "/contracts",
   approvals: "/create/approvals",
   requests: "/create/requests",
@@ -81,9 +78,10 @@ export type PageSection = SettingsSection | WorkflowArea;
 /**
  * Old addresses that still open the right page. Measure was its own Dock tab
  * until it merged into Reports (2026-11-27); a bot or bookmark naming it
- * lands on Analytics, the page that tab opened.
+ * lands on Analytics, the page that tab opened. The removed Reports pages
+ * (Rollup, Comments) land there too.
  */
-const ALIASES: Record<string, string> = { "/measure": "/analytics" };
+const ALIASES: Record<string, string> = { "/measure": "/analytics", "/rollup": "/analytics", "/comments": "/analytics" };
 
 /** Periods a range control can show. Dashboard offers 30/60/90; Analytics
  *  adds 7 and all. A screen falls back to 30 for one it does not offer. */
@@ -108,8 +106,6 @@ export interface Route {
   dest: string | null;
   /** Studio's open area (?area=ideas), so the phone tab bar can open Ideas. */
   area: string | null;
-  /** The workflow draft open in Fan-out and Preflight (?draft=). */
-  draft: string | null;
   /** The calendar video an automation is filtered to (?video=<postId>). */
   video: string | null;
   /** The automation open in the editor: /create/workflows/automations/<id> (F4). */
@@ -123,8 +119,6 @@ const AUTOMATION_ITEM = new RegExp(`^/create/workflows/automations/${SEG}$`);
 export const automationPath = (id: string): string => `${PATHS.workflows}/automations/${id}`;
 const CLIENT_READY = new RegExp(`^/clients/${SEG}/ready$`);
 const CLIENT_SCHEDULE = new RegExp(`^/clients/${SEG}/schedule/${SEG}$`);
-/** A preflight fix link: /create/<draft id>, or /create/new for an unsaved draft. */
-const CREATE_DRAFT = new RegExp(`^/create/${SEG}$`);
 
 const BASE = "http://x";
 
@@ -158,7 +152,6 @@ export function parseUrl(url: string): Route {
   let section: PageSection | null = null;
   let slug: string | null = null;
   let cardId: string | null = null;
-  let draft: string | null = null;
   let item: string | null = null;
   const ready = CLIENT_READY.exec(path);
   const sched = CLIENT_SCHEDULE.exec(path);
@@ -186,9 +179,8 @@ export function parseUrl(url: string): Route {
     section = WORKFLOW_AREAS.find((a) => `${PATHS.workflows}/${a.id}` === path)?.id ?? null;
   } else {
     const known = (Object.keys(PATHS) as ScreenId[]).find((s) => PATHS[s] === path);
-    const fix = known ? null : CREATE_DRAFT.exec(path);
-    screen = known ?? (fix ? "fanout" : "dashboard");
-    if (fix) draft = fix[1]!;
+    // An unknown or removed Create page opens Create's first page.
+    screen = known ?? (path.startsWith("/create/") ? "upload" : "dashboard");
   }
   const r = u.searchParams.get("range");
   return {
@@ -202,7 +194,6 @@ export function parseUrl(url: string): Route {
     scheduleId: u.searchParams.get("schedule") || null,
     dest: u.searchParams.get("dest") || null,
     area: u.searchParams.get("area") || null,
-    draft: draft ?? (u.searchParams.get("draft") || null),
     video: u.searchParams.get("video") || null,
     item,
   };
@@ -223,7 +214,6 @@ export function canonicalUrl(url: string): string {
   if (publicRoute(url)) return url;
   const r = parseUrl(url);
   const own = new URL(url, BASE).pathname;
-  if (r.screen === "fanout" && CREATE_DRAFT.test(own) && own !== PATHS.fanout) return own + new URL(url, BASE).search;
   const path =
     r.slug && (r.screen === "ready" || r.screen === "schedule")
       ? clientPath(r.slug, r.cardId)
@@ -307,7 +297,6 @@ export function setQuery(patch: {
   schedule?: string | null;
   area?: string | null;
   dest?: string | null;
-  draft?: string | null;
   video?: string | null;
 }): void {
   const u = new URL(readUrl(), BASE);

@@ -48,7 +48,6 @@ export default function MoreScreen({
       title: "Create",
       items: [
         { label: "Upload and schedule", icon: "#i-upload", screen: "upload" },
-        { label: "Fan-out", icon: "#i-shuffle", screen: "fanout" },
         { label: "Studio", icon: "#i-film", screen: "edit", area: null },
         { label: "Clips", icon: "#i-scissors", screen: "edit", area: "clips" },
         { label: "Analyze", icon: "#i-target", screen: "edit", area: "analyze" },
@@ -64,7 +63,6 @@ export default function MoreScreen({
       items: [
         { label: "Financials", icon: "#i-dollar", screen: "financials" },
         { label: "Account overview", icon: "#i-users", screen: "overview" },
-        { label: "Templates", icon: "#i-copy", screen: "templates" },
         { label: "Contracts", icon: "#i-pencil", screen: "contracts" },
       ],
     },

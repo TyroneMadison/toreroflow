@@ -1,5 +1,5 @@
 /* Phone: the Overview group (mobile pass): dashboard, financials, accounts,
-   templates, failed posts, plus the shared quota and best-times cards. */
+   failed posts, plus the shared quota and best-times cards. */
 @media (max-width:768px){
   /* ---- dashboard ---- */
   .mb-dash{gap:16px}
@@ -192,25 +192,6 @@
   .mb-retry{background:var(--c-bad) !important;color:#fff !important}
   .mb-fpdone{display:flex;align-items:center;gap:8px;padding:10px 12px;border-radius:14px;background:var(--mb-ok-soft);color:var(--c-ok);font-size:14px;font-weight:600}
   .mb-failed .mb-actionbar .mb-btn{padding:0 10px;font-size:13.5px}
-
-  /* ---- templates ---- */
-  .mb-tp{display:flex;flex-direction:column;gap:10px;padding:14px;border-radius:var(--mb-r-card);background:var(--mb-surface);box-shadow:inset 0 0 0 1px var(--mb-hair)}
-  .mb-tptop{display:flex;align-items:flex-start;gap:10px}
-  .mb-tptop .mb-lt b{font-size:16.5px;font-weight:700}
-  .mb-tptop .mb-ib{margin:-6px -8px 0 0}
-  .mb-tppf{display:flex;align-items:center;flex-wrap:wrap;gap:6px;font-size:12.5px}
-  .mb-tppl{display:inline-flex;align-items:center;height:24px;padding:0 9px;border-radius:999px;background:var(--mb-raised);font-size:12px;font-weight:650;color:var(--mb-ink)}
-  .mb-kv{display:grid;grid-template-columns:78px minmax(0,1fr);gap:5px 10px;margin:0;font-size:13.5px}
-  .mb-kv dt{color:var(--mb-muted);font-weight:600}
-  .mb-kv dd{margin:0;min-width:0;overflow-wrap:anywhere;color:var(--mb-ink)}
-  .mb-sug{display:flex;align-items:flex-start;gap:8px;padding:10px 12px;border-radius:14px;font-size:13px;line-height:1.4}
-  .mb-sug svg{flex:none;width:16px;height:16px;margin-top:1px;stroke:currentColor;stroke-width:2;fill:none}
-  .mb-sug.ok{background:var(--mb-ok-soft);color:#9BEFC6}
-  .mb-sug.warn{background:var(--mb-warn-soft);color:#F2C28A}
-  [data-theme="light"] .mb-sug.ok{color:#11734a}
-  [data-theme="light"] .mb-sug.warn{color:#8a5310}
-  .mb-bot{display:flex;align-items:flex-start;gap:12px;padding:14px;border-radius:20px;background:var(--mb-surface);box-shadow:inset 0 0 0 1px var(--mb-hair)}
-  .mb-bot b{font-size:14.5px}
 
   .mb-legend{display:flex;gap:12px;font-size:12.5px;color:var(--mb-muted)}
   .mb-legend span{display:inline-flex;align-items:center;gap:6px}

@@ -17,10 +17,7 @@ export type ScreenId =
   | "workflows"
   | "ready"
   | "schedule"
-  | "fanout"
-  | "preflight"
   | "queue"
-  | "templates"
   | "contracts"
   | "approvals"
   | "requests"
@@ -69,7 +66,6 @@ export const SECTIONS: SectionDef[] = [
       { id: "dashboard", label: "Dashboard", slug: "dashboard", icon: "#i-dash" },
       { id: "financials", label: "Financials", slug: "financials", icon: "#i-dollar" },
       { id: "overview", label: "Account Overview", slug: "account-overview", icon: "#i-users" },
-      { id: "templates", label: "Templates", slug: "templates", icon: "#i-copy" },
       { id: "contracts", label: "Contracts", slug: "contracts", icon: "#i-pencil" },
       { id: "failed", label: "Failed posts", slug: "failed-posts", icon: "#i-alert" },
     ],
@@ -80,8 +76,6 @@ export const SECTIONS: SectionDef[] = [
     icon: "#i-upload",
     pages: [
       { id: "upload", label: "Upload & Schedule", slug: "upload", icon: "#i-upload" },
-      { id: "fanout", label: "Fan-out", slug: "fanout", icon: "#i-shuffle" },
-      { id: "preflight", label: "Preflight", slug: "preflight", hidden: true },
       { id: "queue", label: "Upload queue", slug: "queue", icon: "#i-up" },
       { id: "ready", label: "Ready queue", slug: "ready", icon: "#i-trello" },
       { id: "approvals", label: "Approvals", slug: "approvals", icon: "#i-check-circle" },

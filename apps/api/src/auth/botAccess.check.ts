@@ -25,11 +25,6 @@ for (const [method, path] of [
   ["GET", "/clients/label-map"],
   ["GET", "/clients/cms0qdz5t/sop"],
   ["GET", "/clients/cms0qdz5t/instagram-limit"],
-  // Templates: the route checks the scope.
-  ["GET", "/templates"],
-  ["GET", "/templates?brandId=c1"],
-  ["GET", "/templates/cadence?brandId=c1"],
-  ["POST", "/templates/tpl1/apply"],
 ] as const) {
   assert.equal(botAllowed(method, path), true, `${method} ${path} is the workflow`);
 }
@@ -66,10 +61,9 @@ for (const [method, path] of [
   ["GET", "/media/cms84z50v/transcript"],
   ["POST", "/media/cms84z50v/cover-image/../../financials"],
   ["DELETE", "/media/cms84z50v/cover"],
-  // Templates: no bot edits them without full access.
-  ["POST", "/templates"],
-  ["PUT", "/templates/tpl1"],
-  ["DELETE", "/templates/tpl1"],
+  // Templates are gone.
+  ["GET", "/templates"],
+  ["POST", "/templates/tpl1/apply"],
 ] as const) {
   assert.equal(botAllowed(method, path), false, `${method} ${path} must be refused`);
 }
@@ -118,12 +112,11 @@ assert.equal(botAllowed("PUT", "/clients/cms0qdz5t/trello-labels"), false, "labe
 assert.equal(defaultBotIdentity("polly").fullAccess, true);
 assert.equal(defaultBotIdentity("Polly").fullAccess, true);
 assert.equal(defaultBotIdentity("nova").fullAccess, false);
-assert.deepEqual(defaultBotIdentity("nova").scopes, []);
 assert.equal(defaultBotIdentity(undefined).fullAccess, false);
 
-const rows: Record<string, { fullAccess: boolean; scopes: string[] }> = {
-  "agencyA/nova": { fullAccess: false, scopes: ["templates:read", "bogus"] },
-  "agencyB/polly": { fullAccess: false, scopes: [] },
+const rows: Record<string, { fullAccess: boolean }> = {
+  "agencyA/nova": { fullAccess: false },
+  "agencyB/polly": { fullAccess: false },
 };
 let dbDown = false;
 
@@ -156,8 +149,8 @@ Object.defineProperty(getPrisma(), "botIdentity", {
 // No row: defaults.
 assert.equal((await resolveBotIdentity("agencyA", "polly")).fullAccess, true);
 assert.equal((await resolveBotIdentity("agencyA", "deploy")).fullAccess, false);
-// A row decides, and unknown scopes are dropped.
-assert.deepEqual(await resolveBotIdentity("agencyA", "Nova"), { name: "nova", fullAccess: false, scopes: ["templates:read"] });
+// A row decides.
+assert.deepEqual(await resolveBotIdentity("agencyA", "Nova"), { name: "nova", fullAccess: false });
 assert.equal((await resolveBotIdentity("agencyB", "polly")).fullAccess, false, "the flag can switch Polly off");
 // Table missing (migration not deployed): defaults, never a 500.
 dbDown = true;

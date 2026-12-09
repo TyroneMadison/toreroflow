@@ -7,15 +7,14 @@ import { useAppState } from "../state/AppState";
 
 /** Screens that draw their own phone head (eyebrow, title, one line and an
  *  action), so the shared one steps aside on the phone. */
-export const PHONE_SELF_HEAD = new Set<ScreenId>(["overview", "calendar", "preflight", "schedule"]);
+export const PHONE_SELF_HEAD = new Set<ScreenId>(["overview", "calendar", "schedule"]);
 
 /** Create pages that show the section's page chips on the phone (mockups). */
-const CREATE_CHIPS = new Set<ScreenId>(["fanout", "queue", "ready", "approvals", "requests"]);
+const CREATE_CHIPS = new Set<ScreenId>(["queue", "ready", "approvals", "requests"]);
 
 /** Phone subtitles for those pages; the screen's own line steps aside so it sits above the chips. */
 const PHONE_SUB: Partial<Record<ScreenId, string>> = {
   financials: "What came in, what went out, and what is left.",
-  fanout: "One draft for every platform. Override any one alone.",
   queue: "Client rush jumps ahead. Hold and drag to reorder the rest.",
   ready: "Cards in Trello's Ready for posting list, by client.",
   approvals: "Send a no-login link. The client approves or asks for changes.",

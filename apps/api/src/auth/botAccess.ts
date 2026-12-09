@@ -14,7 +14,7 @@
  */
 
 import { getPrisma } from "@toreroflow/db";
-import { POLLY, ScopeSchema, type BotIdentity } from "@toreroflow/contracts";
+import { POLLY, type BotIdentity } from "@toreroflow/contracts";
 
 interface Rule {
   method: string;
@@ -67,13 +67,13 @@ const ALLOW: Rule[] = [
  * A bot's identity: its BotIdentity row when the agency has one, else the
  * default. Polly's default is the contracts POLLY (fullAccess: read, write,
  * edit, publish; Tyrone opened the whole app to her on
- * Oct 26, 2026). Every other bot defaults to fullAccess false and no scopes,
+ * Oct 26, 2026). Every other bot defaults to fullAccess false,
  * so it stays on the whitelist below exactly as before. A missing table
  * (migration not deployed yet) or a database error falls back to the default.
  */
 export function defaultBotIdentity(name: string | null | undefined): BotIdentity {
   const n = (name ?? "").trim().toLowerCase();
-  return n === POLLY.name ? POLLY : { name: n, fullAccess: false, scopes: [] };
+  return n === POLLY.name ? POLLY : { name: n, fullAccess: false };
 }
 
 export async function resolveBotIdentity(
@@ -85,14 +85,10 @@ export async function resolveBotIdentity(
   try {
     const row = await getPrisma().botIdentity.findUnique({
       where: { agencyId_name: { agencyId, name: fallback.name } },
-      select: { fullAccess: true, scopes: true },
+      select: { fullAccess: true },
     });
     if (!row) return fallback;
-    const scopes = row.scopes.flatMap((s) => {
-      const parsed = ScopeSchema.safeParse(s);
-      return parsed.success ? [parsed.data] : [];
-    });
-    return { name: fallback.name, fullAccess: row.fullAccess, scopes };
+    return { name: fallback.name, fullAccess: row.fullAccess };
   } catch {
     return fallback;
   }
@@ -100,17 +96,6 @@ export async function resolveBotIdentity(
 
 /** The composer's Instagram allowance: reading it is open to every bot. */
 ALLOW.push({ method: "GET", path: new RegExp(`^/clients/${ID}/instagram-limit$`) });
-
-/**
- * Templates (W5): reaching the route is open, the route then checks the
- * bot's templates:read or templates:apply scope, which no bot has unless its
- * BotIdentity grants it. Create, edit and delete are not listed: full access only.
- */
-ALLOW.push(
-  { method: "GET", path: new RegExp(`^/templates$`) },
-  { method: "GET", path: new RegExp(`^/templates/cadence$`) },
-  { method: "POST", path: new RegExp(`^/templates/${ID}/apply$`) },
-);
 
 /**
  * Clip jobs (Phase 8, K5): a bot can start a job from a file, an upload or

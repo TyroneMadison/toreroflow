@@ -114,7 +114,7 @@ html[data-motion="reduced"] .dock .di svg.caret{transition:none !important}
 
 /* ---- Workflows area rail: the third level, under Create > Workflows ----
    Round 2 mockups (.wf/.rail/.ri in mock.css and r2.css), renamed wfr- here
-   because .wf already belongs to the Fan-out screens. */
+   because .wf already belongs to the upload queue screen. */
 .wfr{display:grid;grid-template-columns:184px minmax(0,1fr);gap:22px;align-items:start;min-height:0}
 .wfr-rail{position:sticky;top:20px;display:flex;flex-direction:column;gap:1px;padding:8px;border-radius:22px;
   background:var(--solid-panel);box-shadow:inset 0 0 0 1px var(--solid-border)}

@@ -267,7 +267,7 @@
   html :is(.overlay,.sdc) .modal-foot>.btn svg{width:16px;height:16px;stroke:currentColor;fill:none}
 
   /* ---- create pages with the chip row: one head (PageHeader carries the line) ---- */
-  .main>.screen:is([data-screen="fanout"],[data-screen="approvals"],[data-screen="requests"])>.topbar{display:none}
+  .main>.screen:is([data-screen="approvals"],[data-screen="requests"])>.topbar{display:none}
 
   /* ---- upload queue ---- */
   .wfq .stage{display:flex;flex-direction:column;gap:12px}
@@ -298,78 +298,11 @@
   .wfq-row .mb-tog:disabled{opacity:.5}
   .wfq-foot{margin:2px 4px 0}
 
-  /* ---- fan-out ---- */
-  .wfo .stage{display:flex;flex-direction:column;gap:12px}
-  .wfo-lab{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:6px 4px 0}
-  .wfo-lab>span:last-child{font-size:12.5px;font-weight:650;color:var(--mb-muted)}
-  .wfo-vid{width:100%;border:0;background:none;color:inherit;font:inherit;text-align:left;text-decoration:none;cursor:pointer}
-  a.mb-card.wfo-vid{padding:12px 14px;background:var(--mb-surface)}
+  /* ---- a video thumb (the schedule card page) ---- */
   .wfo-thumb{position:relative;flex:none;width:44px;height:56px;border-radius:10px;overflow:hidden;background:linear-gradient(160deg,#2b3a5c,#0d1222)}
   .wfo-thumb img{display:block;width:100%;height:100%;object-fit:cover}
   .wfo-thumb small{position:absolute;left:4px;bottom:3px;font-size:10.5px;font-weight:700;color:#fff;text-shadow:0 1px 2px rgba(0,0,0,.8)}
-  .wfo-chev{flex:none;width:18px;height:18px;stroke:var(--mb-faint);stroke-width:2;fill:none}
-  .wfo .wf-draft{padding:14px 16px;border:0;border-radius:var(--mb-r-card);background:var(--mb-surface) !important;box-shadow:none !important;backdrop-filter:none !important;-webkit-backdrop-filter:none !important}
-  .wfo .wf-draft>.wf-lbl,.wfo .wf-draft .wf-thumb{display:none}
-  .wfo .wf-draftgrid{display:block}
-  .wfo-dh{display:flex;align-items:center;gap:12px;margin-bottom:14px}
-  .wfo-dh .mb-lt>small:first-child{margin:0 0 1px;font-size:12px}
-  .wfo .wf-fields{display:flex;flex-direction:column;gap:14px}
-  .wfo .wf-field{display:flex;flex-direction:column;gap:6px;margin:0}
-  .wfo .wf-field>span{font-size:13px;font-weight:650;color:var(--mb-muted)}
-  .wfo .wf-plat{display:flex;flex-direction:column;gap:10px}
-  .wfo-plat{padding:0}
-  .wfo-plat>summary{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;min-height:56px;padding:12px 14px;list-style:none;cursor:pointer}
-  .wfo-plat>summary::-webkit-details-marker{display:none}
-  .wfo-plat>summary>b{font-size:16px;font-weight:650}
-  .wfo-fchev{margin-left:auto;width:18px;height:18px;stroke:var(--mb-muted);stroke-width:2;fill:none;transition:transform .15s ease}
-  .wfo-plat[open]>summary .wfo-fchev{transform:rotate(180deg)}
-  .wfo-peek{display:block;flex-basis:100%}
-  .wfo-plat[open] .wfo-peek{display:none}
-  .wfo-cap{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:14px;line-height:1.45;color:var(--mb-muted)}
-  .wfo-cap b{color:var(--mb-ink)}
-  .wfo-peek small{display:block;margin-top:6px;font-size:12px;color:var(--mb-faint)}
-  .wfo-body{display:flex;flex-direction:column;gap:12px;padding:0 14px 14px}
-  .wfo-plat.over{box-shadow:inset 0 0 0 1.5px rgba(242,190,110,.55)}
-  .wfo .field-in.ov{box-shadow:inset 0 0 0 1.5px rgba(250,97,75,.7)}
-  .wfo .wf-more>summary::before{display:none}
   .wfo-thumb small{max-width:none;overflow:visible;text-overflow:clip;white-space:nowrap}
-  .wfo .wf-more{margin:0;padding:0 12px;border-radius:12px;background:var(--mb-raised2)}
-  .wfo .wf-more>summary{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:48px;font-size:14px;font-weight:650;list-style:none;cursor:pointer}
-  .wfo .wf-more>summary::-webkit-details-marker{display:none}
-  .wfo .wf-more>summary small{font-size:12.5px;font-weight:500;color:var(--mb-muted)}
-  .wfo .wf-more[open]{padding-bottom:12px}
-  .wfo .wf-more .wf-field+.wf-field{margin-top:12px}
-  .wfo .wf-reset{display:flex;align-items:center;gap:10px;margin:0;padding:12px;border-radius:12px;background:rgba(242,190,110,.1)}
-  .wfo .wf-reset .wf-note{flex:1;margin:0;font-size:13px;line-height:1.4;color:var(--mb-ink)}
-  .wfo-remove{align-self:flex-start;color:var(--mb-muted) !important}
-  .wfo-remove svg{width:14px;height:14px}
-
-  /* ---- preflight ---- */
-  .pfl .stage>.mb-help{margin:-4px 2px 0;font-size:14px;color:var(--mb-muted)}
-  .pfl-banner{display:flex;align-items:flex-start;gap:12px;padding:14px 16px;border-radius:16px;font-size:14.5px;line-height:1.4;color:var(--mb-ink)}
-  .pfl-banner svg{flex:none;width:20px;height:20px;margin-top:1px;stroke:currentColor;stroke-width:2.2;fill:none}
-  .pfl-banner.bad{background:var(--mb-bad-soft);box-shadow:inset 0 0 0 1px rgba(255,107,107,.35)}
-  .pfl-banner.bad svg{stroke:var(--c-bad)}
-  .pfl-banner.ok{background:var(--mb-ok-soft);box-shadow:inset 0 0 0 1px rgba(74,222,154,.35)}
-  .pfl-banner.ok svg{stroke:var(--c-ok)}
-  .pfl-grp .wfo-lab{margin:4px 2px 8px}
-  .pfl-card{margin:0;padding:4px 14px;list-style:none}
-  .pfl-row{display:flex;align-items:center;gap:12px;min-height:68px;padding:10px 0;border-top:1px solid var(--mb-hair)}
-  .pfl-row:first-child{border-top:0}
-  .pfl-mark{flex:none;display:grid;place-items:center;width:36px;height:36px;border-radius:10px}
-  .pfl-mark svg{width:16px;height:16px;stroke:currentColor;stroke-width:2.4;fill:none}
-  .pfl-row.blocking .pfl-mark{background:var(--mb-bad-soft);color:var(--c-bad)}
-  .pfl-row.warning .pfl-mark{background:rgba(242,190,110,.14);color:var(--c-warn)}
-  .pfl-row.ok .pfl-mark{background:var(--mb-ok-soft);color:var(--c-ok)}
-  .pfl-row .mb-lt b{display:flex;align-items:center;gap:6px;font-size:15.5px}
-  .pfl-row .mb-lt small{white-space:normal}
-  .pfl-row>.mb-btn{flex:none}
-  .pfl-ovr{padding:14px 16px;display:flex;flex-direction:column;gap:10px}
-  .pfl-ovr .idr-h{margin:0}
-  .pfl-ovr .mb-pill svg{width:12px;height:12px;stroke:currentColor;stroke-width:2;fill:none}
-  .pfl-ovr .mb-help{margin:0;font-size:12.5px;color:var(--mb-muted)}
-  .pfl-bar{flex-direction:column;gap:8px}
-  .pfl-bar p{margin:0;text-align:center;font-size:13px;color:var(--mb-muted)}
 
   /* ---- schedule a trello card ---- */
   .sdc{display:flex;flex-direction:column;gap:12px}

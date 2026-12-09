@@ -20,11 +20,11 @@ const ok = (cond: boolean, message: string) => eq(cond, true, message);
 
 /* ---- the menus: the mockups' pages, groups and order ---- */
 
-eq(menuItems("overview").map((i) => i.label), ["Dashboard", "Financials", "Account Overview", "Templates", "Contracts", "Failed posts"], "Overview menu");
+eq(menuItems("overview").map((i) => i.label), ["Dashboard", "Financials", "Account Overview", "Contracts", "Failed posts"], "Overview menu");
 eq(
   menuItems("create").map((i) => i.label),
-  ["Upload & Schedule", "Fan-out", "Upload queue", "Ready queue", "Approvals", "Studio", "Calendar", "Carousels", "Workflows", "Requests"],
-  "Create menu: ten pages, Preflight and Schedule card stay deep links",
+  ["Upload & Schedule", "Upload queue", "Ready queue", "Approvals", "Studio", "Calendar", "Carousels", "Workflows", "Requests"],
+  "Create menu: nine pages, Schedule card stays a deep link",
 );
 eq(menuItems("reports").map((i) => i.label), ["Analytics", "Reports", "Monthly report", "Insights"], "one Reports menu, Analytics first");
 eq(
@@ -40,7 +40,7 @@ eq(itemFor("create", { screen: "workflows", section: "inbox" }), "workflows", "a
 eq(itemFor("settings", { screen: "settings", section: null }), "general", "the top of Settings is General");
 eq(itemFor("reports", { screen: "analytics", section: null }), "analytics", "Analytics lights in the Reports menu");
 eq(itemFor("create", { screen: "analytics", section: null }), null, "another tab's page lights nothing");
-eq(itemFor("create", { screen: "preflight", section: null }), null, "a deep-link-only page has no item");
+eq(itemFor("create", { screen: "schedule", section: null }), null, "a deep-link-only page has no item");
 
 /* ---- timings, in the code and in the stylesheet ---- */
 
@@ -134,7 +134,7 @@ eq(tabTarget("create", reloaded), { screen: "calendar", section: null }, "per-ta
 
 rememberPage({ screen: "workflows", section: "inbox" }, st);
 eq(tabTarget("create", st), { screen: "workflows", section: "inbox" }, "a Workflows area is remembered exactly");
-rememberPage({ screen: "preflight", section: null }, st);
+rememberPage({ screen: "schedule", section: null }, st);
 eq(tabTarget("create", st), { screen: "workflows", section: "inbox" }, "a deep-link-only page is not remembered");
 eq(tabTarget("create", st, { screen: "queue", section: null }), { screen: "queue", section: null }, "on its own tab, the page you are on wins");
 eq(tabTarget("create", st, { screen: "insights", section: null }), { screen: "workflows", section: "inbox" }, "another tab's page does not");

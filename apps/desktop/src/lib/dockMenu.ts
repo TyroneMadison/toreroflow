@@ -91,7 +91,7 @@ export const LAST_PAGE_KEY = "toreroflow-dock-last";
 type Store = Pick<Storage, "getItem" | "setItem">;
 
 /** The path a place is remembered by, or null for a deep-link-only page
- *  (Preflight, a card's schedule page, the phone's More) nobody reopens. */
+ *  (a card's schedule page, the phone's More) nobody reopens. */
 function memoryPath(at: Place): string | null {
   return pageOf(at.screen).hidden ? null : pathFor(at.screen, at.section);
 }

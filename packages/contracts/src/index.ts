@@ -20,19 +20,9 @@ const Ok = z.object({ ok: z.literal(true) });
 /** Every route the workflow and ideas branches build, with its schemas. */
 export const ENDPOINTS = {
   // Workflow (feat/toreroflow-workflow-be)
-  getDraft: { method: "GET", path: "/drafts/:id", response: W.DraftSchema },
-  putDraft: { method: "PUT", path: "/drafts/:id", request: W.DraftUpsertSchema, response: W.DraftSchema },
-  preflight: { method: "POST", path: "/preflight", request: W.PreflightRequestSchema, response: W.PreflightResultSchema },
-  overrideDraft: { method: "POST", path: "/drafts/:id/override", request: W.OverrideRequestSchema, response: W.OverrideLogSchema },
   getQueue: { method: "GET", path: "/queue", response: W.QueueResponseSchema },
   reorderQueue: { method: "PATCH", path: "/queue/reorder", request: W.QueueReorderRequestSchema, response: W.QueueResponseSchema },
   setQueuePriority: { method: "PATCH", path: "/queue/:id/priority", request: W.QueuePriorityRequestSchema, response: W.QueueResponseSchema },
-  listTemplates: { method: "GET", path: "/templates", response: W.TemplateListSchema },
-  createTemplate: { method: "POST", path: "/templates", request: W.TemplateUpsertSchema, response: W.TemplateSchema },
-  updateTemplate: { method: "PUT", path: "/templates/:id", request: W.TemplateUpsertSchema, response: W.TemplateSchema },
-  deleteTemplate: { method: "DELETE", path: "/templates/:id", response: Ok },
-  applyTemplate: { method: "POST", path: "/templates/:id/apply", request: W.TemplateApplyRequestSchema, response: W.DraftSchema },
-  templateCadence: { method: "GET", path: "/templates/cadence", response: W.CadenceSuggestionsSchema },
 
   // Ideas (feat/toreroflow-ideas-be)
   monthlyReport: { method: "GET", path: "/reports/monthly/:brandId/:month", response: I.MonthlyReportSchema },
