@@ -124,8 +124,7 @@ export interface Env {
   /**
    * The transcription service. The API calls it from the caption button, which
    * is where an uploaded video gets its words; the worker calls it for the
-   * analyzer, the editor and knowledge files, which cannot do their job
-   * without them.
+   * analyzer, knowledge files and Drive trial reels.
    */
   CAPTIONS_URL: string;
   REPO_ROOT: string;
@@ -162,19 +161,14 @@ export interface Env {
   SUNRA_API_KEY: string;
   /** Empty means https://api.sunra.ai. */
   SUNRA_API_BASE: string;
-  /** Optional free stock b-roll search; empty hides the Stock button. */
-  PEXELS_API_KEY: string;
-  /** Phase 8: Pexels API root (overridable for the local stub in e2e). */
-  PEXELS_API_BASE: string;
   /**
-   * Phase 8: Drive API v3 key for listing publicly shared folders. Falls
-   * back to YOUTUBE_API_KEY (same Google project); empty means folder
-   * listing is off and single shared files still import keylessly.
+   * Drive API v3 key for listing publicly shared folders (Drive trial reels).
+   * Falls back to YOUTUBE_API_KEY (same Google project); empty means folder
+   * listing is off.
    */
   GOOGLE_DRIVE_API_KEY: string;
-  /** Phase 8: Drive roots (overridable for the local stub in e2e). */
+  /** Drive API root (overridable for the local stub in e2e). */
   DRIVE_API_BASE: string;
-  DRIVE_DOWNLOAD_BASE: string;
   /** The business's own day, for the Drive daily limit. The worker reads the same setting. */
   BUSINESS_TIMEZONE: string;
   /**
@@ -215,11 +209,8 @@ export const env: Env = {
   JWT_SECRET: process.env.JWT_SECRET ?? DEFAULT_JWT_SECRET,
   API_PORT: Number.parseInt(process.env.API_PORT ?? "", 10) || 4700,
   ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY ?? "",
-  PEXELS_API_KEY: process.env.PEXELS_API_KEY ?? "",
-  PEXELS_API_BASE: process.env.PEXELS_API_BASE || "https://api.pexels.com",
   GOOGLE_DRIVE_API_KEY: process.env.GOOGLE_DRIVE_API_KEY || process.env.YOUTUBE_API_KEY || "",
   DRIVE_API_BASE: process.env.DRIVE_API_BASE || "https://www.googleapis.com/drive/v3",
-  DRIVE_DOWNLOAD_BASE: process.env.DRIVE_DOWNLOAD_BASE || "https://drive.usercontent.google.com",
   BUSINESS_TIMEZONE: process.env.BUSINESS_TIMEZONE || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
   TRELLO_KEY: process.env.TRELLO_KEY ?? "",
   TRELLO_TOKEN: process.env.TRELLO_TOKEN ?? "",

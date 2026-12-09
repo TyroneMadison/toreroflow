@@ -1,9 +1,6 @@
-import type { BrandKit, RepurposeJob } from "@toreroflow/contracts";
-
 /*
- * Pure helpers behind the ideas screens (brand kit, monthly report,
- * insights and best time, failed posts, assets,
- * Sunra carousels, repurpose). No DOM and no fetch, so ideas.check.ts runs
+ * Pure helpers behind the ideas screens (monthly report, insights and best
+ * time, failed posts, Sunra carousels). No DOM and no fetch, so ideas.check.ts runs
  * them under plain node.
  */
 
@@ -38,67 +35,6 @@ export function fmtEt(iso: string, withDate = true): string {
     minute: "2-digit",
   });
   return `${s} ET`;
-}
-
-/* ---- brand kit ---- */
-
-export const HEX = /^#[0-9a-fA-F]{6}$/;
-
-/** One Google Fonts CSS link for every family in the kit, or null for none. */
-export function googleFontsHref(fonts: BrandKit["fonts"]): string | null {
-  const fams = fonts.filter((f) => f.family.trim());
-  if (!fams.length) return null;
-  const q = fams
-    .map((f) => {
-      const w = [...new Set(f.weights.length ? f.weights : [400])].sort((a, b) => a - b);
-      return `family=${f.family.trim().replace(/ /g, "+")}:wght@${w.join(";")}`;
-    })
-    .join("&");
-  return `https://fonts.googleapis.com/css2?${q}&display=swap`;
-}
-
-/** The weight to draw a role in: the heaviest for a headline, 400 (or nearest) for body. */
-export function pickWeight(weights: number[], role: "headline" | "body"): number {
-  if (!weights.length) return 400;
-  if (role === "headline") return Math.max(...weights);
-  return weights.reduce((best, w) => (Math.abs(w - 400) < Math.abs(best - 400) ? w : best), weights[0]!);
-}
-
-/**
- * Where the logo sits on a thumbnail: bottom right, a fifth of the short
- * side, aspect kept, inset by 4%.
- */
-export function logoBox(w: number, h: number, lw: number, lh: number): { x: number; y: number; w: number; h: number } {
-  const side = Math.min(w, h) / 5;
-  const scale = Math.min(side / lw, side / lh);
-  const bw = Math.round(lw * scale);
-  const bh = Math.round(lh * scale);
-  const pad = Math.round(Math.min(w, h) * 0.04);
-  return { x: w - bw - pad, y: h - bh - pad, w: bw, h: bh };
-}
-
-/** Relative brightness, 0 (black) to 1 (white). */
-function luma(hex: string): number {
-  const n = parseInt(hex.slice(1), 16);
-  return (0.2126 * ((n >> 16) & 255) + 0.7152 * ((n >> 8) & 255) + 0.0722 * (n & 255)) / 255;
-}
-
-/**
- * What "Apply brand kit" changes on the caption style: the accent becomes the
- * kit's first real color (not near-black or near-white, which vanish as a
- * highlight), and the font becomes the first kit font the export can draw.
- * Anything the kit cannot answer is left as it is.
- */
-export function brandCaptionPatch(
-  kit: Pick<BrandKit, "fonts" | "colors">,
-  exportFonts: readonly string[],
-): { accentColor?: string; font?: string } {
-  const out: { accentColor?: string; font?: string } = {};
-  const accent = kit.colors.find((c) => HEX.test(c) && luma(c) > 0.12 && luma(c) < 0.9);
-  if (accent) out.accentColor = accent.toUpperCase();
-  const font = kit.fonts.map((f) => f.family).find((f) => exportFonts.includes(f));
-  if (font) out.font = font;
-  return out;
 }
 
 /* ---- monthly report ---- */
@@ -248,29 +184,6 @@ export const RETRY_OUTCOME: Record<"queued" | "already_live" | "needs_reconnect"
   needs_reconnect: "The account needs reconnecting first.",
 };
 
-/* ---- asset library ---- */
-
-export type Sharing = "all" | "shared" | "brand";
-
-/** The GET /assets query for the filters. Empty values are left off. */
-export function assetQuery(f: { brandId: string; type: string; sharing: Sharing }): string {
-  const q = new URLSearchParams();
-  if (f.brandId) q.set("brandId", f.brandId);
-  if (f.type) q.set("type", f.type);
-  if (f.sharing !== "all") q.set("sharing", f.sharing);
-  const s = q.toString();
-  return s ? `/assets?${s}` : "/assets";
-}
-
-/** The file kinds each type takes, matching the API's MIME table. */
-export const ASSET_ACCEPT: Record<string, string> = {
-  logo: "image/png,image/jpeg,image/webp",
-  image: "image/png,image/jpeg,image/webp",
-  video: "video/mp4,video/quicktime",
-  audio: "audio/mpeg,audio/wav,audio/x-wav,audio/mp4,audio/aac",
-  template: "application/json,application/zip,image/png,image/jpeg",
-};
-
 /* ---- Sunra carousels ---- */
 
 export function maxSlides(platform: "instagram" | "tiktok"): number {
@@ -294,40 +207,4 @@ export function sunraProblem(status: number | null, message: string): { text: st
 export function modelsFor<T extends { supportedAspectRatios: string[] }>(models: T[], platform: "instagram" | "tiktok"): T[] {
   const ratio = platform === "instagram" ? "4:5" : "9:16";
   return models.filter((m) => !m.supportedAspectRatios.length || m.supportedAspectRatios.includes(ratio));
-}
-
-/* ---- repurpose ---- */
-
-export const REPURPOSE_STEPS: { id: RepurposeJob["step"]; label: string }[] = [
-  { id: "transcribe", label: "Transcribe" },
-  { id: "find_moments", label: "Find moments" },
-  { id: "cut", label: "Cut clips" },
-  { id: "captions", label: "Captions" },
-  { id: "thumbnails", label: "Thumbnails" },
-  { id: "review", label: "Review" },
-];
-
-export type StepStatus = "done" | "running" | "queued" | "failed" | "todo";
-
-export function stepStatus(job: Pick<RepurposeJob, "step" | "state">, step: RepurposeJob["step"]): StepStatus {
-  if (job.state === "done") return "done";
-  const at = REPURPOSE_STEPS.findIndex((s) => s.id === job.step);
-  const i = REPURPOSE_STEPS.findIndex((s) => s.id === step);
-  if (i < at) return "done";
-  if (i > at) return "todo";
-  return job.state === "running" ? "running" : job.state === "failed" ? "failed" : "queued";
-}
-
-/** 0 to 1. A running step counts as half done. */
-export function repurposeProgress(job: Pick<RepurposeJob, "step" | "state">): number {
-  if (job.state === "done") return 1;
-  const at = REPURPOSE_STEPS.findIndex((s) => s.id === job.step);
-  return (at + (job.state === "running" ? 0.5 : 0)) / REPURPOSE_STEPS.length;
-}
-
-/** "14:02" for a source length. */
-export function fmtDuration(sec: number | null): string {
-  if (sec == null) return "";
-  const s = Math.round(sec);
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }

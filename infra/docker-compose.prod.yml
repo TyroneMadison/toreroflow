@@ -84,17 +84,16 @@ services:
       start_period: 30s
 
   # Transcription. Nothing user-facing talks to it directly. The caption button
-  # asks for words when it needs them, and the editor and analyzer cannot work
-  # without them, but a video publishes fine with no transcript at all, so this
-  # being down costs drafts and edits rather than posts.
+  # asks for words when it needs them, and the analyzer cannot work without
+  # them, but a video publishes fine with no transcript at all, so this being
+  # down costs drafts rather than posts.
   captions:
     build:
       context: ..
       dockerfile: infra/Dockerfile.captions
     restart: unless-stopped
     volumes:
-      # Read-write since voice isolation: /separate writes its stems here for
-      # the worker to pick up. Transcription still only reads.
+      # Transcription only reads from it.
       - storage:/app/storage
       # The whisper model, kept across rebuilds so it downloads once.
       - whispermodels:/app/models

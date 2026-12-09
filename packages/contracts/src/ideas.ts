@@ -63,18 +63,6 @@ export const InsightsResponseSchema = z.object({
   unavailable: z.array(InsightUnavailableSchema).default([]),
 });
 
-// ---- Brand kit ----
-
-export const BrandKitSchema = z.object({
-  brandId: id,
-  /** Google Fonts family names, e.g. "Inter", "Bebas Neue". */
-  fonts: z.array(z.object({ family: z.string().min(1), weights: z.array(z.number().int()).default([400]) })),
-  colors: z.array(z.string().regex(/^#[0-9a-fA-F]{6}$/)),
-  logoAssetId: z.string().nullable(),
-  voiceNotes: z.string().default(""),
-});
-export type BrandKit = z.infer<typeof BrandKitSchema>;
-
 // ---- Sunra carousel: quote first, spend only after approval ----
 
 /**
@@ -185,36 +173,3 @@ export const FailedPostDismissSchema = z
   })
   .refine((b) => Boolean(b.all) !== Boolean(b.postTargetIds), "send postTargetIds or all: true, not both");
 export const FailedPostDismissResultSchema = z.object({ dismissed: z.number().int().nonnegative() });
-
-// ---- Asset library ----
-
-export const AssetSchema = z.object({
-  id,
-  /** Null means shared across every brand. */
-  brandId: z.string().nullable(),
-  type: z.enum(["logo", "video", "template", "audio", "image"]),
-  name: z.string().min(1),
-  url: z.string(),
-  createdAt: iso,
-});
-export type Asset = z.infer<typeof AssetSchema>;
-export const AssetListSchema = z.object({ assets: z.array(AssetSchema) });
-/**
- * GET /assets filters. brandId set: what that brand can see (its own plus
- * shared). sharing "shared" or "brand" narrows to one side.
- */
-export const AssetQuerySchema = z.object({
-  brandId: z.string().min(1).optional(),
-  type: AssetSchema.shape.type.optional(),
-  sharing: z.enum(["shared", "brand", "all"]).default("all"),
-});
-
-// ---- Repurpose (placeholder, built last) ----
-
-export const RepurposeJobSchema = z.object({
-  id,
-  sourceVideoId: id,
-  step: z.enum(["transcribe", "find_moments", "cut", "captions", "thumbnails", "review", "done"]),
-  state: z.enum(["queued", "running", "failed", "done"]),
-});
-export type RepurposeJob = z.infer<typeof RepurposeJobSchema>;

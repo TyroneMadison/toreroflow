@@ -6,7 +6,6 @@ import DataProvenance from "../components/DataProvenance";
 import SignatureCard from "../components/signatures/SignatureCard";
 import { useToast } from "../components/Toasts";
 import { Empty, ErrorState, Loading } from "../components/states";
-import { useBrandKit } from "../editor/brandKit";
 import { api, type AccountOverview, type OverviewClient } from "../lib/api";
 import { byUrgency, pipeline, reason, status, summary, type Step } from "../lib/accountOverview";
 import { brandColor, initials } from "../lib/avatar";
@@ -68,9 +67,7 @@ function Tiles({ c }: { c: OverviewClient }) {
 
 function Profile({ c, color, onOpenInsights }: { c: OverviewClient; color: string; onOpenInsights(id: string): void }) {
   const steps = pipeline(c);
-  const kit = useBrandKit(c.id);
-  // The brand kit's own colors when it has them, else the brand's list color.
-  const [c1, c2] = kit?.colors.length ? [kit.colors[0]!, kit.colors[1] ?? "#7b2d8e"] : [color, "#7b2d8e"];
+  const [c1, c2] = [color, "#7b2d8e"];
   return (
     <article
       className="ao-profile glass-z1"

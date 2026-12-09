@@ -15,7 +15,7 @@ import { openStudio, Svg } from "../components/MobileNav";
  * theme, Log out and the API status. Desktop never routes here.
  */
 
-type Dest = { label: string; icon: string; screen?: ScreenId; area?: "analyze" | "clips" | "kit" | "assets" | null; count?: number };
+type Dest = { label: string; icon: string; screen?: ScreenId; area?: "analyze" | null; count?: number };
 
 export default function MoreScreen({
   theme,
@@ -43,13 +43,9 @@ export default function MoreScreen({
       title: "Create",
       items: [
         { label: "Upload and schedule", icon: "#i-upload", screen: "upload" },
-        { label: "Studio", icon: "#i-film", screen: "edit", area: null },
-        { label: "Clips", icon: "#i-scissors", screen: "edit", area: "clips" },
         { label: "Analyze", icon: "#i-target", screen: "edit", area: "analyze" },
         { label: "Carousels", icon: "#i-layers", screen: "carousels" },
         { label: "Workflows", icon: "#i-repeat", screen: "workflows" },
-        { label: "Brand kit", icon: "#i-palette", screen: "edit", area: "kit" },
-        { label: "Assets", icon: "#i-image", screen: "edit", area: "assets" },
       ],
     },
     {

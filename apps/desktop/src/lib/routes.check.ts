@@ -4,7 +4,7 @@
  * deep link.
  */
 import { SECTIONS } from "./nav";
-import { canonicalUrl, clientPath, parseUrl, pathFor, PATHS, publicRoute, SETTINGS_SECTIONS, scrubToken, WORKFLOW_AREAS } from "./routes";
+import { canonicalUrl, clientPath, parseUrl, pathFor, PATHS, SETTINGS_SECTIONS, scrubToken, WORKFLOW_AREAS } from "./routes";
 
 function eq(actual: unknown, expected: unknown, message: string) {
   const a = JSON.stringify(actual);
@@ -41,14 +41,11 @@ eq(canonicalUrl("/nope?client=a"), "/dashboard?client=a", "the rewrite keeps the
 eq(canonicalUrl("/create/upload?range=90"), "/create/upload?range=90", "a known path is left alone");
 eq(canonicalUrl("/settings/nope"), "/settings", "an unknown Settings section opens Settings");
 
-// The client's no-login page stays where it is.
-eq(publicRoute("/v/ck7.Ab_c-9"), { kind: "review", token: "ck7.Ab_c-9" }, "a review link is a public page");
-eq(publicRoute("/v/"), null, "a review link needs its token");
-eq(canonicalUrl("/v/ck7.sig"), "/v/ck7.sig", "a review link is never rewritten");
-// The removed approval and request links are no longer public pages.
-eq(publicRoute("/a/ck1x2.Ab_c-9"), null, "an old approval link is not a public page");
-eq(publicRoute("/r/ck9z.Ab_c-9?x=1"), null, "an old request form link is not a public page");
-eq(canonicalUrl("/a/ck1x2.sig"), "/dashboard", "an old approval link lands on the dashboard (sign-in first)");
+// The removed no-login links (approval /a/, request form /r/, edit review /v/)
+// are app paths now: they land on the dashboard, sign-in first.
+eq(canonicalUrl("/a/ck1x2.sig"), "/dashboard", "an old approval link lands on the dashboard");
+eq(canonicalUrl("/r/ck9z.sig"), "/dashboard", "an old request form link lands on the dashboard");
+eq(canonicalUrl("/v/ck7.sig"), "/dashboard", "an old edit review link lands on the dashboard");
 eq(parseUrl("/create/approvals").screen, "upload", "the removed Approvals page opens Upload & Schedule");
 eq(parseUrl("/create/requests").screen, "upload", "the removed Requests page opens Upload & Schedule");
 

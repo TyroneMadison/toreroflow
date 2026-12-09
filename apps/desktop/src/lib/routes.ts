@@ -120,20 +120,6 @@ const CLIENT_SCHEDULE = new RegExp(`^/clients/${SEG}/schedule/${SEG}$`);
 
 const BASE = "http://x";
 
-/**
- * The page a client opens with no login: a read-only edit review link
- * (/v/<token>, Phase 8). The app shell renders it before sign-in, and
- * normalizeUrl leaves it alone.
- */
-export type PublicRoute = { kind: "review"; token: string };
-const PUBLIC_REVIEW = /^\/v\/([A-Za-z0-9_.-]+)$/;
-
-export function publicRoute(url: string): PublicRoute | null {
-  const path = new URL(url, BASE).pathname.replace(/\/+$/, "");
-  const v = PUBLIC_REVIEW.exec(path);
-  return v ? { kind: "review", token: v[1]! } : null;
-}
-
 /** Reads "/path?query". Unknown paths land on the dashboard. */
 export function parseUrl(url: string): Route {
   const u = new URL(url, BASE);
@@ -202,7 +188,6 @@ export function pathFor(screen: ScreenId, section?: PageSection | null): string 
 
 /** The canonical form of a URL: its route's own path, query untouched. */
 export function canonicalUrl(url: string): string {
-  if (publicRoute(url)) return url;
   const r = parseUrl(url);
   const own = new URL(url, BASE).pathname;
   const path =

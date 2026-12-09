@@ -14,7 +14,9 @@ import {
   nextDriveSlot,
   pickDriveFiles,
   readDailyLimit,
+  parseDriveLink,
   readDriveSource,
+  safeFileName,
   type DriveFile,
 } from "./drive";
 
@@ -300,5 +302,12 @@ assert.match(reasonOf(tooLong), /2,201 characters/);
   assert.equal(needsDriveFrame(none, { ...asset, thumbDeletedAt: new Date() }, false), true, 'swept images: ask Drive');
   assert.equal(driveFrameKey('c1', 'f1aaaaaaaaaa'), 'c1/drive-frames/f1aaaaaaaaaa.jpg');
 }
+
+// Share links and file names.
+assert.deepEqual(parseDriveLink("https://drive.google.com/file/d/1AbCdEfGhIjK_lm/view?usp=sharing"), { kind: "file", id: "1AbCdEfGhIjK_lm" }, "file link");
+assert.deepEqual(parseDriveLink("https://drive.google.com/drive/u/0/folders/0BxYz123456789"), { kind: "folder", id: "0BxYz123456789" }, "folder link");
+assert.deepEqual(parseDriveLink("https://drive.google.com/open?id=1AbCdEfGhIjK_lm"), { kind: "file", id: "1AbCdEfGhIjK_lm" }, "open link");
+assert.deepEqual(parseDriveLink("https://evil.example/file/d/1AbCdEfGhIjK_lm"), null, "other hosts refused");
+assert.deepEqual(safeFileName("../a/b:c.mp4"), "_a_b_c.mp4", "safe file name");
 
 console.log("drive: all checks passed");

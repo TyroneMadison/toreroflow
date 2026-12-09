@@ -13,7 +13,6 @@ import { captionLimits, explainPublishFailure, isOwnBrand, scheduleTimeError } f
 import LinkedInItem from "../components/LinkedInItem";
 import { useAppState } from "../state/AppState";
 import { useIsPhone } from "../lib/phone";
-import { navigate } from "../lib/routes";
 import DateTimeSheet, { toLocalValue } from "../components/mobile/DateTimeSheet";
 import ConfirmSheet from "../components/mobile/ConfirmSheet";
 
@@ -773,19 +772,6 @@ export default function PostDetailModal({
                   Change cover
                 </button>
               )}
-              <button
-                type="button"
-                className="mb-chip"
-                onClick={() => {
-                  onClose();
-                  navigate("edit");
-                }}
-              >
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                  <use href="#i-film" />
-                </svg>
-                Open in Studio
-              </button>
               {studioUrl && (
                 <a className="mb-chip" href={studioUrl} target="_blank" rel="noreferrer">
                   <svg viewBox="0 0 24 24" aria-hidden="true">

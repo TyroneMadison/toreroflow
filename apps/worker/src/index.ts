@@ -1,6 +1,4 @@
-import { autoImportAll, runAutoImport, syncAllClipPerf, syncClipPerf } from "./clips/collab";
 import { driveAll } from "./drive";
-import { refreshAllTrends, refreshClientTrends, refreshJudgeTuning } from "./clips/smart";
 import path from "node:path";
 import fs from "node:fs/promises";
 import {
@@ -28,8 +26,6 @@ import {
 } from "@toreroflow/db";
 import { conformSlide, extractThumbnail, instagramCopy, linkedinFileProblems, probe, probeDuration, type CropRect } from "@toreroflow/media";
 import { env } from "./env";
-import { isolateVoice, processEditAsset, reframeAsset, renderProject } from "./edit";
-import { runClipStage, type ClipQueueData } from "./clips/pipeline";
 import { runAnalysis } from "./analyze";
 import { extractKnowledgeFile } from "./knowledge";
 import { generateInsight } from "./insights";
@@ -1204,49 +1200,6 @@ void work<{ ideaId: string }>("ideagifs", { concurrency: 1 }, async ({ ideaId })
   await runIdeaGifs(ideaId);
 });
 
-// One at a time by default: each is ffmpeg or whisper on the same disk, and
-// two concurrent encodes on a small box finish later than two queued ones.
-// EDIT_CONCURRENCY raises it for batch renders on a machine with the cores.
-// The one queue carries asset processing (the default) and full renders.
-// work() runs a fetched batch one job at a time, so batchSize alone never
-// overlaps two encodes; N single-job pollers do, each failing on its own.
-for (let slot = 0; slot < env.EDIT_CONCURRENCY; slot++) {
-  void work<{ editAssetId?: string; editProjectId?: string; job?: string; mode?: string }>(
-    "edit",
-    { concurrency: 1 },
-    async (data) => {
-      if (data.job === "render" && data.editProjectId) {
-        await renderProject(data.editProjectId);
-      } else if (data.job === "reframe" && data.editAssetId) {
-        await reframeAsset(data.editAssetId);
-      } else if (data.job === "isolate" && data.editAssetId) {
-        await isolateVoice(data.editAssetId, data.mode === "instrumental" ? "instrumental" : "voice");
-      } else if (data.editAssetId) {
-        await processEditAsset(data.editAssetId);
-      }
-    },
-  );
-}
-
-// Studio clips: analyze, curate, score, refine, rescore. One at a time, for
-// the same reason as edit: whisper and ffmpeg share the machine.
-void work<ClipQueueData | { autoImport: string } | { clipPerf: string } | { smart: string }>("clips", { concurrency: 1 }, async (data) => {
-  if ("smart" in data) {
-    await refreshClientTrends(data.smart);
-    await refreshJudgeTuning(data.smart);
-  } else if ("autoImport" in data) await runAutoImport(data.autoImport, true);
-  else if ("clipPerf" in data) await syncClipPerf(data.clipPerf);
-  else await runClipStage(data);
-});
-
-/*
- * Phase 8: own-channel YouTube auto-import every 30 minutes (a few quota
- * units per playlist), clip performance every 3 hours.
- */
-setInterval(() => void autoImportAll().catch((e: unknown) => console.error("[auto-import]", e)), 30 * 60_000).unref();
-setInterval(() => void syncAllClipPerf().catch((e: unknown) => console.error("[clip-perf]", e)), 3 * 3600_000).unref();
-// Phase 9: trend terms per client, daily (no web search; see smartAi.ts).
-setInterval(() => void refreshAllTrends().catch((e: unknown) => console.error("[trends]", e)), 24 * 3600_000).unref();
 // Drive trial reels: every linked folder every 5 minutes, first a minute after
 // boot. driveAll itself skips a tick while the last one is still running.
 const driveTick = () => void driveAll().catch((e: unknown) => console.error("[drive]", e instanceof Error ? e.message : e));
@@ -1498,5 +1451,5 @@ beat();
 setInterval(beat, HEARTBEAT_SECONDS * 1000).unref();
 
 console.log(
-  `[toreroflow-worker] queues: media, publish, analytics, insights, research, bank, edit, analyze, knowledge, supergen, clips (provider: ${zernio ? "zernio" : "dryrun"}, youtube: ${youtube ? "on" : "off"})`,
+  `[toreroflow-worker] queues: media, publish, analytics, insights, research, bank, analyze, knowledge, supergen (provider: ${zernio ? "zernio" : "dryrun"}, youtube: ${youtube ? "on" : "off"})`,
 );

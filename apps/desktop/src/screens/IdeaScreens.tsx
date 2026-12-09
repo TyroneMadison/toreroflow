@@ -7,7 +7,7 @@ import {
   type MonthlyReport,
   type ReportJobConfig,
 } from "@toreroflow/contracts";
-import { api, fileUrl, type ClientPost, type MediaAssetInfo, type PostTargetInfo } from "../lib/api";
+import { api, fileUrl, type ClientPost, type PostTargetInfo } from "../lib/api";
 import {
   bestTime,
   BANDS,
@@ -50,19 +50,6 @@ type Insights = ReturnType<typeof InsightsResponseSchema.parse>;
 
 const errText = (err: unknown, fallback: string) => (err instanceof Error ? err.message : fallback);
 
-export function useBrandVideos(clientId: string | null | undefined) {
-  const [videos, setVideos] = useState<MediaAssetInfo[] | null>(null);
-  useEffect(() => {
-    setVideos(null);
-    if (!clientId) return;
-    api
-      .get<MediaAssetInfo[]>(`/clients/${clientId}/media`)
-      .then((list) => setVideos(list.filter((a) => a.kind === "video" && a.status === "ready")))
-      .catch(() => setVideos([]));
-  }, [clientId]);
-  return videos;
-}
-
 /** The brand's post targets, for names behind the ids other routes answer with. */
 function useBrandPosts(clientId: string | null | undefined) {
   const [posts, setPosts] = useState<PostTargetInfo[] | null>(null);
@@ -92,61 +79,6 @@ function Screen({ id, state, title, sub, children }: { id: string; state: string
 }
 
 const NO_BRAND = (screen: string, hint: string) => <Empty screen={screen} title="No brand selected" hint={hint} />;
-
-// ------------------------------------------------- the no-login page shell
-
-export function PublicShell({
-  title,
-  children,
-  phoneTitle,
-  sub,
-  brand,
-  context,
-  status,
-}: {
-  title: string;
-  children: React.ReactNode;
-  /** Phone only (mobile pass): the shorter title, one line under it, the brand and a status pill. */
-  phoneTitle?: string;
-  sub?: string;
-  brand?: string;
-  /** Replaces "For <brand>" in the phone header, e.g. "Review an edit". */
-  context?: string;
-  status?: React.ReactNode;
-}) {
-  const isPhone = useIsPhone();
-  if (isPhone)
-    return (
-      <main className="id id-public mb-pub">
-        <header className="mb-pubbar">
-          <span className="mb-mk" aria-hidden="true">
-            T
-          </span>
-          <span className="mb-grow">
-            <b>Torerone</b>
-            <small>{context ?? (brand ? `For ${brand}` : null) ? `${context ?? `For ${brand}`} · no account needed` : "No account needed"}</small>
-          </span>
-          {status}
-        </header>
-        <div className="mb-pubbody">
-          <div>
-            <h1 className="mb-h1 pub">{phoneTitle ?? title}</h1>
-            {sub && <p className="mb-sub">{sub}</p>}
-          </div>
-          {children}
-        </div>
-      </main>
-    );
-  return (
-    <main className="id id-public">
-      <header className="id-pubhead">
-        <h1>{title}</h1>
-        <p>From Torerone. No account needed.</p>
-      </header>
-      <div className="card glass id-card">{children}</div>
-    </main>
-  );
-}
 
 // ------------------------------------------------------ 4. monthly report
 

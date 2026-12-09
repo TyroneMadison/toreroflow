@@ -25,7 +25,7 @@ import { requireAuth } from "../plugins/requireAuth";
  * back through the queue for a job the operator would have to wait on.
  */
 
-// The multipart plugin's global limit is 4GB for editor sources; the analyzer
+// The multipart plugin's global limit is the upload cap (uploadLimits.ts); the analyzer
 // caps at 500MB on its own, so the cap is enforced by counting the bytes as
 // they stream.
 const MAX_ANALYSIS_BYTES = 500 * 1024 * 1024;

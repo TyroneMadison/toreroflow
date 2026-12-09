@@ -93,30 +93,6 @@ export async function probeDuration(filePath: string): Promise<number | null> {
   }
 }
 
-/**
- * Whether a file can go straight into a `<video>` element as it is.
- *
- * The editor's preview needs something the webview can decode. Making that
- * copy costs about as long as the transcription does, and for footage exported
- * by a phone or by CapCut it is spent turning an H.264 MP4 into a slightly
- * larger H.264 MP4. Sources that genuinely need it are ProRes, HEVC, 10-bit,
- * anything above 1080 wide (where the point is smooth scrubbing rather than
- * decodability), and audio the webview will not take.
- *
- * Deliberately conservative: a false negative costs the encode that used to
- * happen every time anyway, while a false positive is a preview that will not
- * play at all.
- */
-export function isBrowserReady(meta: ProbeResult): boolean {
-  return (
-    meta.videoCodec === "h264" &&
-    meta.pixFmt === "yuv420p" &&
-    meta.width > 0 &&
-    meta.width <= 1080 &&
-    (meta.audioCodec === "aac" || meta.audioCodec === "")
-  );
-}
-
 export interface TranscriptSegment {
   start: number;
   end: number;
@@ -174,40 +150,6 @@ export async function conformSlide(
     );
   }
   await run(ffmpegBin(), args);
-}
-
-/**
- * Browser-safe editor proxy: H.264 at most 1080 wide, aspect preserved.
- * The preview plays this; the render always uses the original. Same encode
- * recipe as conformSlide's video branch, one notch lighter on quality
- * because a proxy is scrubbed, not published.
- */
-export async function conformProxy(input: string, output: string): Promise<void> {
-  await run(ffmpegBin(), [
-    "-y", "-i", input,
-    // Never upscale; trunc keeps both dimensions even for libx264.
-    "-vf", "scale=trunc(min(1080\\,iw)/2)*2:-2",
-    "-c:v", "libx264",
-    "-preset", "veryfast",
-    "-crf", "22",
-    "-c:a", "aac",
-    "-b:a", "128k",
-    "-movflags", "+faststart",
-    output,
-  ]);
-}
-
-/** One image strip of `frames` tiles, 160px wide each, for the timeline lane. */
-export async function filmstrip(input: string, output: string, frames = 10): Promise<void> {
-  const { durationSec } = await probe(input);
-  const fps = frames / Math.max(durationSec, 0.1);
-  await run(ffmpegBin(), [
-    "-y", "-i", input,
-    "-vf", `fps=${fps},scale=160:-2,tile=${frames}x1`,
-    "-frames:v", "1",
-    "-q:v", "4",
-    output,
-  ]);
 }
 
 /**
@@ -300,37 +242,4 @@ export async function instagramCopy(
     tmp,
   ]);
   await fs.rename(tmp, output);
-}
-
-/** pts_time values from ffmpeg showinfo lines, rounded to ms, ascending. */
-export function parseSceneCuts(stderr: string, minGap = 0.5): number[] {
-  const out: number[] = [];
-  for (const m of stderr.matchAll(/showinfo[^\n]*\bpts_time:\s*([0-9.]+)/g)) {
-    const t = Math.round(Number(m[1]) * 1000) / 1000;
-    // A flash or a fast pan scores as several cuts in a row; keep the first.
-    if (Number.isFinite(t) && t > 0 && (out.length === 0 || t - out[out.length - 1] >= minGap)) out.push(t);
-  }
-  return out;
-}
-
-/**
- * Camera-cut times in seconds via ffmpeg's scene score, the shot boundaries
- * auto reframe works between. Decoded small: the score barely changes with
- * size and a 4K hour is otherwise minutes of decode.
- */
-export function sceneCuts(input: string, threshold = 0.3): Promise<number[]> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(
-      ffmpegBin(),
-      ["-nostdin", "-hide_banner", "-i", input, "-an", "-vf", `scale=320:-2,select='gt(scene,${threshold})',showinfo`, "-f", "null", "-"],
-      { windowsHide: true },
-    );
-    let err = "";
-    child.stderr.on("data", (d: Buffer) => (err += d.toString()));
-    child.on("error", reject);
-    child.on("close", (code) => {
-      if (code === 0) resolve(parseSceneCuts(err));
-      else reject(new Error(`ffmpeg scene detection exited ${code}: ${err.slice(-800)}`));
-    });
-  });
 }

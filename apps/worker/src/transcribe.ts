@@ -20,9 +20,9 @@ export interface Transcript {
 }
 
 // ponytail: node:http, not fetch. Global fetch (undici) drops any request
-// whose first byte takes over 300 s, and a 20 min source on a busy box (proxy
-// and filmstrip encodes running beside whisper) took longer than that, so the
-// clip job failed with "fetch failed". Here only TIMEOUT_MS applies.
+// whose first byte takes over 300 s, and a 20 min source on a busy box took
+// longer than that, so the job failed with "fetch failed". Here only
+// TIMEOUT_MS applies.
 function post(body: Record<string, unknown>): Promise<Transcript> {
   const url = new URL(`${env.CAPTIONS_URL}/transcribe`);
   const payload = JSON.stringify(body);

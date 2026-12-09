@@ -355,3 +355,25 @@ export function needsDriveFrame(row: { thumbKey: string | null }, asset: DriveTh
 
 /** Where a frame taken from a Drive file is kept: beside the client's uploads, one per file. */
 export const driveFrameKey = (clientId: string, fileId: string) => `${clientId}/drive-frames/${fileId}.jpg`;
+
+export type DriveRef = { kind: "file" | "folder"; id: string };
+
+/** File or folder id from a Drive share link (or a bare id). */
+export function parseDriveLink(input: string): DriveRef | null {
+  const s = input.trim();
+  const ID = "([A-Za-z0-9_-]{10,})";
+  let m = s.match(new RegExp(`^https://drive\\.google\\.com/(?:drive/(?:u/\\d+/)?)?folders/${ID}`));
+  if (m) return { kind: "folder", id: m[1]! };
+  m = s.match(new RegExp(`^https://drive\\.google\\.com/file/d/${ID}`));
+  if (m) return { kind: "file", id: m[1]! };
+  m = s.match(new RegExp(`^https://(?:drive|docs)\\.google\\.com/(?:open|uc)\\?(?:.*&)?id=${ID}`));
+  if (m) return { kind: "file", id: m[1]! };
+  if (/^[A-Za-z0-9_-]{20,}$/.test(s)) return { kind: "file", id: s };
+  return null;
+}
+
+/** Strip a name to something safe as a file name. */
+export function safeFileName(name: string, fallback = "video.mp4"): string {
+  const n = name.replace(/[\\/:*?"<>|\x00-\x1f]+/g, "_").replace(/^\.+/, "").trim().slice(0, 120);
+  return n || fallback;
+}

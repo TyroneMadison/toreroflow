@@ -3,9 +3,9 @@ import { useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } from "r
 /*
  * The phone app bar's "deeper page" mode (mobile pass, PATTERN A2): Back, a
  * centered title and at most one action, so it is always clear how to get out.
- * A screen that is a level down (a Settings section, Preflight, an analysis)
- * calls usePhoneBar while it is mounted; MobileNav shows the newest one.
- * `hide` is for full-screen tools (the Studio editor) that bring their own bar
+ * A screen that is a level down (a Settings section, an analysis) calls
+ * usePhoneBar while it is mounted; MobileNav shows the newest one.
+ * `hide` is for full-screen views (an inbox conversation) that bring their own bar
  * and want the tab bar gone too. Nothing here renders above the phone width.
  */
 export interface PhoneBar {

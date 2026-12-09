@@ -38,8 +38,8 @@ export function Svg({ children, href }: { children?: ReactNode; href?: string })
   );
 }
 
-/** Studio with an area open; null is the editor itself. */
-export function openStudio(area: "ideas" | "super" | "analyze" | "clips" | "kit" | "assets" | null) {
+/** Studio with an area open; null is its first area, Analyze. */
+export function openStudio(area: "ideas" | "super" | "analyze" | null) {
   navigate("edit");
   setQuery({ area });
 }
@@ -277,7 +277,7 @@ function PhoneNav({ activeScreen, api: apiStatus, onOpenConnect, alerts, onAlert
     { key: "generate", icon: "#i-spark", title: "Generate ideas", sub: "From your niche", run: () => openStudio("ideas") },
     { key: "super", icon: "#i-shuffle", title: "Super generate", sub: "Across creators", run: () => openStudio("super") },
     { key: "longform", icon: "#i-video", title: "Long-form", sub: "YouTube or Instagram", run: compose("longform") },
-    { key: "studio", icon: "#i-film", title: "Edit in Studio", sub: "Cut and caption", run: () => openStudio(null) },
+    { key: "analyze", icon: "#i-target", title: "Analyze a video", sub: "Score the hook and pace", run: () => openStudio("analyze") },
   ];
 
   // The active brand first, then the rest in their usual order.

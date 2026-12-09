@@ -1,4 +1,4 @@
-/* Phone: sign in and the client's no-login pages (mobile pass). */
+/* Phone: sign in, the thumb-sized player and shared bits (mobile pass). */
 @media (max-width:768px){
   /* ---- sign in ---- */
   .mb-auth{position:fixed;inset:0;z-index:2;display:flex;flex-direction:column;overflow-y:auto;background:radial-gradient(420px 260px at 20% 0%,rgba(250,97,75,.16),transparent 70%),var(--mb-bg);
@@ -20,19 +20,8 @@
   .mb-authform .mb-btn.lg{margin-top:4px;min-height:54px}
   .mb-authfoot{flex:none;padding-top:24px;text-align:center;font-size:13px;color:var(--mb-muted)}
 
-  /* ---- public page shell: branded bar, title, one line ---- */
-  .id-public.mb-pub{position:fixed;inset:0;max-width:none;margin:0;padding:0;overflow-y:auto;overflow-x:hidden;background:var(--mb-bg);color:var(--mb-ink)}
-  .mb-pubbar{display:flex;align-items:center;gap:10px;padding:calc(10px + var(--mb-safe-t)) 16px 10px}
-  .mb-mk{display:grid;place-items:center;flex:none;width:36px;height:36px;border-radius:11px;background:var(--mb-raised);font-family:var(--mb-disp);font-size:16px;font-weight:700;color:var(--mb-acc)}
-  .mb-pubbar .mb-grow b{display:block;font-size:14.5px;font-weight:650}
-  .mb-pubbar .mb-grow small{display:block;font-size:12px;color:var(--mb-muted)}
-  .mb-pubbody{display:flex;flex-direction:column;gap:14px;padding:0 16px calc(24px + var(--mb-safe-b))}
+  /* ---- shared bits ---- */
   .mb-h1.pub{font-size:28px}
-  .mb-pubbody .id-note{margin:0;text-align:center;font-size:12px;color:var(--mb-muted)}
-  .mb-pubacts{position:sticky;bottom:0;z-index:5;display:flex;gap:10px;margin:4px -16px calc(-24px - var(--mb-safe-b));padding:12px 16px calc(14px + var(--mb-safe-b));
-    background:rgba(11,11,12,.92);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);box-shadow:0 -1px 0 var(--mb-hair)}
-  [data-theme="light"] .mb-pubacts{background:rgba(251,248,244,.94)}
-  .mb-pubacts>.mb-btn{flex:1 1 0}
   .mb-ei.ok{background:var(--mb-ok-soft);color:var(--c-ok)}
   .mb-center{text-align:center}
 
@@ -58,13 +47,6 @@
   .mb-ctlbtns{display:flex;gap:2px}
   .mb-ctlbtns .mb-ib{color:#fff}
 
-  /* ---- review notes ---- */
-  .mb-review{display:flex;flex-direction:column;gap:14px}
-  .mb-notes{display:flex;flex-direction:column;gap:8px}
-  .mb-th p{margin:0;font-size:14.5px;line-height:1.4}
-  .mb-ts{flex:none;display:inline-grid;place-items:center;height:28px;padding:0 9px;border:0;border-radius:9px;background:var(--mb-warn-soft);color:var(--c-warn);
-    font:inherit;font-size:12.5px;font-weight:800;font-variant-numeric:tabular-nums;cursor:pointer}
-
   /* ---- shared form bits ---- */
   .mb-help{font-size:12.5px;color:var(--mb-muted)}
   .mb-ph{color:var(--mb-faint)}
@@ -72,25 +54,6 @@
   .mb-authinfo{align-items:flex-start;padding:12px 14px}
   .mb-authinfo>svg{color:var(--mb-muted);margin-top:1px}
 
-  /* ---- review notes and the composer ---- */
-  .mb-th{display:flex;flex-direction:column;gap:8px;padding:12px;border-radius:16px;background:var(--mb-surface);box-shadow:inset 0 0 0 1px var(--mb-hair)}
-  .mb-th.res{opacity:.6}
-  .mb-thh{display:flex;align-items:center;gap:8px}
-  .mb-thh b{font-size:14.5px}
-  .mb-thh .mb-pill{height:20px}
-  .mb-reply{margin-left:14px;padding:8px 10px;border-radius:12px;background:var(--mb-raised);font-size:13.5px;line-height:1.4}
-  .mb-reply b{font-weight:700}
-  .mb-replybtn{align-self:flex-start;padding:0;min-height:36px}
-  .mb-composer{position:sticky;bottom:0;z-index:5;display:flex;flex-direction:column;gap:8px;margin:4px -16px calc(-24px - var(--mb-safe-b));padding:10px 16px calc(10px + var(--mb-safe-b));
-    background:rgba(21,21,23,.96);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);box-shadow:0 -1px 0 var(--mb-hair)}
-  [data-theme="light"] .mb-composer{background:rgba(255,255,255,.96)}
-  .mb-chiprow{display:flex;gap:8px;overflow-x:auto;scrollbar-width:none}
-  .mb-chiprow .mb-chip{height:36px;background:var(--mb-raised2)}
-  .mb-chiprow .mb-chip.on{background:var(--mb-ink);color:var(--mb-bg)}
+  /* ---- chip icons ---- */
   .mb-chip svg{width:16px;height:16px;stroke:currentColor;stroke-width:2;fill:none;stroke-linecap:round;stroke-linejoin:round}
-  .mb-sendrow{display:flex;align-items:flex-end;gap:8px}
-  .mb-sendrow .mb-input{flex:1;min-height:48px;resize:none}
-  .mb-send{display:grid;place-items:center;flex:none;width:48px;height:48px;border:0;border-radius:var(--mb-r-ctl);background:var(--mb-coral);color:var(--mb-oncoral);cursor:pointer}
-  .mb-send:disabled{opacity:.45}
-  .mb-send svg{width:20px;height:20px;stroke:currentColor;stroke-width:2;fill:none;stroke-linecap:round;stroke-linejoin:round}
 }

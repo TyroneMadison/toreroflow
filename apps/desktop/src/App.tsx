@@ -21,7 +21,6 @@ import MoreScreen from "./screens/MoreScreen";
 import ReadyQueueScreen from "./screens/ReadyQueueScreen";
 import ScheduleScreen from "./screens/ScheduleScreen";
 import AuthScreen from "./screens/AuthScreen";
-import PublicReviewPage from "./screens/PublicReviewPage";
 import { FailedPostBanner, FailedPostsScreen, InsightsScreen, MonthlyReportScreen } from "./screens/IdeaScreens";
 import ConnectClientModal from "./modals/ConnectClientModal";
 import ClientInsightsModal from "./modals/ClientInsightsModal";
@@ -34,7 +33,7 @@ import WebUpdateBanner from "./components/mobile/WebUpdateBanner";
 import { useApiStatus } from "./components/ApiStatus";
 import { api, getActivity, subscribeActivity, type AlertsResponse, type SystemAlert } from "./lib/api";
 import { buildAgentState, publishAgentState } from "./lib/agentState";
-import { linkProps, navigate, pathFor, publicRoute, useRoute } from "./lib/routes";
+import { linkProps, navigate, pathFor, useRoute } from "./lib/routes";
 import { applyTheme, loadTheme, type Theme } from "./lib/theme";
 
 // The screen list lives in lib/nav.ts beside the section map; re-exported
@@ -140,10 +139,6 @@ function Shell() {
     [],
   );
   const closeModal = useCallback(() => setModal(null), []);
-
-  // The client's no-login pages: no shell, no sign-in.
-  const pub = publicRoute(window.location.pathname);
-  if (pub) return <PublicReviewPage token={pub.token} />;
 
   if (!authReady) {
     return <AgentStateSync apiUp={apiStatus.online} />;
