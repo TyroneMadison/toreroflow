@@ -138,7 +138,7 @@ export default function KnowledgeSection({ clientId }: { clientId: string }) {
       <h3>Files the studio reads</h3>
       <div className="sub">
         What you put here is what the studio reads when it writes for this brand. The ideas,
-        the scripts, the carousels and the brainstorm all work from the same pile.
+        the scripts and the brainstorm all work from the same pile.
       </div>
 
       <div
