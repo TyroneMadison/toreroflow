@@ -27,9 +27,8 @@ import { signingPage } from "../signatures/page";
  * Two surfaces. The owner's, behind the usual JWT, uploads the file and places
  * the fields. The signer's, /s/:token, needs no login and never can: the people
  * signing are outside the business and have no account here. The token is
- * "<signer id>.<HMAC of the id and the request's expiry>", exactly as approval
- * links work, so it cannot be forged, cannot be stretched past the expiry, and
- * is never stored.
+ * "<signer id>.<HMAC of the id and the request's expiry>", so it cannot be
+ * forged, cannot be stretched past the expiry, and is never stored.
  *
  * The uploaded file is never modified. Signatures are drawn onto a copy, and
  * the original's hash goes on the certificate, so the signed copy can always be

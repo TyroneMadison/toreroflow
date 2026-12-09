@@ -32,8 +32,8 @@ eq(reports.label, "Reports", "the merged tab is called Reports");
 eq(sectionHome(reports), "analytics", "the Reports tab opens Analytics first");
 eq(reports.pages.map((p) => p.slug), ["analytics", "reports", "monthly-report", "insights"], "four pages, Analytics first");
 const pages = SECTIONS.flatMap((s) => s.pages);
-eq(new Set(pages.map((p) => p.id)).size, 21, "all twenty-one screens (the phone More page included) are mapped once");
-eq(pages.length, 21, "no page is listed under two tabs");
+eq(new Set(pages.map((p) => p.id)).size, 19, "all nineteen screens (the phone More page included) are mapped once");
+eq(pages.length, 19, "no page is listed under two tabs");
 eq(new Set(pages.map((p) => p.slug)).size, pages.length, "slugs are unique");
 eq(sectionOf("calendar").id, "create", "calendar lives under Create");
 eq(pageOf("overview").slug, "account-overview", "Account Overview does not collide with the section");
@@ -43,7 +43,7 @@ eq(
   "every Reports page lights the Reports tab",
 );
 eq(sectionOf("queue").id, "create", "the upload queue sits under Create");
-eq([sectionOf("approvals").id, sectionOf("requests").id, sectionOf("failed").id, sectionOf("insights").id, sectionOf("monthly").id], ["create", "create", "overview", "reports", "reports"], "the ideas pages sit in their sections");
+eq([sectionOf("failed").id, sectionOf("insights").id, sectionOf("monthly").id], ["overview", "reports", "reports"], "the ideas pages sit in their sections");
 
 eq(
   [dockSection("analytics"), dockSection("reports"), dockSection("calendar"), dockSection("dashboard")],

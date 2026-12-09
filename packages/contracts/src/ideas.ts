@@ -40,62 +40,6 @@ export const DEFAULT_REPORT_JOB_CONFIG: ReportJobConfig = {
   killSwitch: false,
 };
 
-// ---- Trello intake (content requests) ----
-
-export const TrelloIntakeConfigSchema = z.object({
-  boardName: z.literal("Torone Editor Pipeline"),
-  listName: z.literal("To edit"),
-  /** Discovered at runtime by name, never hardcoded. Null until found. */
-  boardId: z.string().nullable(),
-  listId: z.string().nullable(),
-  /** brandId to Trello label id. */
-  labelByBrand: z.record(z.string(), z.string()),
-});
-export type TrelloIntakeConfig = z.infer<typeof TrelloIntakeConfigSchema>;
-
-export const ContentRequestSchema = z.object({
-  brandId: id,
-  what: z.string().trim().min(1).max(2000),
-  dueDate: z.string().date().optional(),
-  /** http(s) only: the link lands on a Trello card an editor will click. */
-  footageUrl: z
-    .string()
-    .trim()
-    .max(2000)
-    .url()
-    .refine((u) => /^https?:\/\//i.test(u), "footage link must start with http:// or https://")
-    .optional(),
-  notes: z.string().trim().max(4000).optional(),
-});
-/**
- * POST /r/:token, the public form. The brand comes from the signed link, so
- * it is not in the body. Unknown fields are refused. `website` is the
- * honeypot; turnstileToken is required only when the server has Turnstile on.
- */
-export const ContentRequestFormSchema = ContentRequestSchema.omit({ brandId: true })
-  .extend({
-    website: z.string().max(500).optional(),
-    turnstileToken: z.string().max(4096).optional(),
-  })
-  .strict();
-/** GET /r/:token: what the form needs to render. */
-export const RequestFormInfoSchema = z.object({
-  brandName: z.string(),
-  turnstileSiteKey: z.string().nullable(),
-  maxFileBytes: z.number().int().positive(),
-  fileTypes: z.array(z.string()),
-});
-/** A brand's request form link, operator side. */
-export const RequestFormLinkSchema = z.object({
-  id,
-  brandId: id,
-  token: z.string().min(16),
-  url: z.string(),
-  revokedAt: iso.nullable(),
-  createdAt: iso,
-});
-export const RequestFormLinkCreateSchema = z.object({ brandId: id });
-
 // ---- Merged insights ----
 
 export const InsightSourceSchema = z.enum(["zernio", "instagram", "youtube", "tiktok", "toreroflow"]);
@@ -205,32 +149,6 @@ export type SunraGenerateResult = z.infer<typeof SunraGenerateResultSchema>;
 export const SunraSettingsSchema = z.object({ generationEnabled: z.boolean() });
 /** GET /sunra/settings: the switch, plus whether this server has a Sunra generator wired. */
 export const SunraStatusSchema = SunraSettingsSchema.extend({ connected: z.boolean() });
-
-// ---- Client approval link ----
-
-export const ApprovalLinkSchema = z.object({
-  id,
-  versionId: id,
-  token: z.string().min(16),
-  expiresAt: iso,
-  revokedAt: iso.nullable(),
-  status: z.enum(["pending", "approved", "changes_requested"]),
-});
-export const ApprovalLinkCreateSchema = z.object({ versionId: id, expiresInHours: z.number().int().min(1).max(24 * 30) });
-export const ApprovalLinkListSchema = z.object({ links: z.array(ApprovalLinkSchema) });
-/** Public page /a/:token: a comment, pinned to a moment when atMs is set. */
-export const ApprovalCommentCreateSchema = z.object({
-  atMs: z.number().int().nonnegative().optional(),
-  body: z.string().trim().min(1).max(2000),
-});
-export const ApprovalCommentSchema = z.object({ id, atMs: z.number().int().nullable(), body: z.string(), createdAt: iso });
-export const ApprovalDecisionSchema = z.object({ decision: z.enum(["approved", "changes_requested"]) });
-export const PublicApprovalSchema = z.object({
-  status: ApprovalLinkSchema.shape.status,
-  expiresAt: iso,
-  video: z.object({ name: z.string(), url: z.string(), durationSec: z.number().nullable() }),
-  comments: z.array(ApprovalCommentSchema),
-});
 
 // ---- Failed post retry (always manual) ----
 

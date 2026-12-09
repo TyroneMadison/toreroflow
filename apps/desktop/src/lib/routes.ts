@@ -34,8 +34,6 @@ export const PATHS: Record<ScreenId, string> = {
   schedule: "/create/schedule",
   queue: "/create/queue",
   contracts: "/contracts",
-  approvals: "/create/approvals",
-  requests: "/create/requests",
   failed: "/failed-posts",
   insights: "/insights",
   monthly: "/reports/monthly",
@@ -123,24 +121,17 @@ const CLIENT_SCHEDULE = new RegExp(`^/clients/${SEG}/schedule/${SEG}$`);
 const BASE = "http://x";
 
 /**
- * The two pages a client opens with no login: an approval link (/a/<token>)
- * and a brand's signed request form (/r/<token>). The app shell renders them
- * before sign-in, and normalizeUrl leaves them alone.
+ * The page a client opens with no login: a read-only edit review link
+ * (/v/<token>, Phase 8). The app shell renders it before sign-in, and
+ * normalizeUrl leaves it alone.
  */
-export type PublicRoute = { kind: "approval" | "request" | "review"; token: string };
-const PUBLIC_APPROVAL = /^\/a\/([A-Za-z0-9_.-]+)$/;
-const PUBLIC_REQUEST = /^\/r\/([A-Za-z0-9_.-]+)$/;
-/** Phase 8: a read-only edit review link (/v/<token>). */
+export type PublicRoute = { kind: "review"; token: string };
 const PUBLIC_REVIEW = /^\/v\/([A-Za-z0-9_.-]+)$/;
 
 export function publicRoute(url: string): PublicRoute | null {
   const path = new URL(url, BASE).pathname.replace(/\/+$/, "");
-  const a = PUBLIC_APPROVAL.exec(path);
-  if (a) return { kind: "approval", token: a[1]! };
   const v = PUBLIC_REVIEW.exec(path);
-  if (v) return { kind: "review", token: v[1]! };
-  const r = PUBLIC_REQUEST.exec(path);
-  return r ? { kind: "request", token: r[1]! } : null;
+  return v ? { kind: "review", token: v[1]! } : null;
 }
 
 /** Reads "/path?query". Unknown paths land on the dashboard. */

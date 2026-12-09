@@ -10,18 +10,14 @@ import {
   bestTime,
   compact,
   etDayHour,
-  expiryLabel,
-  fmtClock,
   googleFontsHref,
   insightTable,
-  linkState,
   logoBox,
   maxSlides,
   monthLabel,
   nextRunLabel,
   pickWeight,
   previousMonth,
-  publicLink,
   recentMonths,
   repurposeProgress,
   slotLabel,
@@ -38,17 +34,6 @@ function eq(actual: unknown, expected: unknown, message: string) {
 eq(etDayHour("2026-10-29T22:00:00Z"), { day: 3, hour: 18 }, "Thu 6 PM EDT");
 eq(etDayHour("2026-11-05T23:00:00Z"), { day: 3, hour: 18 }, "Thu 6 PM EST, after the clocks go back");
 eq(etDayHour("2026-11-02T04:30:00Z"), { day: 6, hour: 23 }, "late Sunday ET is still Sunday");
-eq(fmtClock(320_000), "0:05:20", "a moment in a video");
-eq(fmtClock(3_725_000), "1:02:05", "past an hour");
-
-// Approval links.
-const now = new Date("2026-10-26T16:00:00Z");
-eq(expiryLabel(168, now), "In 7 days (Nov 2)", "the expiry option names its date");
-eq(expiryLabel(24, now), "In 1 day (Oct 27)", "one day is singular");
-eq(linkState({ status: "approved", expiresAt: "2026-10-27T00:00:00Z", revokedAt: null }, now), "approved", "a live answer stands");
-eq(linkState({ status: "approved", expiresAt: "2026-10-25T00:00:00Z", revokedAt: null }, now), "expired", "expiry wins");
-eq(linkState({ status: "pending", expiresAt: "2026-10-30T00:00:00Z", revokedAt: "2026-10-26T00:00:00Z" }, now), "revoked", "revoke wins");
-eq(publicLink("https://app.torerone.com/", "/a/abc.def"), "https://app.torerone.com/a/abc.def", "one slash between base and path");
 
 // Brand kit.
 eq(

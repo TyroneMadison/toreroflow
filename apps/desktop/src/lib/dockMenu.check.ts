@@ -23,8 +23,8 @@ const ok = (cond: boolean, message: string) => eq(cond, true, message);
 eq(menuItems("overview").map((i) => i.label), ["Dashboard", "Financials", "Account Overview", "Contracts", "Failed posts"], "Overview menu");
 eq(
   menuItems("create").map((i) => i.label),
-  ["Upload & Schedule", "Upload queue", "Ready queue", "Approvals", "Studio", "Calendar", "Carousels", "Workflows", "Requests"],
-  "Create menu: nine pages, Schedule card stays a deep link",
+  ["Upload & Schedule", "Upload queue", "Ready queue", "Studio", "Calendar", "Carousels", "Workflows"],
+  "Create menu: seven pages, Schedule card stays a deep link",
 );
 eq(menuItems("reports").map((i) => i.label), ["Analytics", "Reports", "Monthly report", "Insights"], "one Reports menu, Analytics first");
 eq(

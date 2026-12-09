@@ -1,8 +1,8 @@
 import type { BrandKit, RepurposeJob } from "@toreroflow/contracts";
 
 /*
- * Pure helpers behind the ideas screens (approval links, brand kit, monthly
- * report, content requests, insights and best time, failed posts, assets,
+ * Pure helpers behind the ideas screens (brand kit, monthly report,
+ * insights and best time, failed posts, assets,
  * Sunra carousels, repurpose). No DOM and no fetch, so ideas.check.ts runs
  * them under plain node.
  */
@@ -38,49 +38,6 @@ export function fmtEt(iso: string, withDate = true): string {
     minute: "2-digit",
   });
   return `${s} ET`;
-}
-
-/** 0:05:20 for a moment in a video. Hours always shown, like the mockup. */
-export function fmtClock(ms: number): string {
-  const total = Math.max(0, Math.floor(ms / 1000));
-  const h = Math.floor(total / 3600);
-  const m = Math.floor((total % 3600) / 60);
-  const s = total % 60;
-  return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-}
-
-/* ---- client approval links ---- */
-
-export const EXPIRY_HOURS = [24, 72, 168, 336, 720] as const;
-
-/** "In 7 days (Nov 2)". */
-export function expiryLabel(hours: number, now = new Date()): string {
-  const at = new Date(now.getTime() + hours * 3600_000);
-  const date = at.toLocaleDateString("en-US", { timeZone: ET, month: "short", day: "numeric" });
-  const n = hours / 24;
-  return `In ${n === 1 ? "1 day" : `${n} days`} (${date})`;
-}
-
-export type LinkState = "pending" | "approved" | "changes_requested" | "expired" | "revoked";
-
-/** What a link is now: revoked and expired win over whatever the client said. */
-export function linkState(l: { status: LinkState | string; expiresAt: string; revokedAt: string | null }, now = new Date()): LinkState {
-  if (l.revokedAt) return "revoked";
-  if (new Date(l.expiresAt) <= now) return "expired";
-  return l.status as LinkState;
-}
-
-export const LINK_STATE_LABEL: Record<LinkState, string> = {
-  pending: "Waiting for the client",
-  approved: "Approved",
-  changes_requested: "Changes requested",
-  expired: "Expired",
-  revoked: "Turned off",
-};
-
-/** The address a client opens. The API answers url as "/a/<token>". */
-export function publicLink(base: string, path: string): string {
-  return base.replace(/\/+$/, "") + path;
 }
 
 /* ---- brand kit ---- */

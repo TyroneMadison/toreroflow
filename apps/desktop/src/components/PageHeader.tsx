@@ -10,15 +10,13 @@ import { useAppState } from "../state/AppState";
 export const PHONE_SELF_HEAD = new Set<ScreenId>(["overview", "calendar", "schedule"]);
 
 /** Create pages that show the section's page chips on the phone (mockups). */
-const CREATE_CHIPS = new Set<ScreenId>(["queue", "ready", "approvals", "requests"]);
+const CREATE_CHIPS = new Set<ScreenId>(["queue", "ready"]);
 
 /** Phone subtitles for those pages; the screen's own line steps aside so it sits above the chips. */
 const PHONE_SUB: Partial<Record<ScreenId, string>> = {
   financials: "What came in, what went out, and what is left.",
   queue: "Client rush jumps ahead. Hold and drag to reorder the rest.",
   ready: "Cards in Trello's Ready for posting list, by client.",
-  approvals: "Send a no-login link. The client approves or asks for changes.",
-  requests: "Clients ask. A Trello card lands in the editor pipeline.",
 };
 
 /** Desktop subtitles for the Workflows areas that have their own screen (mockups round 1 02, round 2 04). */

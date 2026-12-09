@@ -3,7 +3,7 @@ import { getPrisma } from "@toreroflow/db";
 import { env } from "../env";
 
 /**
- * Per-key request limit for the public routes (request form, approval pages),
+ * Per-key request limit for the public routes (signing pages, landing pages),
  * counted in the database so every API process and every restart sees the
  * same numbers. Resolves to the hit's count in its window; allowed when
  * count <= max.

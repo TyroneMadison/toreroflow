@@ -19,8 +19,6 @@ export type ScreenId =
   | "schedule"
   | "queue"
   | "contracts"
-  | "approvals"
-  | "requests"
   | "failed"
   | "insights"
   | "monthly"
@@ -78,13 +76,11 @@ export const SECTIONS: SectionDef[] = [
       { id: "upload", label: "Upload & Schedule", slug: "upload", icon: "#i-upload" },
       { id: "queue", label: "Upload queue", slug: "queue", icon: "#i-up" },
       { id: "ready", label: "Ready queue", slug: "ready", icon: "#i-trello" },
-      { id: "approvals", label: "Approvals", slug: "approvals", icon: "#i-check-circle" },
       { id: "schedule", label: "Schedule card", slug: "schedule", hidden: true },
       { id: "edit", label: "Studio", slug: "edit", icon: "#i-film" },
       { id: "calendar", label: "Calendar", slug: "calendar", icon: "#i-cal" },
       { id: "carousels", label: "Carousels", slug: "carousels", icon: "#i-layers" },
       { id: "workflows", label: "Workflows", slug: "workflows", icon: "#i-repeat" },
-      { id: "requests", label: "Requests", slug: "requests", icon: "#i-inbox" },
     ],
   },
   // One Reports tab (Tyrone, 2026-11-27): Measure and Reports opened the same

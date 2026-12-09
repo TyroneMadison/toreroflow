@@ -22,16 +22,7 @@ import ReadyQueueScreen from "./screens/ReadyQueueScreen";
 import ScheduleScreen from "./screens/ScheduleScreen";
 import AuthScreen from "./screens/AuthScreen";
 import PublicReviewPage from "./screens/PublicReviewPage";
-import {
-  ApprovalsScreen,
-  FailedPostBanner,
-  FailedPostsScreen,
-  InsightsScreen,
-  MonthlyReportScreen,
-  PublicApprovalPage,
-  PublicRequestPage,
-  RequestsScreen,
-} from "./screens/IdeaScreens";
+import { FailedPostBanner, FailedPostsScreen, InsightsScreen, MonthlyReportScreen } from "./screens/IdeaScreens";
 import ConnectClientModal from "./modals/ConnectClientModal";
 import ClientInsightsModal from "./modals/ClientInsightsModal";
 import PreviewModal from "./modals/PreviewModal";
@@ -152,14 +143,7 @@ function Shell() {
 
   // The client's no-login pages: no shell, no sign-in.
   const pub = publicRoute(window.location.pathname);
-  if (pub)
-    return pub.kind === "approval" ? (
-      <PublicApprovalPage token={pub.token} />
-    ) : pub.kind === "review" ? (
-      <PublicReviewPage token={pub.token} />
-    ) : (
-      <PublicRequestPage token={pub.token} />
-    );
+  if (pub) return <PublicReviewPage token={pub.token} />;
 
   if (!authReady) {
     return <AgentStateSync apiUp={apiStatus.online} />;
@@ -272,8 +256,6 @@ function Shell() {
           {activeScreen === "contracts" && <ContractsScreen key="contracts" />}
           {activeScreen === "ready" && <ReadyQueueScreen key="ready" />}
           {activeScreen === "schedule" && <ScheduleScreen key="schedule" />}
-          {activeScreen === "approvals" && <ApprovalsScreen key={`approvals-${selectedClientId ?? "none"}`} />}
-          {activeScreen === "requests" && <RequestsScreen key={`requests-${selectedClientId ?? "none"}`} />}
           {activeScreen === "failed" && <FailedPostsScreen key="failed" />}
           {activeScreen === "insights" && <InsightsScreen key={`insights-${selectedClientId ?? "none"}`} />}
           {activeScreen === "monthly" && <MonthlyReportScreen key={`monthly-${selectedClientId ?? "none"}`} />}

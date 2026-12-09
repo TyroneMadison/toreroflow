@@ -14,7 +14,7 @@ function eq(actual: unknown, expected: unknown, message: string) {
 
 // Every screen has a unique path that parses back to it.
 const screens = SECTIONS.flatMap((s) => s.pages.map((p) => p.id));
-eq(new Set(screens.map((s) => PATHS[s])).size, 21, "twenty-one screens, twenty-one paths");
+eq(new Set(screens.map((s) => PATHS[s])).size, 19, "nineteen screens, nineteen paths");
 for (const s of screens) eq(parseUrl(pathFor(s)).screen, s, `${PATHS[s]} round-trips to ${s}`);
 for (const { id } of SETTINGS_SECTIONS) {
   const r = parseUrl(pathFor("settings", id));
@@ -41,17 +41,16 @@ eq(canonicalUrl("/nope?client=a"), "/dashboard?client=a", "the rewrite keeps the
 eq(canonicalUrl("/create/upload?range=90"), "/create/upload?range=90", "a known path is left alone");
 eq(canonicalUrl("/settings/nope"), "/settings", "an unknown Settings section opens Settings");
 
-// The client's no-login pages stay where they are.
-eq(publicRoute("/a/ck1x2.Ab_c-9"), { kind: "approval", token: "ck1x2.Ab_c-9" }, "an approval link is a public page");
-eq(publicRoute("/r/ck9z.Ab_c-9?x=1"), { kind: "request", token: "ck9z.Ab_c-9" }, "a signed request form is a public page");
-eq(publicRoute("/request/caleb_1"), null, "the old per-brand form path is gone");
-eq(publicRoute("/a/"), null, "no token, no page");
-eq(publicRoute("/create/approvals"), null, "the operator screen is not public");
+// The client's no-login page stays where it is.
 eq(publicRoute("/v/ck7.Ab_c-9"), { kind: "review", token: "ck7.Ab_c-9" }, "a review link is a public page");
 eq(publicRoute("/v/"), null, "a review link needs its token");
 eq(canonicalUrl("/v/ck7.sig"), "/v/ck7.sig", "a review link is never rewritten");
-eq(canonicalUrl("/a/ck1x2.sig"), "/a/ck1x2.sig", "an approval link is never rewritten to the dashboard");
-eq(canonicalUrl("/r/ck9z.sig"), "/r/ck9z.sig", "a request form is never rewritten");
+// The removed approval and request links are no longer public pages.
+eq(publicRoute("/a/ck1x2.Ab_c-9"), null, "an old approval link is not a public page");
+eq(publicRoute("/r/ck9z.Ab_c-9?x=1"), null, "an old request form link is not a public page");
+eq(canonicalUrl("/a/ck1x2.sig"), "/dashboard", "an old approval link lands on the dashboard (sign-in first)");
+eq(parseUrl("/create/approvals").screen, "upload", "the removed Approvals page opens Upload & Schedule");
+eq(parseUrl("/create/requests").screen, "upload", "the removed Requests page opens Upload & Schedule");
 
 // Query.
 const q = parseUrl("/dashboard?client=c_123&range=90");

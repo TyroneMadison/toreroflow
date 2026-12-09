@@ -30,17 +30,12 @@ export default function MoreScreen({
   const failed = useFailedPosts();
   const [ready, setReady] = useState<number | null>(null);
   const [queue, setQueue] = useState<number | null>(null);
-  const [requests, setRequests] = useState<number | null>(null);
   const [q, setQ] = useState("");
   const [askLogout, setAskLogout] = useState(false);
 
   useEffect(() => {
     void api.get<ReadyQueue>("/trello/ready").then((r) => setReady(r.cards.filter((c) => !c.held).length)).catch(() => {});
     void api.get<{ items: unknown[] }>("/queue").then((r) => setQueue(r.items.length)).catch(() => {});
-    void api
-      .get<{ requests: { status: string }[] }>("/requests")
-      .then((r) => setRequests(r.requests.filter((x) => x.status === "failed").length))
-      .catch(() => {});
   }, []);
 
   const groups: Array<{ title: string; items: Dest[] }> = [
@@ -53,7 +48,6 @@ export default function MoreScreen({
         { label: "Analyze", icon: "#i-target", screen: "edit", area: "analyze" },
         { label: "Carousels", icon: "#i-layers", screen: "carousels" },
         { label: "Workflows", icon: "#i-repeat", screen: "workflows" },
-        { label: "Requests", icon: "#i-inbox", screen: "requests", count: requests ?? 0 },
         { label: "Brand kit", icon: "#i-palette", screen: "edit", area: "kit" },
         { label: "Assets", icon: "#i-image", screen: "edit", area: "assets" },
       ],
@@ -83,7 +77,6 @@ export default function MoreScreen({
     const pages = [
       ...groups.flatMap((g) => g.items.map((d) => ({ key: `p-${d.label}`, label: d.label, sub: g.title, icon: d.icon, run: () => open(d) }))),
       { key: "p-failed", label: "Failed posts", sub: "Needs you", icon: "#i-alert", run: () => navigate("failed") },
-      { key: "p-approvals", label: "Approvals", sub: "Needs you", icon: "#i-check-circle", run: () => navigate("approvals") },
       { key: "p-ready", label: "Ready queue", sub: "Needs you", icon: "#i-trello", run: () => navigate("ready") },
       { key: "p-queue", label: "Upload queue", sub: "Needs you", icon: "#i-up", run: () => navigate("queue") },
       { key: "p-dash", label: "Dashboard", sub: "Overview", icon: "#i-dash", run: () => navigate("dashboard") },
@@ -110,7 +103,7 @@ export default function MoreScreen({
     ];
     return pages.filter((p) => p.label.toLowerCase().includes(term)).sort((a, b) => a.label.toLowerCase().indexOf(term) - b.label.toLowerCase().indexOf(term)).slice(0, 8);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q, clients, requests]);
+  }, [q, clients]);
 
   function open(d: Dest) {
     if (d.screen === "edit") openStudio(d.area ?? null);
@@ -120,7 +113,6 @@ export default function MoreScreen({
   const failedCount = failed?.count ?? 0;
   const needs: Array<{ key: string; label: string; icon: string; tone?: "bad"; count: number | null; screen: ScreenId }> = [
     { key: "failed", label: "Failed posts", icon: "#i-alert", tone: "bad", count: failedCount, screen: "failed" },
-    { key: "approvals", label: "Approvals", icon: "#i-check-circle", count: null, screen: "approvals" },
     { key: "ready", label: "Ready queue", icon: "#i-trello", count: ready, screen: "ready" },
     { key: "queue", label: "Upload queue", icon: "#i-up", count: queue, screen: "queue" },
   ];
