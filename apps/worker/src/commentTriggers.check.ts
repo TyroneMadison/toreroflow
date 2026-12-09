@@ -143,7 +143,7 @@ Object.assign(env, { GOOGLE_CLIENT_ID: "cid", GOOGLE_CLIENT_SECRET: "csecret" })
 
 const calls: Row[] = [];
 const comment = (id: string, message: string, authorId: string | null, p: Row = {}) => ({
-  id, authorId, message, createdTime: "2026-12-02T10:00:00Z", username: `user_${id}`, name: `Sam ${id}`, picture: null, isOwner: false, likeCount: 0, canReply: true, canDelete: false, canHide: false, isHidden: false, replies: [], ...p,
+  id, authorId, message, createdTime: "2026-12-02T10:00:00Z", username: `user_${id}`, name: `Sam ${id}`, picture: null, isOwner: false, likeCount: 0, canReply: true, isHidden: false, replies: [], ...p,
 });
 const COMMENTS: Record<string, Row[]> = {
   "post-1": [

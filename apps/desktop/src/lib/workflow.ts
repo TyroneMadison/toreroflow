@@ -9,7 +9,6 @@ import {
   type PreflightResult,
   type Principal,
   type QueueItem,
-  type Rollup,
   type Target,
   type Template,
   type WorkflowPlatform,
@@ -241,30 +240,6 @@ export function moveId(ids: string[], id: string, to: number): string[] {
 export function queueOrder(items: QueueItem[]): QueueItem[] {
   return [...items].sort((a, b) => Number(b.priority === "rush") - Number(a.priority === "rush") || a.position - b.position);
 }
-
-// ---- W4 rollup ----
-
-/** False when no platform has a single number: Zernio's analytics are not in. */
-export function rollupHasData(r: Rollup): boolean {
-  return r.rows.some((row) => row.youtube != null || row.instagram != null || row.tiktok != null);
-}
-
-export function fmtMetric(metric: Rollup["rows"][number]["metric"], v: number | null): string {
-  if (v == null) return "n/a";
-  if (metric === "avgWatchSeconds") {
-    const s = Math.round(v);
-    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-  }
-  return v >= 10_000 ? `${(v / 1000).toFixed(1)}K` : v.toLocaleString("en-US");
-}
-
-export const METRIC_LABEL: Record<Rollup["rows"][number]["metric"], string> = {
-  views: "Views",
-  likes: "Likes",
-  comments: "Comments",
-  shares: "Shares",
-  avgWatchSeconds: "Avg watch",
-};
 
 // ---- W5 templates ----
 

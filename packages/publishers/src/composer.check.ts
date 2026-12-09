@@ -115,7 +115,7 @@ function mockFetch(status: number, json: unknown): Call[] {
   assert.equal(botZernioKey(null, envs), null);
 }
 
-// Comments: list, read, reply, delete, hide, unhide, each the documented call.
+// Comments (keyword triggers): list, read and reply, each the documented call.
 {
   let calls = mockFetch(200, {
     data: [{ id: "p1", platform: "instagram", accountId: "a1", accountUsername: "dudrents", content: "Track day", commentCount: 3 }],
@@ -129,13 +129,13 @@ function mockFetch(status: number, json: unknown): Call[] {
 
   calls = mockFetch(200, {
     comments: [
-      { id: "c1", message: "How much for a weekend?", from: { username: "miami.cars" }, canReply: true, canDelete: true, canHide: true, replies: [{ id: "r1", message: "DM us", from: { username: "dudrents", isOwner: true } }] },
+      { id: "c1", message: "How much for a weekend?", from: { username: "miami.cars" }, canReply: true, replies: [{ id: "r1", message: "DM us", from: { username: "dudrents", isOwner: true } }] },
     ],
   });
   const comments = await z.postComments("p1", "a1");
   assert.equal(calls[0]!.url, "https://zernio.com/api/v1/inbox/comments/p1?accountId=a1&limit=50");
   assert.equal(comments[0]!.username, "miami.cars");
-  assert.equal(comments[0]!.canHide, true);
+  assert.equal(comments[0]!.canReply, true);
   assert.equal(comments[0]!.replies[0]!.isOwner, true);
 
   calls = mockFetch(200, { success: true, data: { commentId: "c9" } });
@@ -143,20 +143,6 @@ function mockFetch(status: number, json: unknown): Call[] {
   assert.equal(calls[0]!.method, "POST");
   assert.equal(calls[0]!.url, "https://zernio.com/api/v1/inbox/comments/p1");
   assert.deepEqual(calls[0]!.body, { accountId: "a1", message: "$300", commentId: "c1" });
-
-  calls = mockFetch(200, { success: true });
-  await z.deleteComment("p1", "a1", "c1");
-  assert.equal(calls[0]!.method, "DELETE");
-  assert.equal(calls[0]!.url, "https://zernio.com/api/v1/inbox/comments/p1?accountId=a1&commentId=c1");
-
-  calls = mockFetch(200, { hidden: true });
-  await z.setCommentHidden("p1", "c1", "a1", true);
-  assert.equal(calls[0]!.method, "POST");
-  assert.equal(calls[0]!.url, "https://zernio.com/api/v1/inbox/comments/p1/c1/hide");
-  assert.deepEqual(calls[0]!.body, { accountId: "a1" });
-  await z.setCommentHidden("p1", "c1", "a1", false);
-  assert.equal(calls[1]!.method, "DELETE");
-  assert.equal(calls[1]!.url, "https://zernio.com/api/v1/inbox/comments/p1/c1/hide?accountId=a1");
 }
 
 console.log("composer, tiktok and comments checks passed");

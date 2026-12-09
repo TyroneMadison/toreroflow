@@ -35,7 +35,6 @@ export const PATHS: Record<ScreenId, string> = {
   fanout: "/create/fanout",
   preflight: "/create/preflight",
   queue: "/create/queue",
-  rollup: "/rollup",
   templates: "/templates",
   contracts: "/contracts",
   approvals: "/create/approvals",
@@ -45,7 +44,6 @@ export const PATHS: Record<ScreenId, string> = {
   monthly: "/reports/monthly",
   analytics: "/analytics",
   reports: "/reports",
-  comments: "/comments",
   settings: "/settings",
   more: "/more",
 };
@@ -112,7 +110,7 @@ export interface Route {
   area: string | null;
   /** The workflow draft open in Fan-out and Preflight (?draft=). */
   draft: string | null;
-  /** The source video a Rollup shows (?video=). */
+  /** The calendar video an automation is filtered to (?video=<postId>). */
   video: string | null;
   /** The automation open in the editor: /create/workflows/automations/<id> (F4). */
   item: string | null;

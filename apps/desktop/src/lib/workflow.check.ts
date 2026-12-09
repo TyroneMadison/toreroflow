@@ -1,7 +1,7 @@
 /*
  * Runnable check: `pnpm --filter @toreroflow/desktop test`.
  * W1 overrides and reset, W2 summary, fix links and who may override, W3
- * moves, W4 formatting and the empty state, W5 template form and prefill.
+ * moves, W5 template form and prefill.
  */
 import { DraftSchema, DraftUpsertSchema, PreflightRequestSchema, resolveTarget, type Draft, type PreflightResult } from "@toreroflow/contracts";
 import {
@@ -16,7 +16,6 @@ import {
   upsertBody,
   fixLabel,
   fixTarget,
-  fmtMetric,
   formToTemplate,
   isOverridden,
   loadStashedDraft,
@@ -26,7 +25,6 @@ import {
   principalFrom,
   queueOrder,
   resetField,
-  rollupHasData,
   setOverride,
   stashDraft,
   templateToForm,
@@ -119,12 +117,6 @@ eq(moveId(["a", "b"], "a", 99), ["b", "a"], "past the end clamps");
 eq(moveId(["a", "b"], "z", 0), ["a", "b"], "an unknown id changes nothing");
 const q = (id: string, priority: "rush" | "normal", position: number) => ({ id, draftId: id, priority, position, state: "queued" as const });
 eq(queueOrder([q("a", "normal", 0), q("b", "rush", 1), q("c", "normal", 2)]).map((i) => i.id), ["b", "a", "c"], "rush goes first");
-
-// ---- W4 ----
-eq([fmtMetric("views", 137_600), fmtMetric("likes", 9334), fmtMetric("avgWatchSeconds", 372), fmtMetric("shares", null)], ["137.6K", "9,334", "6:12", "n/a"], "metric formats");
-const nulls = { youtube: null, instagram: null, tiktok: null, total: null };
-eq(rollupHasData({ videoId: "v", rows: [{ metric: "views", ...nulls }] }), false, "all null is the Zernio empty state");
-eq(rollupHasData({ videoId: "v", rows: [{ metric: "views", ...nulls, tiktok: 4, total: 4 }] }), true, "one number shows the table");
 
 // ---- W5: the prefill keeps every field of the applied draft ----
 const applied: Draft = {

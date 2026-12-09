@@ -72,10 +72,8 @@ export default function MoreScreen({
       title: "Reports",
       items: [
         { label: "Analytics", icon: "#i-chart", screen: "analytics" },
-        { label: "Rollup", icon: "#i-layers", screen: "rollup" },
         { label: "Monthly report", icon: "#i-report", screen: "monthly" },
         { label: "Insights", icon: "#i-bulb", screen: "insights" },
-        { label: "Comments", icon: "#i-comment", screen: "comments" },
       ],
     },
   ];

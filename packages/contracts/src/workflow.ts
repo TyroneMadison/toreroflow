@@ -175,23 +175,6 @@ export const QueueResponseSchema = z.object({ items: z.array(QueueItemSchema) })
 /** PATCH /queue/:id/priority: the operator (or Polly) marks a video Client rush, or back to normal. */
 export const QueuePriorityRequestSchema = z.object({ priority: QueuePrioritySchema });
 
-// ---- W4 rollup ----
-
-export const RollupMetricSchema = z.enum(["views", "likes", "comments", "shares", "avgWatchSeconds"]);
-export const RollupRowSchema = z.object({
-  metric: RollupMetricSchema,
-  /** Null when that platform has no post or no number for it. */
-  youtube: z.number().nullable(),
-  instagram: z.number().nullable(),
-  tiktok: z.number().nullable(),
-  total: z.number().nullable(),
-});
-export const RollupSchema = z.object({
-  videoId: z.string().min(1),
-  rows: z.array(RollupRowSchema),
-});
-export type Rollup = z.infer<typeof RollupSchema>;
-
 // ---- W5 templates ----
 
 export const TemplateSchema = z.object({

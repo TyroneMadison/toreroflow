@@ -1,5 +1,5 @@
-/* Phone: the Reports group (mobile pass): analytics, reports, rollup, monthly
-   report, insights, comments and the client insights sheet. Classes are rp-*;
+/* Phone: the Reports group (mobile pass): analytics, reports, monthly report,
+   insights and the client insights sheet. Classes are rp-*;
    the shared mb-* parts come from styles/mobile.css. */
 @media (max-width:768px){
   /* ---- shared ---- */
@@ -196,7 +196,7 @@
   .rp-acts .mb-btn svg{width:16px;height:16px}
   .rp-acts .mb-btn .spin{animation:spin 1s linear infinite}
 
-  /* ---- rollup and insights: a picker row and a compact table ---- */
+  /* ---- insights: a picker row and a compact table ---- */
   .rp-sheet .mb-lrow .rp-thumb{width:36px;height:48px;border-radius:10px}
   .rp-vpick{display:flex;align-items:center;gap:12px;width:100%;min-height:72px;padding:8px 12px 8px 8px;border:0;border-radius:18px;background:var(--mb-surface);
     box-shadow:inset 0 0 0 1px var(--mb-hair);color:var(--mb-ink);font:inherit;text-align:left;cursor:pointer}
@@ -204,7 +204,6 @@
   .rp-vpick small{font-size:12.5px;color:var(--mb-muted)}
   .rp-vpick>small.rp-muted{flex:none;font-size:12px}
   .rp-vpick>svg{flex:none;width:18px;height:18px;stroke:var(--mb-muted);stroke-width:2;fill:none;stroke-linecap:round;stroke-linejoin:round}
-  .rp-mxcard{touch-action:pan-y}
   /* Undo the phone's table-to-cards rule (styles/mobile.css) for these small tables. */
   .main .rp-mx{display:table;width:100% !important;border-collapse:collapse;font-variant-numeric:tabular-nums}
   .main .rp-mx thead{display:table-header-group;position:static;width:auto !important;height:auto;overflow:visible;clip:auto}
@@ -271,37 +270,6 @@
   [data-testid="insights.merged"] .rp-vpick .rp-thumb{width:40px;height:52px;border-radius:10px}
   .main .rp-mx td:has(>.rp-cell){padding:0}
   .main .rp-mx .rp-cell{display:block;width:100%;min-height:44px;min-width:0;padding:11px 0;border:0;background:none;color:inherit;font:inherit;text-align:right;cursor:pointer}
-
-  /* ---- comments ---- */
-  html[data-theme] .seg.rp-seglg:not(.areas)>*{height:44px;min-height:44px}
-  .rp-center{text-align:center}
-  .rp-pg{border-radius:var(--mb-r-card);background:var(--mb-surface);box-shadow:inset 0 0 0 1px var(--mb-hair);overflow:hidden}
-  .rp-pghd{display:flex;align-items:center;gap:12px;width:100%;min-height:72px;padding:10px 14px;border:0;background:none;color:var(--mb-ink);font:inherit;text-align:left;cursor:pointer}
-  .rp-pghd b{font-size:15px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .rp-pghd small{font-size:12.5px;color:var(--mb-muted)}
-  .rp-unans{color:var(--mb-ink);font-weight:650}
-  .rp-pghd>svg{flex:none;width:18px;height:18px;stroke:var(--mb-muted);stroke-width:2;fill:none;stroke-linecap:round;stroke-linejoin:round}
-  .rp-pgthumb{flex:none;display:grid;place-items:center;width:40px;height:52px;border-radius:10px;background:linear-gradient(160deg,#3a2a26,#16121a);box-shadow:inset 0 0 0 1px var(--mb-hair)}
-  /* A swiped row slides off this tint before the delete sheet asks. */
-  .rp-cms{background:var(--mb-bad-soft)}
-  .rp-cm{display:flex;gap:10px;padding:12px 14px;border-top:1px solid var(--mb-hair);background:var(--mb-surface)}
-  .rp-cm.hid>*{opacity:.55}
-  .rp-av{flex:none;display:grid;place-items:center;width:34px;height:34px;border-radius:50%;font-size:13px;font-weight:700;color:#fff}
-  .rp-cmt{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
-  .rp-cmt>b{display:flex;align-items:center;flex-wrap:wrap;gap:6px;font-size:14px;font-weight:650;color:var(--mb-ink)}
-  .rp-cmt>b .mb-pill{height:20px}
-  .rp-cmt>p{margin:0;font-size:14.5px;line-height:1.4;color:var(--mb-ink);overflow-wrap:anywhere}
-  .rp-rep{padding:8px 10px;border-radius:12px;background:var(--mb-raised);font-size:13.5px;line-height:1.4;color:var(--mb-ink);overflow-wrap:anywhere}
-  .rp-rep b{font-weight:650}
-  .rp-cmacts{display:flex;align-items:center;gap:8px;margin-top:4px}
-  .rp-cmacts .mb-btn{padding:0 14px;font-size:13.5px}
-  .rp-del{margin-left:auto;color:var(--mb-muted)}
-  .rp-del svg{width:20px;height:20px}
-  .rp-need{font-size:12px;color:var(--c-warn)}
-  .rp-compose{display:flex;flex-direction:column;gap:6px;margin-top:4px}
-  .rp-compose small{font-size:12.5px;font-weight:650;color:var(--mb-muted)}
-  .rp-compose .mb-btn{flex:none}
-  .rp-cmpad{padding:12px 14px}
 
   /* ---- client insights sheet ---- */
   .overlay .rp-cihead{gap:12px}

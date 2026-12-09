@@ -522,7 +522,7 @@ export interface CommentAutomationInput {
  * that profile via a hosted authUrl; tokens live with Zernio, never with us.
  */
 /**
- * A bot's own Zernio key, so its posts and comment actions go out under a key
+ * A bot's own Zernio key, so its posts go out under a key
  * scoped to its clients' profiles instead of the agency's full key.
  *
  * Read from ZERNIO_API_KEY_<BOT> (ZERNIO_API_KEY_POLLY for the bot named
@@ -564,8 +564,6 @@ export interface PostComment {
   isOwner: boolean;
   likeCount: number;
   canReply: boolean;
-  canDelete: boolean;
-  canHide: boolean;
   isHidden: boolean;
   replies: PostComment[];
 }
@@ -584,8 +582,6 @@ function postComment(raw: unknown): PostComment {
     isOwner: from.isOwner === true,
     likeCount: num(c.likeCount),
     canReply: c.canReply !== false,
-    canDelete: c.canDelete === true,
-    canHide: c.canHide === true,
     isHidden: c.isHidden === true,
     replies: Array.isArray(c.replies) ? c.replies.map(postComment) : [],
   };
@@ -1375,8 +1371,8 @@ export class ZernioProvider {
   }
 
   // ---------------------------------------------------------------------------
-  // Comments on published posts. Read-through like the DM inbox: Zernio caches
-  // for up to 10 minutes and is the store, nothing is copied locally.
+  // Comments on published posts, for the keyword triggers (worker
+  // commentTriggers.ts). Read-through: Zernio caches for up to 10 minutes.
   // ---------------------------------------------------------------------------
 
   /** Posts with comments on one profile, newest first. */
@@ -1425,17 +1421,5 @@ export class ZernioProvider {
       input,
     );
     return { commentId: str(data?.data?.commentId) };
-  }
-
-  async deleteComment(postId: string, accountId: string, commentId: string): Promise<void> {
-    const query = new URLSearchParams({ accountId, commentId });
-    await this.request("DELETE", `/inbox/comments/${encodeURIComponent(postId)}?${query}`);
-  }
-
-  /** Hide (or, with hidden false, unhide) a comment. Instagram, TikTok Business and Meta only. */
-  async setCommentHidden(postId: string, commentId: string, accountId: string, hidden: boolean): Promise<void> {
-    const path = `/inbox/comments/${encodeURIComponent(postId)}/${encodeURIComponent(commentId)}/hide`;
-    if (hidden) await this.request("POST", path, { accountId });
-    else await this.request("DELETE", `${path}?${new URLSearchParams({ accountId })}`);
   }
 }

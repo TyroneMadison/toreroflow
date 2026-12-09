@@ -30,25 +30,24 @@ const reports = SECTIONS.find((s) => s.id === "reports")!;
 eq(SECTIONS.map((s) => s.id), ["overview", "create", "reports", "settings"], "four Dock tabs: Measure merged into Reports");
 eq(reports.label, "Reports", "the merged tab is called Reports");
 eq(sectionHome(reports), "analytics", "the Reports tab opens Analytics first");
-eq(reports.pages.map((p) => p.slug), ["analytics", "reports", "rollup", "monthly-report", "insights", "comments"], "the same six pages, Analytics first");
+eq(reports.pages.map((p) => p.slug), ["analytics", "reports", "monthly-report", "insights"], "four pages, Analytics first");
 const pages = SECTIONS.flatMap((s) => s.pages);
-eq(new Set(pages.map((p) => p.id)).size, 26, "all twenty-six screens (the phone More page included) are mapped once");
-eq(pages.length, 26, "no page is listed under two tabs");
+eq(new Set(pages.map((p) => p.id)).size, 24, "all twenty-four screens (the phone More page included) are mapped once");
+eq(pages.length, 24, "no page is listed under two tabs");
 eq(new Set(pages.map((p) => p.slug)).size, pages.length, "slugs are unique");
 eq(sectionOf("calendar").id, "create", "calendar lives under Create");
 eq(pageOf("overview").slug, "account-overview", "Account Overview does not collide with the section");
-eq(sectionOf("comments").id, "reports", "the comments inbox lights the Reports tab");
 eq(
   reports.pages.map((p) => sectionOf(p.id).id),
-  ["reports", "reports", "reports", "reports", "reports", "reports"],
+  ["reports", "reports", "reports", "reports"],
   "every Reports page lights the Reports tab",
 );
-eq([sectionOf("fanout").id, sectionOf("queue").id, sectionOf("rollup").id, sectionOf("templates").id], ["create", "create", "reports", "overview"], "the workflow pages sit where the mockups put them");
+eq([sectionOf("fanout").id, sectionOf("queue").id, sectionOf("templates").id], ["create", "create", "overview"], "the workflow pages sit where the mockups put them");
 eq([sectionOf("approvals").id, sectionOf("requests").id, sectionOf("failed").id, sectionOf("insights").id, sectionOf("monthly").id], ["create", "create", "overview", "reports", "reports"], "the ideas pages sit in their sections");
 
 eq(
-  [dockSection("analytics"), dockSection("reports"), dockSection("comments"), dockSection("calendar"), dockSection("dashboard")],
-  ["reports", "reports", "reports", "create", "overview"],
+  [dockSection("analytics"), dockSection("reports"), dockSection("calendar"), dockSection("dashboard")],
+  ["reports", "reports", "create", "overview"],
   "every Reports page, Analytics included, lights the one Reports tab",
 );
 

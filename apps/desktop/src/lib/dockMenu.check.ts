@@ -26,7 +26,7 @@ eq(
   ["Upload & Schedule", "Fan-out", "Upload queue", "Ready queue", "Approvals", "Studio", "Calendar", "Carousels", "Workflows", "Requests"],
   "Create menu: ten pages, Preflight and Schedule card stay deep links",
 );
-eq(menuItems("reports").map((i) => i.label), ["Analytics", "Reports", "Rollup", "Monthly report", "Insights", "Comments"], "one Reports menu, Analytics first");
+eq(menuItems("reports").map((i) => i.label), ["Analytics", "Reports", "Monthly report", "Insights"], "one Reports menu, Analytics first");
 eq(
   menuItems("settings").map((i) => i.label),
   ["General", "Connected Accounts", "Business", "Trello labels", "Updates", "Ship an update", "Operator"],
@@ -120,10 +120,10 @@ eq(defaultPlace("settings"), { screen: "settings", section: null }, "Settings op
 eq(tabTarget("create", st), defaultPlace("create"), "nothing remembered: the first page");
 
 rememberPage({ screen: "calendar", section: null }, st);
-rememberPage({ screen: "rollup", section: null }, st);
+rememberPage({ screen: "insights", section: null }, st);
 rememberPage({ screen: "settings", section: "accounts" }, st);
 eq(tabTarget("create", st), { screen: "calendar", section: null }, "Create reopens Calendar");
-eq(tabTarget("reports", st), { screen: "rollup", section: null }, "Reports reopens Rollup");
+eq(tabTarget("reports", st), { screen: "insights", section: null }, "Reports reopens Insights");
 eq(tabTarget("settings", st), { screen: "settings", section: "accounts" }, "Settings reopens Connected Accounts");
 eq(tabTarget("overview", st), defaultPlace("overview"), "a tab with nothing remembered is untouched by the others");
 
@@ -137,7 +137,7 @@ eq(tabTarget("create", st), { screen: "workflows", section: "inbox" }, "a Workfl
 rememberPage({ screen: "preflight", section: null }, st);
 eq(tabTarget("create", st), { screen: "workflows", section: "inbox" }, "a deep-link-only page is not remembered");
 eq(tabTarget("create", st, { screen: "queue", section: null }), { screen: "queue", section: null }, "on its own tab, the page you are on wins");
-eq(tabTarget("create", st, { screen: "rollup", section: null }), { screen: "workflows", section: "inbox" }, "another tab's page does not");
+eq(tabTarget("create", st, { screen: "insights", section: null }), { screen: "workflows", section: "inbox" }, "another tab's page does not");
 
 // Validated against today's routes.
 const bad = memStore();

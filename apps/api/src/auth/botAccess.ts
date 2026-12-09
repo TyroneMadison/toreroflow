@@ -66,7 +66,7 @@ const ALLOW: Rule[] = [
 /**
  * A bot's identity: its BotIdentity row when the agency has one, else the
  * default. Polly's default is the contracts POLLY (fullAccess: read, write,
- * edit, publish, comments included; Tyrone opened the whole app to her on
+ * edit, publish; Tyrone opened the whole app to her on
  * Oct 26, 2026). Every other bot defaults to fullAccess false and no scopes,
  * so it stays on the whitelist below exactly as before. A missing table
  * (migration not deployed yet) or a database error falls back to the default.
@@ -98,16 +98,8 @@ export async function resolveBotIdentity(
   }
 }
 
-/**
- * Comments: reading is open to every bot, like the rest of the read-only
- * workflow. Reply, hide and delete need the operator or a full-access bot,
- * which the route checks again so the rule lives next to the action.
- */
-ALLOW.push(
-  { method: "GET", path: new RegExp(`^/clients/${ID}/comments$`) },
-  { method: "GET", path: new RegExp(`^/clients/${ID}/comments/${ID}$`) },
-  { method: "GET", path: new RegExp(`^/clients/${ID}/instagram-limit$`) },
-);
+/** The composer's Instagram allowance: reading it is open to every bot. */
+ALLOW.push({ method: "GET", path: new RegExp(`^/clients/${ID}/instagram-limit$`) });
 
 /**
  * Templates (W5): reaching the route is open, the route then checks the

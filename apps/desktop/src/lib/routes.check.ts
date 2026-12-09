@@ -14,7 +14,7 @@ function eq(actual: unknown, expected: unknown, message: string) {
 
 // Every screen has a unique path that parses back to it.
 const screens = SECTIONS.flatMap((s) => s.pages.map((p) => p.id));
-eq(new Set(screens.map((s) => PATHS[s])).size, 26, "twenty-six screens, twenty-six paths");
+eq(new Set(screens.map((s) => PATHS[s])).size, 24, "twenty-four screens, twenty-four paths");
 for (const s of screens) eq(parseUrl(pathFor(s)).screen, s, `${PATHS[s]} round-trips to ${s}`);
 for (const { id } of SETTINGS_SECTIONS) {
   const r = parseUrl(pathFor("settings", id));
@@ -88,6 +88,5 @@ eq(parseUrl("/create/upload").draft, null, "a known create path is not a draft")
 eq(canonicalUrl("/create/new?client=c_1"), "/create/new?client=c_1", "a fix link is not rewritten");
 
 console.log("routes: all checks passed");
-
-// The comments inbox has its own address.
-eq(parseUrl("/comments").screen, "comments", "/comments opens the comments inbox");
+eq(parseUrl("/comments").screen, "dashboard", "the removed comments page opens the dashboard");
+eq(parseUrl("/rollup").screen, "dashboard", "the removed rollup page opens the dashboard");

@@ -20,7 +20,6 @@ import {
   ReportJobConfigSchema,
   resetOverride,
   resolveTarget,
-  RollupSchema,
   SunraCarouselQuoteSchema,
   SunraCarouselRequestSchema,
   SunraGenerateRequestSchema,
@@ -96,8 +95,7 @@ assert.equal(QueueItemSchema.safeParse({ id: "q", draftId: "d1", priority: "urge
 assert.equal(QueueReorderRequestSchema.safeParse({ ids: ["a", "a"] }).success, false);
 assert.ok(QueueReorderRequestSchema.parse({ ids: ["b", "a"] }));
 
-// Rollup and template.
-assert.ok(RollupSchema.parse({ videoId: "v1", rows: [{ metric: "views", youtube: 10, instagram: null, tiktok: 5, total: 15 }] }));
+// Template.
 const template = {
   id: "t1",
   scope: "brand",

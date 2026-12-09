@@ -13,9 +13,8 @@ import ReportsScreen from "./screens/ReportsScreen";
 import AccountOverviewScreen from "./screens/AccountOverviewScreen";
 import FinancialsScreen from "./screens/FinancialsScreen";
 import CarouselsScreen from "./screens/CarouselsScreen";
-import CommentsScreen from "./screens/CommentsScreen";
 import WorkflowsScreen from "./screens/WorkflowsScreen";
-import { FanoutScreen, PreflightScreen, QueueScreen, RollupScreen, TemplatesScreen } from "./screens/WorkflowScreens";
+import { FanoutScreen, PreflightScreen, QueueScreen, TemplatesScreen } from "./screens/WorkflowScreens";
 import ContractsScreen from "./screens/ContractsScreen";
 import SettingsScreen from "./screens/SettingsScreen";
 import MoreScreen from "./screens/MoreScreen";
@@ -266,16 +265,12 @@ function Shell() {
               onUploadImages={() => navigate("upload")}
             />
           )}
-          {activeScreen === "comments" && (
-            <CommentsScreen key={`comments-${selectedClientId ?? "none"}`} />
-          )}
           {activeScreen === "workflows" && (
             <WorkflowsScreen key={`workflows-${selectedClientId ?? "none"}`} />
           )}
           {activeScreen === "fanout" && <FanoutScreen key={`fanout-${selectedClientId ?? "none"}`} />}
           {activeScreen === "preflight" && <PreflightScreen key="preflight" />}
           {activeScreen === "queue" && <QueueScreen key="queue" />}
-          {activeScreen === "rollup" && <RollupScreen key={`rollup-${selectedClientId ?? "none"}`} />}
           {activeScreen === "templates" && <TemplatesScreen key="templates" />}
           {activeScreen === "contracts" && <ContractsScreen key="contracts" />}
           {activeScreen === "ready" && <ReadyQueueScreen key="ready" />}

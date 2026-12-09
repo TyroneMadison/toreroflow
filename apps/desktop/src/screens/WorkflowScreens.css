@@ -59,14 +59,6 @@ ul.wf-list.wf-card{padding:8px 20px}
 @keyframes wf-slide{from{transform:translateX(-100%)}to{transform:translateX(250%)}}
 @media (prefers-reduced-motion:reduce){.wf-prog i{animation:none;width:100%;opacity:.6}}
 
-/* W4 */
-.wf-select{min-width:220px;min-height:44px}
-.wf-scroll{overflow-x:auto}
-.wf-table{width:100%;border-collapse:collapse;color:var(--txt);font-variant-numeric:tabular-nums}
-.wf-table th,.wf-table td{padding:12px 8px;border-bottom:1px solid var(--brd-soft);text-align:left;white-space:nowrap}
-.wf-table thead th{font-weight:700}
-.wf-table tbody th{font-weight:400}
-
 /* W5 */
 .wf-group{display:flex;flex-direction:column;gap:12px}
 .wf-h3{margin:0;font-size:15px;color:var(--txt)}
@@ -95,8 +87,6 @@ ul.wf-list.wf-card{padding:8px 20px}
   .wf-qrow .wf-acts{width:100%;justify-content:flex-start;padding-left:56px}
   .wf-chk > a.btn{margin-left:32px}
   .wf-tgrid{grid-template-columns:1fr}
-  .wf-table{font-size:13px}
-  .wf-select{min-width:0;width:100%}
 }
 .wf-more summary::before{content:"▸";margin-right:8px;transition:transform var(--dur-tap,.15s)}
 .wf-more[open] summary::before{transform:rotate(90deg)}

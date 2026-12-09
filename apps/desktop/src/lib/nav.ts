@@ -11,7 +11,6 @@ export type ScreenId =
   | "calendar"
   | "analytics"
   | "reports"
-  | "comments"
   | "overview"
   | "financials"
   | "carousels"
@@ -21,7 +20,6 @@ export type ScreenId =
   | "fanout"
   | "preflight"
   | "queue"
-  | "rollup"
   | "templates"
   | "contracts"
   | "approvals"
@@ -58,10 +56,8 @@ export interface SectionDef {
 const REPORT_PAGES: PageDef[] = [
   { id: "analytics", label: "Analytics", slug: "analytics", icon: "#i-chart" },
   { id: "reports", label: "Reports", slug: "reports", icon: "#i-report" },
-  { id: "rollup", label: "Rollup", slug: "rollup", icon: "#i-layers" },
   { id: "monthly", label: "Monthly report", slug: "monthly-report", icon: "#i-cal" },
   { id: "insights", label: "Insights", slug: "insights", icon: "#i-bulb" },
-  { id: "comments", label: "Comments", slug: "comments", icon: "#i-comment" },
 ];
 
 export const SECTIONS: SectionDef[] = [
@@ -98,7 +94,7 @@ export const SECTIONS: SectionDef[] = [
     ],
   },
   // One Reports tab (Tyrone, 2026-11-27): Measure and Reports opened the same
-  // six pages, so they merged, Analytics first.
+  // pages, so they merged, Analytics first.
   { id: "reports", label: "Reports", icon: "#i-report", pages: REPORT_PAGES },
   {
     id: "settings",
