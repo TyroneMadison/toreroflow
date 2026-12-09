@@ -13,7 +13,6 @@
     "test": "tsx src/contracts.check.ts"
   },
   "dependencies": {
-    "@toreroflow/core": "workspace:*",
     "zod": "^3.25.0"
   },
   "devDependencies": {

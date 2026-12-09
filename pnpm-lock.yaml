@@ -175,9 +175,6 @@ importers:
 
   packages/contracts:
     dependencies:
-      '@toreroflow/core':
-        specifier: workspace:*
-        version: link:../core
       zod:
         specifier: ^3.25.0
         version: 3.25.76
