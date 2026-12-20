@@ -817,7 +817,11 @@ model RevenueEntry {
   updatedAt       DateTime  @updatedAt
 
   agency Agency  @relation(fields: [agencyId], references: [id])
-  client Client? @relation(fields: [clientId], references: [id])
+  /// Restrict, as the database has had it since the financials migration: a
+  /// client with money rows cannot be hard-deleted. Without it Prisma assumes
+  /// SetNull for an optional relation, which would turn a client's bills into
+  /// unlabelled rows.
+  client Client? @relation(fields: [clientId], references: [id], onDelete: Restrict)
 
   @@unique([clientId, month])
   @@index([agencyId, month])
@@ -1047,6 +1051,10 @@ model BankConnection {
 
   @@unique([agencyId, itemId])
   @@index([agencyId])
+  /// In the database since the bank_oversight migration. Nothing writes or
+  /// reads institutionId today; it is declared so the next generated migration
+  /// does not drop it.
+  @@index([agencyId, institutionId])
 }
 
 /// One account inside a linked bank.
