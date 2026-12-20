@@ -100,6 +100,9 @@
 
   /* ---- post details sheet ---- */
   .mb-pdhead{align-items:flex-start}
+  /* Details footer, Cancel | Re-upload | Save on one row at 390px: Cancel takes its own width, the other two share the rest. */
+  .modal:has(.mb-pdhead) .modal-foot .mb-btn{padding:0 10px;font-size:14.5px;white-space:nowrap}
+  .modal:has(.mb-pdhead) .modal-foot .mb-btn:first-child{flex:0 0 auto}
   .mb-pdhead .mb-thumb{width:54px;height:72px;padding:0;border:0;cursor:pointer}
   .mb-pdttl{flex:1;min-width:0}
   .overlay .mb-pdttl h3{font-size:24px}

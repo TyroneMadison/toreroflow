@@ -1,4 +1,5 @@
-import { canMove, POST_STATUS, type PostStatus, type StatusMeta } from "./postStatus";
+import { canMove, canReupload, POST_STATUS, reuploadLabel, type PostStatus, type StatusMeta } from "./postStatus";
+import type { PostTargetInfo } from "./api";
 
 /** Local so the file stays part of the app's typecheck without pulling in node types. */
 const assert = {
@@ -68,5 +69,21 @@ assert.equal(
   "scheduled,publishing,posted,failed,reminded",
   "legend order changed",
 );
+
+// Re-upload: offered on everything but a post in flight, which the server refuses.
+assert.equal(canReupload("publishing"), false, "publishing must not offer Re-upload");
+for (const status of ["scheduled", "posted", "failed", "reminded"] as const) {
+  assert.equal(canReupload(status), true, `${status} must offer Re-upload`);
+}
+// The button names what it re-uploads once there is a choice.
+const row = (id: string, platform: PostTargetInfo["platform"], accountHandle: string | null) =>
+  ({ id, platform, accountHandle }) as PostTargetInfo;
+const igA = row("a", "instagram", "dud.rents_");
+const igB = row("b", "instagram", "@dudthecarguy");
+const tt = row("c", "tiktok", "dudrents");
+assert.equal(reuploadLabel(igA, [igA]), "Re-upload", "one platform needs no name");
+assert.equal(reuploadLabel(tt, [igA, tt]), "Re-upload TikTok", "different platforms: the platform");
+assert.equal(reuploadLabel(igB, [igA, igB, tt]), "Re-upload @dudthecarguy", "two Instagrams: the account");
+assert.equal(reuploadLabel(row("d", "instagram", null), [igA, row("d", "instagram", null)]), "Re-upload Instagram", "no handle: the platform");
 
 console.log("postStatus.check.ts: all checks passed");

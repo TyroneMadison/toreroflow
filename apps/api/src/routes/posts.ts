@@ -30,9 +30,9 @@ import { getPrisma, cancelByKey, enqueue } from "@toreroflow/db";
 import { enrichFieldsFrom, ZernioProvider } from "@toreroflow/publishers";
 import { env } from "../env";
 import { requireAuth } from "../plugins/requireAuth";
-import { actingUserId } from "../auth/actingUser";
+import { actingUserId, isViewer } from "../auth/actingUser";
 import { sopReminder } from "../posts/sopReminder";
-import { publishQueue, requeueFailedTarget } from "../posts/requeue";
+import { publishQueue, requeueFailedTarget, reuploadOptions } from "../posts/requeue";
 
 /**
  * The name an operator typed for a video, or "" when they have not.
@@ -49,6 +49,19 @@ export function draftName(draft: unknown): string {
     if (typeof v === "string" && v.trim()) return v.trim();
   }
   return "";
+}
+
+/** Whether every file a post publishes is still on disk: the video, or each carousel slide. */
+async function mediaOnDisk(
+  asset: { kind: string; storageKey: string; slideKeys: unknown; sourceDeletedAt: Date | null } | null,
+): Promise<boolean> {
+  if (!asset || asset.sourceDeletedAt) return false;
+  const keys = asset.kind === "carousel" && Array.isArray(asset.slideKeys) ? (asset.slideKeys as string[]) : [asset.storageKey];
+  if (!keys.length || keys.some((k) => !k || k === "pending")) return false;
+  const found = await Promise.all(
+    keys.map((k) => fs.access(nodePath.join(env.STORAGE_DIR, k)).then(() => true, () => false)),
+  );
+  return found.every(Boolean);
 }
 
 export async function postRoutes(app: FastifyInstance): Promise<void> {
@@ -1111,6 +1124,124 @@ export async function postRoutes(app: FastifyInstance): Promise<void> {
       return { id: target.id, scheduledAt: when.toISOString(), tiktokDraft: draft };
     },
   );
+
+  /**
+   * Upload one platform of a post again, right now: the calendar's Re-upload.
+   *
+   * - Posted (or sent to the client): a new post with one target, a copy of
+   *   this one, at this moment. The original and its published record stay.
+   * - Failed: the same re-queue as Retry. It never reached the platform, so
+   *   there is no history to keep and a copy would leave a dead card behind.
+   * - Scheduled: this target moves to now and its delayed job is moved with
+   *   it, in place (one upsert on the target's key), so nothing fires later.
+   * - Publishing: refused, for the reason Retry refuses it.
+   *
+   * The app saves unsaved edits first, so whatever is stored is what goes.
+   */
+  app.post<{ Params: { id: string } }>("/posts/targets/:id/reupload", async (request, reply) => {
+    if (await isViewer(request)) return reply.status(403).send({ error: "viewers cannot re-upload posts" });
+    const target = await prisma.postTarget.findFirst({
+      where: { id: request.params.id, post: { client: { agencyId: request.user.agencyId } } },
+      include: {
+        socialAccount: { select: { handle: true, status: true, deletedAt: true } },
+        post: { include: { mediaAsset: true, client: { select: { pausedAt: true } } } },
+      },
+    });
+    if (!target) return reply.status(404).send({ error: "target not found" });
+    const inFlight = () =>
+      reply.status(409).send({
+        error: "already publishing",
+        detail: "This post is uploading right now. Wait for it to finish, then re-upload it if you still need to.",
+      });
+    // In flight at the platform: re-queueing it is how a client gets the same video twice.
+    if (target.status === "publishing") return inFlight();
+    if (target.post.client.pausedAt) {
+      return reply.status(409).send({
+        error: "uploads are paused",
+        detail: "Uploads for this brand are paused. Resume them, then re-upload.",
+      });
+    }
+    // Checked here, because the worker would only find out after three failed tries.
+    if (!(await mediaOnDisk(target.post.mediaAsset))) {
+      return reply.status(409).send({
+        error: "video unavailable",
+        detail: "The video file for this post is no longer available, so it cannot be re-uploaded.",
+      });
+    }
+
+    if (target.status === "failed") {
+      const when = await requeueFailedTarget({ id: target.id, postId: target.postId, options: target.options });
+      return { id: target.id, postId: target.postId, mode: "requeued", scheduledAt: when.toISOString() };
+    }
+
+    if (target.status === "scheduled") {
+      const when = new Date();
+      // The status is part of the write, so one that starts publishing mid-request is refused.
+      const { count } = await prisma.postTarget.updateMany({
+        where: { id: target.id, status: "scheduled" },
+        data: { scheduledAt: when },
+      });
+      if (count === 0) return inFlight();
+      await publishQueue.reschedule("publish", { targetId: target.id }, target.id, when);
+      return { id: target.id, postId: target.postId, mode: "moved", scheduledAt: when.toISOString() };
+    }
+
+    // Posted or sent to the client: a fresh copy, on the same account.
+    const account = target.socialAccount;
+    if (account.deletedAt || account.status !== "connected") {
+      return reply.status(409).send({
+        error: "account not connected",
+        detail: `@${account.handle.replace(/^@/, "")} is not connected any more, so this cannot be re-uploaded. Reconnect it in Settings, then try again.`,
+      });
+    }
+    const createdById = await actingUserId(request);
+    if (!createdById) return reply.status(401).send({ error: "unknown user" });
+    const when = new Date();
+    const copy = await prisma.$transaction(async (tx) => {
+      // Locks the original, so two clicks a second apart queue one copy, not two.
+      await tx.$queryRaw`SELECT "id" FROM "PostTarget" WHERE "id" = ${target.id} FOR UPDATE`;
+      const pending = await tx.postTarget.findFirst({
+        where: { status: { in: ["scheduled", "publishing"] }, options: { path: ["reuploadOf"], equals: target.id } },
+        select: { id: true },
+      });
+      if (pending) return null;
+      const post = await tx.post.create({
+        data: {
+          clientId: target.post.clientId,
+          mediaAssetId: target.post.mediaAssetId,
+          ideaId: target.post.ideaId,
+          createdById,
+          status: "scheduled",
+          targets: {
+            create: {
+              socialAccountId: target.socialAccountId,
+              platform: target.platform,
+              caption: target.caption,
+              hashtags: target.hashtags,
+              options: reuploadOptions(target.options, target.id) as never,
+              scheduledAt: when,
+              status: "scheduled",
+            },
+          },
+        },
+        include: { targets: true },
+      });
+      return post.targets[0]!;
+    });
+    if (!copy) {
+      return reply.status(409).send({
+        error: "already re-uploading",
+        detail: "A re-upload of this post is already on its way. It is on the calendar now.",
+      });
+    }
+    // As the schedule route queues: keyed on the new target, three tries.
+    await publishQueue.enqueue(
+      "publish",
+      { targetId: copy.id },
+      { key: copy.id, startAfter: when, retryLimit: 3, retryDelaySeconds: 30, retryBackoff: true },
+    );
+    return reply.status(201).send({ id: copy.id, postId: copy.postId, mode: "copied", scheduledAt: when.toISOString() });
+  });
 
   /**
    * Remove one scheduled target (a single platform) and its delayed job.

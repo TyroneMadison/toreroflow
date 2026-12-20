@@ -7,7 +7,7 @@ import GlassDateTime from "../components/GlassDateTime";
 import Pf from "../components/Pf";
 import { api, fileUrl, uploadAbThumb, type MediaAssetInfo, type PostTargetInfo } from "../lib/api";
 import { PF_ID, PLATFORM_LABELS } from "../lib/platforms";
-import { canMove, POST_STATUS } from "../lib/postStatus";
+import { canMove, canReupload, POST_STATUS, reuploadLabel } from "../lib/postStatus";
 import { applyBulk, bulkPlan, localValue, skippedText, withSaved, type BulkPlan, type BulkResult } from "../lib/bulkReschedule";
 import { captionLimits, explainPublishFailure, isOwnBrand, scheduleTimeError } from "@toreroflow/core";
 import LinkedInItem from "../components/LinkedInItem";
@@ -289,7 +289,9 @@ export default function PostDetailModal({
     target.platform === "youtube" && target.status === "posted" && target.remotePostId
       ? `https://studio.youtube.com/video/${target.remotePostId}/edit`
       : null;
-  const canRetry = failure !== null && failure.outlook !== "never" && !retried;
+  // Re-upload covers a failed post's Retry (the server re-queues it the same way), so the footer has one button for it.
+  const reuploadable = canReupload(target.status);
+  const reuploadText = reuploadLabel(target, platforms);
 
   // The loaded asset's thumbnail follows a cover change; the summary's does not.
   const thumb = fileUrl(asset?.thumbUrl ?? target.thumbUrl);
@@ -586,6 +588,36 @@ export default function PostDetailModal({
       setError(err instanceof Error ? err.message : "could not retry");
     } finally {
       setBusy(false);
+    }
+  };
+
+  /**
+   * Uploads the picked platform again, now. Unsaved edits go first, so the
+   * latest name, caption and title are what goes out. A posted platform gets a
+   * new post at this moment; a scheduled or failed one goes now instead. The
+   * ref stops a second click in the same instant, before the button disables.
+   */
+  const reuploadLock = useRef(false);
+  const [reuploading, setReuploading] = useState(false);
+  const reupload = async () => {
+    if (reuploadLock.current) return;
+    reuploadLock.current = true;
+    setReuploading(true);
+    setError(null);
+    try {
+      await saveAll();
+      const r = await api.post<{ scheduledAt: string }>(`/posts/targets/${target.id}/reupload`, {});
+      const at = new Date(r.scheduledAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+      toast.success(`Re-uploading now. It will show on the calendar at ${at}.`);
+      onChanged();
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "could not re-upload");
+      // Edits saved before the refusal show behind the panel.
+      onChanged();
+    } finally {
+      reuploadLock.current = false;
+      setReuploading(false);
     }
   };
 
@@ -1064,16 +1096,24 @@ export default function PostDetailModal({
             <button type="button" className="mb-btn" onClick={guardedClose}>
               {anyEditable ? "Cancel" : "Close"}
             </button>
-            {canRetry && (
-              <button type="button" className="mb-btn mb-retry" disabled={busy} onClick={() => void retry()}>
-                {busy ? "Retrying" : failure?.outlook === "later" ? "Retry anyway" : "Retry now"}
+            {reuploadable && (
+              <button
+                type="button"
+                className="mb-btn"
+                disabled={busy || reuploading}
+                aria-label={reuploadText}
+                title={failure?.advice}
+                onClick={() => void reupload()}
+                data-testid="post-details.reupload"
+              >
+                {reuploading ? "Re-uploading..." : "Re-upload"}
               </button>
             )}
             {anyEditable && (
               <button
                 type="button"
                 className="mb-btn pri"
-                disabled={!anyDirty || busy || copyError !== null || timeError !== null}
+                disabled={!anyDirty || busy || reuploading || copyError !== null || timeError !== null}
                 onClick={() => void save()}
                 data-testid="post-details.save"
               >
@@ -1162,9 +1202,11 @@ export default function PostDetailModal({
     );
   }
 
+  const footButtons = [editable, true, failure?.tiktokDailyCap && !retried, reuploadable, anyEditable].filter(Boolean).length;
   return (
     <>
-    <Modal maxWidth={multi ? 600 : 520} onClose={onClose}>
+    {/* Wider when the footer carries four buttons, so it stays one row. */}
+    <Modal maxWidth={footButtons >= 4 ? 660 : multi ? 600 : 520} onClose={onClose}>
       <div className="modal-head">
         <div>
           <h3>{target.assetName}</h3>
@@ -1484,12 +1526,14 @@ export default function PostDetailModal({
         {error && <div className="autherr">{error}</div>}
       </div>
 
-      <div className="modal-foot">
+      <div className="modal-foot pdfoot">
         {editable && (
           <button
             className={`btn ${confirmDelete ? "danger" : "ghost"}`}
             style={{ marginRight: "auto" }}
-            disabled={busy}
+            disabled={busy || reuploading}
+            // Beside Re-upload the label is one word; the platform is in the highlighted row and here.
+            title={multi ? `Remove ${PLATFORM_LABELS[target.platform]} from the schedule. The other platforms stay.` : "Remove from schedule"}
             onClick={() => {
               if (confirmDelete) void remove();
               else {
@@ -1505,9 +1549,7 @@ export default function PostDetailModal({
               ? "Removing…"
               : confirmDelete
                 ? "Remove for sure?"
-                : multi
-                  ? `Remove ${PLATFORM_LABELS[target.platform]}`
-                  : "Remove from schedule"}
+                : "Remove"}
           </button>
         )}
         <button className="btn ghost" onClick={onClose}>
@@ -1523,12 +1565,19 @@ export default function PostDetailModal({
             {busy ? "Sending…" : "Send to TikTok inbox"}
           </button>
         )}
-        {canRetry && (
-          <button className="btn" disabled={busy} onClick={() => void retry()}>
+        {/* Out of the way while "Remove for sure?" asks, which needs the room. */}
+        {reuploadable && !confirmDelete && (
+          <button
+            className="btn ghost"
+            disabled={busy || reuploading}
+            title={failure?.advice ?? `${reuploadText}, right now. Unsaved edits are saved first.`}
+            onClick={() => void reupload()}
+            data-testid="post-details.reupload"
+          >
             <svg>
-              <use href="#i-check" />
+              <use href="#i-upload" />
             </svg>{" "}
-            {busy ? "Retrying…" : failure?.outlook === "later" ? "Retry anyway" : "Retry now"}
+            <span className="pdreup-t">{reuploading ? "Re-uploading..." : reuploadText}</span>
           </button>
         )}
         {anyEditable && (
@@ -1536,7 +1585,7 @@ export default function PostDetailModal({
             className="btn"
             // A stale time only blocks saving the time; a caption-only edit
             // on a post whose slot is about to fire must still go through.
-            disabled={!anyDirty || busy || copyError !== null || timeError !== null}
+            disabled={!anyDirty || busy || reuploading || copyError !== null || timeError !== null}
             title={copyError ?? timeError ?? undefined}
             onClick={() => void save()}
           >

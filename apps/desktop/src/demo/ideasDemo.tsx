@@ -77,8 +77,29 @@ const target = (id: string, postId: string, assetName: string, platform: string,
   remotePostId: null,
   remoteUrl: null,
   assetName,
+  // The rest of a calendar row, so the post details panel opens on any of them.
+  accountHandle: null as string | null,
+  trial: false,
+  caption: null as string | null,
+  hashtags: [] as string[],
+  youtubeTitle: null,
+  mediaAssetId: null as string | null,
+  queueDismissed: false,
+  thumbUrl: null,
+  assetKind: "video",
+  slideCount: 0,
+});
+// One trial reel on two Instagram accounts, both posted three hours ago.
+const rs5 = (id: string, accountHandle: string) => ({
+  ...target(id, "prs5", "RS5 Speeding Deposit - Viral Trial v1.mp4", "instagram", "posted", -3 * 3600_000),
+  accountHandle,
+  trial: true,
+  caption: "Put down a speeding deposit and see what happens next.",
+  mediaAssetId: "v1",
 });
 const POSTS = [
+  rs5("rs5a", "dud.rents_"),
+  rs5("rs5b", "dudthecarguy"),
   target("t1", "p1", "2021 M3 Competition", "instagram", "posted", -2 * DAY),
   target("t2", "p2", "Urus walkaround", "tiktok", "posted", -5 * DAY),
   target("t3", "p3", "Price drop Friday", "instagram", "failed", -1 * DAY),
@@ -140,6 +161,22 @@ function route(path: string, method: string): Response | null {
       ],
     });
   if (/^\/failed-posts\/[^/]+\/retry$/.test(path)) return json({ outcome: "already_live" });
+  // Re-upload, as the API answers it: a posted platform gets a new post now, anything else goes now.
+  const reup = /^\/posts\/targets\/([^/]+)\/reupload$/.exec(path)?.[1];
+  if (reup && method === "POST") {
+    const t = POSTS.find((p) => p.id === reup);
+    if (!t) return json({ error: "target not found" }, 404);
+    if (t.status === "publishing") return json({ error: "already publishing", detail: "This post is uploading right now. Wait for it to finish, then re-upload it if you still need to." }, 409);
+    const at = iso(0);
+    if (t.status === "posted" || t.status === "reminded") {
+      const copy = { ...t, id: `${t.id}-re${POSTS.length}`, postId: `${t.postId}-re${POSTS.length}`, status: "scheduled", scheduledAt: at, publishedAt: null };
+      POSTS.push(copy);
+      return json({ id: copy.id, postId: copy.postId, mode: "copied", scheduledAt: at }, 201);
+    }
+    const mode = t.status === "failed" ? "requeued" : "moved";
+    Object.assign(t, { status: "scheduled", scheduledAt: at, error: null });
+    return json({ id: t.id, postId: t.postId, mode, scheduledAt: at });
+  }
   if (/^\/failed-posts\/[^/]+\/dismiss$/.test(path)) return json({ dismissed: 1 });
   if (path === "/failed-posts/dismiss") return json({ dismissed: 2 });
   if (/^\/brands\/[^/]+\/x-posted$/.test(path)) return json({ dates: [...xPosted] });

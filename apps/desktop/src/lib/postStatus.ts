@@ -1,3 +1,4 @@
+import { PLATFORM_LABELS } from "@toreroflow/core";
 import type { PostTargetInfo } from "./api";
 
 export type PostStatus = PostTargetInfo["status"];
@@ -65,4 +66,25 @@ export const POST_STATUS: Record<PostStatus, StatusMeta> = {
 /** The one drag rule. Every caller routes through this. */
 export function canMove(status: PostStatus): boolean {
   return POST_STATUS[status].movable;
+}
+
+/**
+ * Re-upload is offered on anything not in flight at the platform. The server
+ * refuses "publishing" for the reason Retry does: a second upload while the
+ * first is still going is how a client gets the same video twice.
+ */
+export function canReupload(status: PostStatus): boolean {
+  return status !== "publishing";
+}
+
+/**
+ * The Re-upload button's words. With several platforms it names the one it
+ * re-uploads, by account when two rows share a platform.
+ */
+export function reuploadLabel(target: PostTargetInfo, platforms: PostTargetInfo[]): string {
+  if (platforms.length < 2) return "Re-upload";
+  const twin = platforms.some((t) => t.id !== target.id && t.platform === target.platform);
+  return twin && target.accountHandle
+    ? `Re-upload @${target.accountHandle.replace(/^@/, "")}`
+    : `Re-upload ${PLATFORM_LABELS[target.platform]}`;
 }
