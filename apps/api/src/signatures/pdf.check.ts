@@ -39,10 +39,13 @@ const fields: StampField[] = [
   { type: "text", page: 99, x: 0.1, y: 0.3, width: 0.2, height: 0.04, value: "off the end" },
 ];
 
+// Hashed before the stamp, not against a second blankPdf(): pdf-lib writes the
+// creation time to the second, so a new document made a tick later differs.
+const sourceHash = sha256(source);
 const stamped = await stampFields(source, fields);
 assert.ok(stamped.byteLength > 0, "produces a document");
 assert.notEqual(sha256(stamped), sha256(source), "stamping changes the bytes");
-assert.equal(sha256(source), sha256(await blankPdf(2)), "the source buffer was not modified in place");
+assert.equal(sha256(source), sourceHash, "the source buffer was not modified in place");
 const stampedInfo = await readPdf(stamped);
 assert.equal(stampedInfo.pageCount, 2, "stamping adds no pages");
 
