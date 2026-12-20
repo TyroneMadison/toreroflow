@@ -73,3 +73,14 @@ export function stripFor(s: Strip, day: Date): { strip: Strip; shift: number | n
   if (days > MAX_DAYS) return { strip: want, shift: null };
   return { strip: { start, days }, shift: daysBetween(start, s.start) };
 }
+
+/**
+ * Phone: the chosen day once the strip is scrolled. Kept while it is on
+ * screen, otherwise the same weekday in the days now showing, the way the
+ * old swipe moved a week at a time.
+ */
+export function followDay(day: Date, first: Date, count: number): Date {
+  const off = daysBetween(first, day);
+  if (off >= 0 && off < count) return day;
+  return addDays(first, Math.min(count - 1, ((off % 7) + 7) % 7));
+}

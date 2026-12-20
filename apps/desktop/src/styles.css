@@ -583,7 +583,10 @@
 .hol{display:flex;align-items:center;gap:5px;justify-content:center;font-size:10px;color:var(--txt-3);opacity:.85;padding:3px 4px 0;text-align:center}
 .hol img{width:14px;height:14px;flex:0 0 auto}
 /* Week: one strip of days across weeks, seven to the width, scrolled sideways. */
-.cal.calwk{display:block;padding:16px 12px 8px}
+.cal.calwk{display:block;padding:16px 12px 8px;cursor:grab;user-select:none}
+/* Click and drag the week to move around it (CalendarScreen panStart). */
+.cal.calwk img{-webkit-user-drag:none}
+.cal.calwk.panning,.cal.calwk.panning *{cursor:grabbing}
 .calstrip{display:flex;overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain;padding-bottom:8px}
 .calstrip::-webkit-scrollbar{height:6px}
 .calstrip::-webkit-scrollbar-thumb{background:var(--glass-3);border-radius:6px}

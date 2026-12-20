@@ -11,7 +11,14 @@
   .mb-upl.paused{background:var(--mb-paused-soft);color:var(--c-paused)}
 
   /* week strip and month grid */
-  .mcal-strip{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px}
+  /* The week strip scrolls sideways across weeks, seven days to the width,
+     settling on whole days. The transparent border is the gap between days,
+     kept inside each day so seven always fit exactly. */
+  .mcal-strip{display:flex;overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch;
+    touch-action:pan-x pan-y;scroll-snap-type:x mandatory;scrollbar-width:none;user-select:none;-webkit-user-select:none}
+  .mcal-strip::-webkit-scrollbar{display:none}
+  .mcal-strip .mcal-day{flex:0 0 calc(100% / 7);scroll-snap-align:start;border:2px solid transparent;background-clip:padding-box}
+  .mcal-strip.panning{scroll-snap-type:none;cursor:grabbing}
   .mcal-day{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;min-width:0;min-height:64px;padding:7px 0 6px;
     border:0;border-radius:15px;background:none;color:var(--mb-ink);font:inherit;cursor:pointer}
   .mcal-day small{font-size:11px;font-weight:700;color:var(--mb-muted)}

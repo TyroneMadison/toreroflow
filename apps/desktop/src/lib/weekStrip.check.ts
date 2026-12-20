@@ -1,4 +1,4 @@
-import { addDays, daysBetween, EDGE, growStrip, mondayOf, stripAround, stripFor } from "./weekStrip";
+import { addDays, daysBetween, EDGE, followDay, growStrip, mondayOf, stripAround, stripFor } from "./weekStrip";
 
 /** Local so the file stays part of the app's typecheck without pulling in node types. */
 const assert = {
@@ -42,5 +42,13 @@ assert.equal(back.strip.days, 56, "and keeps the rest");
 const far = stripFor(s, new Date(2027, 11, 1))!;
 assert.equal(far.shift, null, "a year away starts afresh");
 assert.equal(far.strip.days, 49, "with a fresh seven weeks");
+
+// Phone: the chosen day follows the strip, keeping its weekday.
+const wed = new Date(2026, 11, 16);
+assert.equal(day(followDay(wed, new Date(2026, 11, 14), 7)), day(wed), "on screen: kept");
+assert.equal(day(followDay(wed, new Date(2026, 11, 21), 7)), day(new Date(2026, 11, 23)), "a week on: next Wednesday");
+assert.equal(day(followDay(wed, new Date(2026, 11, 18), 7)), day(new Date(2026, 11, 23)), "mid-week start: the Wednesday showing");
+assert.equal(day(followDay(wed, new Date(2026, 10, 30), 7)), day(new Date(2026, 11, 2)), "two weeks back");
+assert.equal(day(followDay(wed, new Date(2027, 0, 4), 7)), day(new Date(2027, 0, 6)), "across the new year");
 
 console.log("weekStrip.check: ok");

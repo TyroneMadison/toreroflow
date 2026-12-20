@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type DragEvent as RDragEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type DragEvent as RDragEvent, type MouseEvent as RMouseEvent, type PointerEvent as RPointerEvent } from "react";
 import BestTimes from "../components/BestTimes";
 import { useToast } from "../components/Toasts";
 import { api, fileUrl, type ClientPost, type PostTargetInfo } from "../lib/api";
@@ -26,7 +26,8 @@ import { dayKey, isOwnBrand, xPostedLabel } from "../lib/xPosted";
 import SwipeRow from "../components/mobile/SwipeRow";
 import ConfirmSheet from "../components/mobile/ConfirmSheet";
 import { usePullToRefresh } from "../components/analytics/phoneBits";
-import { addDays, daysBetween, growStrip, mondayOf, startOfDay, stripAround, stripFor, type Strip } from "../lib/weekStrip";
+import { addDays, daysBetween, followDay, growStrip, mondayOf, startOfDay, stripAround, stripFor, type Strip } from "../lib/weekStrip";
+import { panStep, scrollParentY, startsPan, type Pan } from "../lib/calendarPan";
 
 interface CalendarScreenProps {
   onNewPost(): void;
@@ -131,11 +132,11 @@ export default function CalendarScreen({ onNewPost }: CalendarScreenProps) {
   }, [selectedClient]);
 
   /*
-   * Desktop week view: one strip of days scrolled sideways across weeks.
-   * `strip` is what is loaded, `vis` the days on screen, which drive the
-   * label and the count. The phone keeps its own one-week strip.
+   * Week view: one strip of days scrolled sideways across weeks, seven to
+   * the width, columns on desktop and day buttons on phones. `strip` is what
+   * is loaded, `vis` the days on screen, which drive the label and the count.
    */
-  const stripView = view === "week" && !isPhone;
+  const stripView = view === "week";
   const stripRef = useRef<HTMLDivElement>(null);
   const [strip, setStrip] = useState<Strip>(() => stripAround(anchor));
   const [vis, setVis] = useState(() => ({ start: mondayOf(anchor).getTime(), count: 7 }));
@@ -150,11 +151,6 @@ export default function CalendarScreen({ onNewPost }: CalendarScreenProps) {
   } else if (stripView) {
     rangeStart = new Date(strip.start);
     rangeEnd = addDays(strip.start, strip.days - 1);
-    rangeEnd.setHours(23, 59, 59, 999);
-  } else if (view === "week") {
-    rangeStart = mondayOf(anchor);
-    rangeEnd = new Date(rangeStart);
-    rangeEnd.setDate(rangeStart.getDate() + 6);
     rangeEnd.setHours(23, 59, 59, 999);
   } else {
     rangeStart = new Date(anchor.getFullYear(), anchor.getMonth(), 1);
@@ -399,7 +395,7 @@ export default function CalendarScreen({ onNewPost }: CalendarScreenProps) {
     }
     syncStrip();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [strip, stripOn]);
+  }, [strip, stripOn, isPhone]);
 
   /** The latest first day on screen, for the resize observer below. */
   const visStartRef = useRef(vis.start);
@@ -427,11 +423,25 @@ export default function CalendarScreen({ onNewPost }: CalendarScreenProps) {
       el.scrollBy({ left: e.deltaMode === 1 ? e.deltaY * 40 : e.deltaY, behavior: "smooth" });
     };
     el.addEventListener("wheel", onWheel, { passive: false });
+    // The menu after a right-button pan, wherever the button came up.
+    const onMenu = (e: MouseEvent) => {
+      if (performance.now() < menuBlockUntil.current) e.preventDefault();
+    };
+    window.addEventListener("contextmenu", onMenu, true);
     return () => {
       ro.disconnect();
       el.removeEventListener("wheel", onWheel);
+      window.removeEventListener("contextmenu", onMenu, true);
     };
-  }, [stripOn]);
+  }, [stripOn, isPhone]);
+
+  // Phone: the chosen day, whose posts list below the strip, follows the
+  // days on screen once a scroll settles.
+  useEffect(() => {
+    if (!isPhone || !stripOn) return;
+    const t = setTimeout(() => setAnchor((a) => followDay(a, new Date(vis.start), vis.count)), 200);
+    return () => clearTimeout(t);
+  }, [isPhone, stripOn, vis.start, vis.count]);
 
   /*
    * Dragging a card to either edge of the strip scrolls the days under it,
@@ -474,6 +484,60 @@ export default function CalendarScreen({ onNewPost }: CalendarScreenProps) {
     autoV.current = 0;
   };
 
+  /*
+   * Drag the calendar itself to move around it (lib/calendarPan): the right
+   * button from anywhere, cards included, the left from empty space, since
+   * on a card it moves the post. Sideways through the days and up and down
+   * the page. Touch and pen scroll natively.
+   */
+  const pan = useRef<(Pan & { right: boolean; page: Element | null }) | null>(null);
+  const panned = useRef(false);
+  const menuBlockUntil = useRef(0);
+  const panStart = (e: RPointerEvent<HTMLElement>) => {
+    panned.current = false;
+    const el = stripRef.current;
+    if (!el || !startsPan(e.pointerType, e.button, e.target as Element)) return;
+    // The strip's own scrollbar drags the native way.
+    const r = el.getBoundingClientRect();
+    if (e.button === 0 && e.clientY >= r.top + el.clientTop + el.clientHeight && e.clientY <= r.bottom) return;
+    pan.current = { x: e.clientX, y: e.clientY, moved: false, right: e.button === 2, page: scrollParentY(el) };
+  };
+  const panMove = (e: RPointerEvent<HTMLElement>) => {
+    const p = pan.current;
+    const el = stripRef.current;
+    if (!p || !el) return;
+    const started = p.moved;
+    const step = panStep(p, e.clientX, e.clientY);
+    if (!step) return;
+    if (!started) {
+      e.currentTarget.setPointerCapture(e.pointerId);
+      e.currentTarget.classList.add("panning");
+    }
+    el.scrollLeft += step.left;
+    if (p.page) p.page.scrollTop += step.top;
+  };
+  const panEnd = (e: RPointerEvent<HTMLElement>) => {
+    const p = pan.current;
+    pan.current = null;
+    panned.current = !!p?.moved && !p.right;
+    if (p?.moved && p.right) menuBlockUntil.current = performance.now() + 600;
+    e.currentTarget.classList.remove("panning");
+  };
+  const panProps = {
+    onPointerDown: panStart,
+    onPointerMove: panMove,
+    onPointerUp: panEnd,
+    onPointerCancel: panEnd,
+    // The release after a drag is not a click on whatever it ended over.
+    onClickCapture: (e: RMouseEvent) => {
+      if (!panned.current) return;
+      panned.current = false;
+      e.stopPropagation();
+    },
+    // The right button pans here, so the strip has no context menu of its own.
+    onContextMenu: (e: RMouseEvent) => e.preventDefault(),
+  };
+
   const goToday = () => {
     const now = startOfDay(new Date());
     setAnchor(now);
@@ -503,7 +567,6 @@ export default function CalendarScreen({ onNewPost }: CalendarScreenProps) {
     setAnchor((prev) => {
       const next = new Date(prev);
       if (view === "day") next.setDate(next.getDate() + dir);
-      else if (view === "week") next.setDate(next.getDate() + dir * 7);
       else next.setMonth(next.getMonth() + dir);
       return startOfDay(next);
     });
@@ -536,9 +599,7 @@ export default function CalendarScreen({ onNewPost }: CalendarScreenProps) {
           year: "numeric",
         })
       : view === "week"
-        ? stripView
-          ? spanLabel(visFrom, visTo)
-          : spanLabel(rangeStart, rangeEnd)
+        ? spanLabel(visFrom, visTo)
         : `${MONTHS[anchor.getMonth()]} ${anchor.getFullYear()}`;
 
   const holidayRow = (day: Date, compact = false) => {
@@ -718,11 +779,6 @@ export default function CalendarScreen({ onNewPost }: CalendarScreenProps) {
     // times spelled out and a red strip with Retry right there when a
     // platform failed, "Add a post on <day>" at the end of the list, and a
     // colour key. Long-press a card to move it or open it.
-    const strip = DOW.map((_, i) => {
-      const d = mondayOf(anchor);
-      d.setDate(d.getDate() + i);
-      return d;
-    });
     const dayGroups = (day: Date) => {
       const from = startOfDay(day);
       const to = new Date(from);
@@ -772,11 +828,11 @@ export default function CalendarScreen({ onNewPost }: CalendarScreenProps) {
         </button>
       );
     };
-    const rangeGroups = groups;
+    // Week speaks for the days on screen, month for the whole month.
+    const rangeGroups = view === "week" ? groupByPost(targets, { from: visFrom, to: visTo }) : groups;
     // A week with nothing in it gets one empty card and a pointer to the next busy week.
     const weekEmpty = view === "week" && rangeGroups.length === 0;
-    const nextFrom = startOfDay(strip[0]!);
-    nextFrom.setDate(nextFrom.getDate() + 7);
+    const nextFrom = addDays(visFrom, vis.count);
     const nextTo = new Date(nextFrom);
     nextTo.setDate(nextTo.getDate() + 6);
     nextTo.setHours(23, 59, 59, 999);
@@ -861,7 +917,11 @@ reconnect ? (
         <div className="mb-head">
           <div>
             <div className="mb-eyebrow">Calendar</div>
-            <h1 className="mb-h1">{view === "day" ? anchor.toLocaleDateString("en-US", { month: "short", day: "numeric" }) : MONTHS[anchor.getMonth()]}</h1>
+            <h1 className="mb-h1">
+              {view === "day"
+                ? anchor.toLocaleDateString("en-US", { month: "short", day: "numeric" })
+                : MONTHS[(view === "week" ? addDays(visFrom, Math.floor(vis.count / 2)) : anchor).getMonth()]}
+            </h1>
           </div>
           <div className="mb-hnav">
             <button type="button" className="mb-ib" aria-label={`Previous ${view}`} onClick={() => step(-1)}>
@@ -879,12 +939,12 @@ reconnect ? (
         <div className="mb-calctl">
           <div className="mcal-views" role="tablist" aria-label="Calendar view">
             {(["day", "week", "month"] as CalView[]).map((v) => (
-              <button key={v} type="button" role="tab" aria-selected={view === v} className={view === v ? "on" : undefined} onClick={() => setView(v)}>
+              <button key={v} type="button" role="tab" aria-selected={view === v} className={view === v ? "on" : undefined} onClick={() => changeView(v)}>
                 {v[0]!.toUpperCase() + v.slice(1)}
               </button>
             ))}
           </div>
-          <button type="button" className="mb-chip out" onClick={() => setAnchor(startOfDay(new Date()))}>
+          <button type="button" className="mb-chip out" onClick={goToday}>
             Today
           </button>
           {selectedClient && (
@@ -947,19 +1007,14 @@ reconnect ? (
           <>
             {view === "week" && (
               <>
-                <div
-                  className="mcal-strip"
-                  onPointerDown={(e) => (swipeX.current = e.clientX)}
-                  onPointerUp={(e) => {
-                    if (swipeX.current != null) onSwipe(e.clientX - swipeX.current);
-                    swipeX.current = null;
-                  }}
-                  style={{ touchAction: "pan-y" }}
-                >
-                  {strip.map((d, i) => dayButton(d, i, DOW[i]![0]))}
+                {/* Scrolls sideways across weeks like the desktop strip; the 1st of a month reads "Jan". */}
+                <div className="mcal-strip" ref={stripRef} onScroll={syncStrip} data-testid="calendar.strip" {...panProps}>
+                  {stripDays.map((d) =>
+                    dayButton(d, d.toDateString(), d.getDate() === 1 ? MONTHS[d.getMonth()]!.slice(0, 3) : DOW[(d.getDay() + 6) % 7]![0]),
+                  )}
                 </div>
                 <div className="mb-weekline">
-                  <span>Week of {MONTHS[strip[0]!.getMonth()]!.slice(0, 3)} {strip[0]!.getDate()}</span>
+                  <span>{spanLabel(visFrom, visTo)}</span>
                   <span>
                     {rangeGroups.length} {rangeGroups.length === 1 ? "post" : "posts"}
                     {failedInRange.length ? `, ${failedInRange.length} failed` : ""}
@@ -1033,7 +1088,14 @@ reconnect ? (
                     <span className="mb-lab">
                       Next week has {nextWeek.length} {nextWeek.length === 1 ? "post" : "posts"}
                     </span>
-                    <button type="button" className="mb-btn text" onClick={() => setAnchor(startOfDay(nextFrom))}>
+                    <button
+                      type="button"
+                      className="mb-btn text"
+                      onClick={() => {
+                        setAnchor(nextFrom);
+                        jumpTo(nextFrom);
+                      }}
+                    >
                       Go to {MONTHS[nextFrom.getMonth()]!.slice(0, 3)} {nextFrom.getDate()}
                     </button>
                   </div>
@@ -1144,7 +1206,7 @@ reconnect ? (
                   onClick={() => {
                     const g = menuFor;
                     setMenuFor(null);
-                    if (view === "day") setView("week");
+                    if (view === "day") changeView("week");
                     setMoving(g);
                   }}
                 >
@@ -1341,6 +1403,7 @@ reconnect ? (
             }}
             onDrop={stopEdgeScroll}
             onDragEnd={stopEdgeScroll}
+            {...panProps}
           >
             <div className="calstrip" ref={stripRef} onScroll={syncStrip} data-testid="calendar.strip">
               {stripDays.map((day) => {
@@ -1456,7 +1519,8 @@ reconnect ? (
           has posted, red if it failed. Click a card to see and change each platform's own time,
           or drag it to move all its scheduled platforms to another day. Anything already posted
           or going out now is locked. Holidays appear as reminders across all views. In Week,
-          scroll sideways (or hold Shift and use the wheel) to move through the weeks, and drag a
+          scroll sideways (or hold Shift and use the wheel), or drag the calendar with the right
+          mouse button anywhere or the left on an empty spot, to move through the weeks. Drag a
           card to either edge to carry it into another week.
         </div>
       </div>
