@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type DragEvent as RDragEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type DragEvent as RDragEvent } from "react";
 import BestTimes from "../components/BestTimes";
 import { useToast } from "../components/Toasts";
 import { api, fileUrl, type ClientPost, type PostTargetInfo } from "../lib/api";
@@ -26,6 +26,7 @@ import { dayKey, isOwnBrand, xPostedLabel } from "../lib/xPosted";
 import SwipeRow from "../components/mobile/SwipeRow";
 import ConfirmSheet from "../components/mobile/ConfirmSheet";
 import { usePullToRefresh } from "../components/analytics/phoneBits";
+import { addDays, daysBetween, growStrip, mondayOf, startOfDay, stripAround, stripFor, type Strip } from "../lib/weekStrip";
 
 interface CalendarScreenProps {
   onNewPost(): void;
@@ -45,17 +46,13 @@ const platformList = (ts: PostTargetInfo[]) => {
   return names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : (names[0] ?? "");
 };
 
-const startOfDay = (d: Date): Date => {
-  const x = new Date(d);
-  x.setHours(0, 0, 0, 0);
-  return x;
-};
+/** "Dec 18 to Dec 24, 2026". */
+const spanLabel = (from: Date, to: Date) =>
+  `${MONTHS[from.getMonth()]!.slice(0, 3)} ${from.getDate()} to ${MONTHS[to.getMonth()]!.slice(0, 3)} ${to.getDate()}, ${to.getFullYear()}`;
 
-const mondayOf = (d: Date): Date => {
-  const x = startOfDay(d);
-  x.setDate(x.getDate() - ((x.getDay() + 6) % 7));
-  return x;
-};
+/** One day column of the week strip. Measured, since it is a seventh of the width with a floor. */
+const colWidth = (el: HTMLElement) =>
+  (el.firstElementChild as HTMLElement | null)?.getBoundingClientRect().width || el.clientWidth / 7;
 
 /** Simple Icons' X mark. */
 const X_LOGO =
@@ -133,12 +130,26 @@ export default function CalendarScreen({ onNewPost }: CalendarScreenProps) {
     };
   }, [selectedClient]);
 
-  // Visible range per view.
+  /*
+   * Desktop week view: one strip of days scrolled sideways across weeks.
+   * `strip` is what is loaded, `vis` the days on screen, which drive the
+   * label and the count. The phone keeps its own one-week strip.
+   */
+  const stripView = view === "week" && !isPhone;
+  const stripRef = useRef<HTMLDivElement>(null);
+  const [strip, setStrip] = useState<Strip>(() => stripAround(anchor));
+  const [vis, setVis] = useState(() => ({ start: mondayOf(anchor).getTime(), count: 7 }));
+
+  // Loaded range per view.
   let rangeStart: Date;
   let rangeEnd: Date;
   if (view === "day") {
     rangeStart = startOfDay(anchor);
     rangeEnd = new Date(rangeStart);
+    rangeEnd.setHours(23, 59, 59, 999);
+  } else if (stripView) {
+    rangeStart = new Date(strip.start);
+    rangeEnd = addDays(strip.start, strip.days - 1);
     rangeEnd.setHours(23, 59, 59, 999);
   } else if (view === "week") {
     rangeStart = mondayOf(anchor);
@@ -150,29 +161,32 @@ export default function CalendarScreen({ onNewPost }: CalendarScreenProps) {
     rangeEnd = new Date(anchor.getFullYear(), anchor.getMonth() + 1, 0, 23, 59, 59, 999);
   }
 
+  const fromIso = rangeStart.toISOString();
+  const toIso = rangeEnd.toISOString();
+  const loadSeq = useRef(0);
   const load = useCallback(
     async (opts?: { announce?: boolean }) => {
       if (!selectedClient) {
         setTargets([]);
         return;
       }
+      // Scrolling grows the range in quick steps, so an older, slower answer
+      // must not land on top of a newer one.
+      const seq = ++loadSeq.current;
       try {
-        setTargets(
-          await api.get<PostTargetInfo[]>(
-            `/clients/${selectedClient.id}/posts?from=${rangeStart.toISOString()}&to=${rangeEnd.toISOString()}`,
-          ),
-        );
+        const rows = await api.get<PostTargetInfo[]>(`/clients/${selectedClient.id}/posts?from=${fromIso}&to=${toIso}`);
+        if (seq !== loadSeq.current) return;
+        setTargets(rows);
         setLoaded(true);
         setLoadError(false);
       } catch {
         // Polls stay silent: the rows on screen are this brand's own. The
         // first load of a mount or a range change is operator-initiated, so
         // that failure shows as the screen's error state.
-        if (opts?.announce) setLoadError(true);
+        if (opts?.announce && seq === loadSeq.current) setLoadError(true);
       }
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [selectedClient, view, anchor.getTime()],
+    [selectedClient, fromIso, toIso],
   );
 
   // Pull down at the top of the phone calendar to load the range again.
@@ -195,8 +209,12 @@ export default function CalendarScreen({ onNewPost }: CalendarScreenProps) {
   const fromKey = dayKey(rangeStart);
   const toKey = dayKey(rangeEnd);
   useEffect(() => {
-    setXPosted(new Set());
-    if (!selectedClient || !ownBrand) return;
+    // Not cleared when the range grows: the ticks are dated, so the ones on
+    // screen stay true while the wider range loads.
+    if (!selectedClient || !ownBrand) {
+      setXPosted(new Set());
+      return;
+    }
     let cancelled = false;
     api
       .get<{ dates: string[] }>(`/brands/${selectedClient.id}/x-posted?from=${fromKey}&to=${toKey}`)
@@ -230,16 +248,23 @@ export default function CalendarScreen({ onNewPost }: CalendarScreenProps) {
   };
   const xCheck = (day: Date) =>
     ownBrand ? <XPostedCheck day={day} checked={xPosted.has(dayKey(day))} onToggle={() => void toggleX(day)} /> : null;
-  /** The date, with the X tick beside it on the own brand only. */
-  const dnum = (day: Date) =>
-    ownBrand ? (
+  /** The date, "Jan 1" on the first of a month so the strip reads across months, with the X tick on the own brand only. */
+  const dnum = (day: Date) => {
+    const num = (
+      <div className="dnum">
+        {day.getDate() === 1 && <span className="dmon">{MONTHS[day.getMonth()]!.slice(0, 3)}</span>}
+        {day.getDate()}
+      </div>
+    );
+    return ownBrand ? (
       <div className="dnumrow">
-        <div className="dnum">{day.getDate()}</div>
+        {num}
         {xCheck(day)}
       </div>
     ) : (
-      <div className="dnum">{day.getDate()}</div>
+      num
     );
+  };
 
   const state = !selectedClient ? "empty" : loadError ? "error" : loaded ? "ready" : "loading";
 
@@ -307,7 +332,174 @@ export default function CalendarScreen({ onNewPost }: CalendarScreenProps) {
     return () => clearInterval(t);
   }, [load]);
 
+  /* ---- the week strip's scrolling ---- */
+
+  /** Work for the next layout: days just added on the front, and a day to bring to the left edge. */
+  const shiftRef = useRef(0);
+  const jumpRef = useRef<{ day: Date; smooth: boolean } | null>(null);
+  const placedRef = useRef<HTMLDivElement | null>(null);
+  const stripOn = state === "ready" && stripView;
+
+  /** Reads which days are on screen, and loads two more weeks when either end comes near. */
+  const syncStrip = () => {
+    const el = stripRef.current;
+    if (!el) return;
+    const w = colWidth(el);
+    const first = Math.round(el.scrollLeft / w);
+    const count = Math.max(1, Math.round(el.clientWidth / w));
+    const start = addDays(strip.start, first).getTime();
+    setVis((v) => (v.start === start && v.count === count ? v : { start, count }));
+    // One top-up at a time: a second one before the first is painted would shift the view twice.
+    if (shiftRef.current) return;
+    const grown = growStrip(strip, first, count);
+    if (grown) {
+      shiftRef.current = grown.shift;
+      setStrip(grown.strip);
+    }
+  };
+
+  /** Brings `day` to the left edge: a glide when it is loaded or near, a jump to a fresh strip when far. */
+  const jumpTo = (day: Date) => {
+    const next = stripFor(strip, day);
+    const el = stripRef.current;
+    if (!next) {
+      el?.scrollTo({ left: daysBetween(strip.start, day) * colWidth(el), behavior: "smooth" });
+      return;
+    }
+    shiftRef.current = next.shift ?? 0;
+    jumpRef.current = { day, smooth: next.shift !== null };
+    setStrip(next.strip);
+  };
+
+  /*
+   * Before paint, so nothing on screen moves: days added on the front push
+   * the scroll position right by exactly their width, then any pending jump.
+   * A freshly mounted strip opens on the days that were on screen last.
+   */
+  useLayoutEffect(() => {
+    const el = stripRef.current;
+    if (!el) {
+      placedRef.current = null;
+      return;
+    }
+    const w = colWidth(el);
+    if (placedRef.current !== el) {
+      placedRef.current = el;
+      shiftRef.current = 0;
+      jumpRef.current ??= { day: new Date(vis.start), smooth: false };
+    }
+    if (shiftRef.current) {
+      el.scrollLeft += shiftRef.current * w;
+      shiftRef.current = 0;
+    }
+    const jump = jumpRef.current;
+    if (jump) {
+      jumpRef.current = null;
+      el.scrollTo({ left: daysBetween(strip.start, jump.day) * w, behavior: jump.smooth ? "smooth" : "auto" });
+    }
+    syncStrip();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [strip, stripOn]);
+
+  /** The latest first day on screen, for the resize observer below. */
+  const visStartRef = useRef(vis.start);
+  visStartRef.current = vis.start;
+  const stripStartRef = useRef(strip.start);
+  stripStartRef.current = strip.start;
+  useEffect(() => {
+    const el = stripRef.current;
+    if (!el) return;
+    // Columns are a seventh of the width, so a resize slides every day
+    // sideways. Keep the same first day at the left edge. Width only: the
+    // height changes whenever cards load.
+    let width = el.clientWidth;
+    const ro = new ResizeObserver(() => {
+      if (el.clientWidth === width) return;
+      width = el.clientWidth;
+      el.scrollLeft = daysBetween(stripStartRef.current, new Date(visStartRef.current)) * colWidth(el);
+    });
+    ro.observe(el);
+    // Shift + wheel scrolls the days. Wheels and trackpads that already send
+    // sideways motion are left to the browser, as is plain vertical scroll.
+    const onWheel = (e: WheelEvent) => {
+      if (!e.shiftKey || e.deltaX !== 0 || e.deltaY === 0) return;
+      e.preventDefault();
+      el.scrollBy({ left: e.deltaMode === 1 ? e.deltaY * 40 : e.deltaY, behavior: "smooth" });
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => {
+      ro.disconnect();
+      el.removeEventListener("wheel", onWheel);
+    };
+  }, [stripOn]);
+
+  /*
+   * Dragging a card to either edge of the strip scrolls the days under it,
+   * faster the deeper it goes, so a card can be carried into any week. The
+   * strip grows as it goes, like a normal scroll.
+   */
+  /** Pixels per millisecond, so a 120 Hz screen scrolls no faster than a 60 Hz one. */
+  const autoV = useRef(0);
+  const autoRaf = useRef(0);
+  const lastOver = useRef(0);
+  const lastTick = useRef(0);
+  const autoTick = (now: number) => {
+    const el = stripRef.current;
+    // dragover keeps firing while the pointer rests, so silence means the
+    // drag ended somewhere this never heard about.
+    if (!el || !autoV.current || now - lastOver.current > 500) {
+      autoRaf.current = 0;
+      return;
+    }
+    el.scrollLeft += autoV.current * Math.min(50, now - lastTick.current);
+    lastTick.current = now;
+    autoRaf.current = requestAnimationFrame(autoTick);
+  };
+  const edgeScroll = (e: RDragEvent) => {
+    const el = stripRef.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    const zone = Math.min(96, r.width / 6);
+    const into =
+      e.clientX < r.left + zone ? e.clientX - (r.left + zone) : e.clientX > r.right - zone ? e.clientX - (r.right - zone) : 0;
+    // From about one day a second at the zone's inner edge to six at the outer.
+    autoV.current = into && Math.sign(into) * (0.2 + Math.min(1, Math.abs(into) / zone));
+    lastOver.current = performance.now();
+    if (autoV.current && !autoRaf.current) {
+      lastTick.current = lastOver.current;
+      autoRaf.current = requestAnimationFrame(autoTick);
+    }
+  };
+  const stopEdgeScroll = () => {
+    autoV.current = 0;
+  };
+
+  const goToday = () => {
+    const now = startOfDay(new Date());
+    setAnchor(now);
+    if (stripView) jumpTo(mondayOf(now));
+  };
+
+  const changeView = (v: CalView) => {
+    if (v === view) return;
+    if (v === "week") {
+      setStrip(stripAround(anchor));
+      setVis({ start: mondayOf(anchor).getTime(), count: 7 });
+    } else if (stripView) {
+      // Day and month open where the strip was, unless the anchor is on screen.
+      const first = new Date(vis.start);
+      if (anchor < first || anchor > addDays(first, vis.count - 1)) setAnchor(first);
+    }
+    setView(v);
+  };
+
   const step = (dir: 1 | -1) => {
+    if (stripView) {
+      // A week at a time, landing on Mondays.
+      const first = new Date(vis.start);
+      jumpTo(dir > 0 ? addDays(mondayOf(first), 7) : mondayOf(addDays(first, -1)));
+      return;
+    }
     setAnchor((prev) => {
       const next = new Date(prev);
       if (view === "day") next.setDate(next.getDate() + dir);
@@ -319,10 +511,19 @@ export default function CalendarScreen({ onNewPost }: CalendarScreenProps) {
 
   /** One card per post, each at its earliest time in the visible range. */
   const groups = groupByPost(targets, { from: rangeStart, to: rangeEnd });
-  const eventsFor = (day: Date) =>
-    groups.filter((g) => new Date(g.lead.scheduledAt!).toDateString() === day.toDateString());
+  // Bucketed once: the strip can hold months of days.
+  const byDay = new Map<string, PostGroup[]>();
+  for (const g of groups) {
+    const k = new Date(g.lead.scheduledAt!).toDateString();
+    byDay.set(k, [...(byDay.get(k) ?? []), g]);
+  }
+  const eventsFor = (day: Date) => byDay.get(day.toDateString()) ?? [];
 
-  const scheduledCount = groups.filter((g) =>
+  // The strip loads weeks either side, so the header speaks for the days on screen.
+  const visFrom = new Date(vis.start);
+  const visTo = addDays(visFrom, vis.count - 1);
+  visTo.setHours(23, 59, 59, 999);
+  const scheduledCount = (stripView ? groupByPost(targets, { from: visFrom, to: visTo }) : groups).filter((g) =>
     g.targets.some((t) => t.status === "scheduled" || t.status === "publishing"),
   ).length;
 
@@ -335,7 +536,9 @@ export default function CalendarScreen({ onNewPost }: CalendarScreenProps) {
           year: "numeric",
         })
       : view === "week"
-        ? `${MONTHS[rangeStart.getMonth()].slice(0, 3)} ${rangeStart.getDate()} to ${MONTHS[rangeEnd.getMonth()].slice(0, 3)} ${rangeEnd.getDate()}, ${rangeEnd.getFullYear()}`
+        ? stripView
+          ? spanLabel(visFrom, visTo)
+          : spanLabel(rangeStart, rangeEnd)
         : `${MONTHS[anchor.getMonth()]} ${anchor.getFullYear()}`;
 
   const holidayRow = (day: Date, compact = false) => {
@@ -485,13 +688,7 @@ export default function CalendarScreen({ onNewPost }: CalendarScreenProps) {
     }
   }
 
-  const week = view === "week"
-    ? DOW.map((_, i) => {
-        const d = new Date(rangeStart);
-        d.setDate(rangeStart.getDate() + i);
-        return d;
-      })
-    : [];
+  const stripDays = stripView ? Array.from({ length: strip.days }, (_, i) => addDays(strip.start, i)) : [];
 
   const detailModal = detail && (
     <PostDetailModal
@@ -1049,7 +1246,7 @@ reconnect ? (
               <span
                 key={v}
                 className={view === v ? "on" : ""}
-                onClick={() => setView(v)}
+                onClick={() => changeView(v)}
               >
                 {v[0]!.toUpperCase() + v.slice(1)}
               </span>
@@ -1069,7 +1266,7 @@ reconnect ? (
           </div>
           <div
             className="filterchip"
-            onClick={() => setAnchor(startOfDay(new Date()))}
+            onClick={goToday}
             title="Jump to today"
           >
             Today
@@ -1136,27 +1333,44 @@ reconnect ? (
         )}
 
         {state === "ready" && view === "week" && (
-          <div className="cal glass">
-            {week.map((day, i) => {
-              const events = eventsFor(day);
-              return (
-                <div className="col" key={i} {...dragProps(day)} style={dropStyle(day)}>
-                  <div className={`colhead${day.toDateString() === today ? " today" : ""}`}>
-                    <div className="dow">{DOW[i]}</div>
-                    {dnum(day)}
-                    {holidayRow(day)}
+          <div
+            className="cal glass calwk"
+            onDragOver={edgeScroll}
+            onDragLeave={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) stopEdgeScroll();
+            }}
+            onDrop={stopEdgeScroll}
+            onDragEnd={stopEdgeScroll}
+          >
+            <div className="calstrip" ref={stripRef} onScroll={syncStrip} data-testid="calendar.strip">
+              {stripDays.map((day) => {
+                const events = eventsFor(day);
+                const dow = (day.getDay() + 6) % 7;
+                return (
+                  // Keyed by date so the columns already on screen stay put when weeks go on the front.
+                  <div
+                    className={`col${dow === 0 ? " wk" : ""}`}
+                    key={day.toDateString()}
+                    {...dragProps(day)}
+                    style={dropStyle(day)}
+                  >
+                    <div className={`colhead${day.toDateString() === today ? " today" : ""}`}>
+                      <div className="dow">{DOW[dow]}</div>
+                      {dnum(day)}
+                      {holidayRow(day)}
+                    </div>
+                    <div className="slotwrap">
+                      {events.map(renderEvent)}
+                      {events.length === 0 && (
+                        <div className="ghost-ev" onClick={onNewPost}>
+                          + Add post
+                        </div>
+                      )}
+                    </div>
                   </div>
-                  <div className="slotwrap">
-                    {events.map(renderEvent)}
-                    {events.length === 0 && (
-                      <div className="ghost-ev" onClick={onNewPost}>
-                        + Add post
-                      </div>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
           </div>
         )}
 
@@ -1241,7 +1455,9 @@ reconnect ? (
           One card per post, with a tile for each platform it goes to: a check once that platform
           has posted, red if it failed. Click a card to see and change each platform's own time,
           or drag it to move all its scheduled platforms to another day. Anything already posted
-          or going out now is locked. Holidays appear as reminders across all views.
+          or going out now is locked. Holidays appear as reminders across all views. In Week,
+          scroll sideways (or hold Shift and use the wheel) to move through the weeks, and drag a
+          card to either edge to carry it into another week.
         </div>
       </div>
 
