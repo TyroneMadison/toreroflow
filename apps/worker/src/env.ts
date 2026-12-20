@@ -5,6 +5,7 @@ import {
   DEFAULT_LONGFORM_RETENTION_DAYS,
   DEFAULT_RETENTION_DAYS,
   DEFAULT_THUMB_RETENTION_DAYS,
+  DM_AI_MODEL,
 } from "@toreroflow/core";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -15,6 +16,8 @@ export const env = {
   CAPTIONS_URL: process.env.CAPTIONS_URL ?? "http://localhost:4710",
   ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY ?? "",
   COPY_MODEL: process.env.SUGGESTIONS_MODEL ?? "claude-opus-4-8",
+  /** The model that writes AI replies to DMs. Captions and ideas keep COPY_MODEL. */
+  DM_AI_MODEL: process.env.DM_AI_MODEL || DM_AI_MODEL,
   /** Where the insights PDF template lives, alongside the report template. */
   REPO_ROOT: repoRoot,
   STORAGE_DIR: process.env.STORAGE_DIR ?? path.join(repoRoot, "storage"),

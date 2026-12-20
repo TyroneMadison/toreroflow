@@ -38,7 +38,8 @@ export interface DmMetricsInput {
   runs: Array<{ at: Date; sentAt: Date | null; status: string; trigger: string; automationId: string | null; contact: string; clicks: number; reason: string | null }>;
   /** Threads that began in the period, with what their first message was. */
   threads: Array<{ createdAt: Date; platform: "instagram" | "facebook" | "tiktok"; contact: string; firstKind: "story_reply" | "story_mention" | "dm" | null }>;
-  drafts: Array<{ at: Date; status: string; sentHow: string | null; costCents: number }>;
+  /** kind "handoff": the holding line of a handoff, counted as handed off whatever became of the row. */
+  drafts: Array<{ at: Date; status: string; sentHow: string | null; costCents: number; kind?: string }>;
   automations: Array<{ id: string; name: string; status: string }>;
 }
 
@@ -284,12 +285,13 @@ export function computeDmMetrics(i: DmMetricsInput): DmMetricsView {
   const median = waits.length ? (waits.length % 2 ? waits[(waits.length - 1) / 2]! : (waits[waits.length / 2 - 1]! + waits[waits.length / 2]!) / 2) : null;
 
   const draftsP = i.drafts.filter((d) => cur(d.at));
+  const handed = (d: (typeof draftsP)[number]) => d.kind === "handoff" || d.status === "handoff";
   const ai = {
-    drafts: draftsP.filter((d) => d.status !== "skipped" && d.status !== "failed" && d.status !== "handoff").length,
+    drafts: draftsP.filter((d) => d.status !== "skipped" && d.status !== "failed" && !handed(d)).length,
     sentAsIs: draftsP.filter((d) => d.status === "sent" && d.sentHow === "as_is").length,
     edited: draftsP.filter((d) => d.status === "sent" && d.sentHow === "edited").length,
-    autoSent: draftsP.filter((d) => d.status === "sent" && d.sentHow === "auto").length,
-    handedOff: draftsP.filter((d) => d.status === "handoff").length,
+    autoSent: draftsP.filter((d) => d.status === "sent" && d.sentHow === "auto" && !handed(d)).length,
+    handedOff: draftsP.filter(handed).length,
     discarded: draftsP.filter((d) => d.status === "discarded").length,
     costCents: draftsP.reduce((a, d) => a + d.costCents, 0),
   };

@@ -6,7 +6,9 @@
 // switch; Try a test message; the per-chat switch; Metrics and the rail summary.
 // Per brand: the live sources, keys encrypted and never sent back, Check
 // sources, and Try a test message through the same steps as a real chat
-// (opt-out, a source that is down, the disclosure line, the brand's key).
+// (opt-out, a handoff with its code and holding line, a source that is down,
+// earlier lines of the same chat, the disclosure line, the brand's key, and a
+// saved key that cannot be read never falling back to the server's).
 import assert from "node:assert/strict";
 
 process.env.TOKEN_ENCRYPTION_KEY = Buffer.alloc(32, 9).toString("base64");
@@ -125,10 +127,26 @@ fake("dmMessage", { findMany: async () => [] });
 fake("dmAutomationRun", { findMany: async () => [] });
 fake("dmAutomation", { findMany: async () => [], count: async () => 2 });
 fake("workflow", { count: async () => 3 });
-let written: Array<{ system: string; user: string; apiKey?: string }> = [];
-setTestWriter(async (system, user, apiKey) => {
-  written.push({ system, user, apiKey });
-  return { text: JSON.stringify({ action: "reply", bubbles: ["We are open Sundays 9 to 5."], stage: "engaged", note: "", reason: "hours" }), refused: false };
+let written: Array<{ stable: string; volatile: string; user: string; apiKey?: string }> = [];
+// What the model answers: a whole decision. The cleaner takes the last period out of it.
+const decision = (patch: Row = {}): Row => ({
+  label: "business",
+  action: "reply",
+  handoff: "none",
+  bubbles: ["We are open Sundays 9 to 5."],
+  asked: false,
+  quote: { slug: "", days: 0, start: "", area: "" },
+  facts: { car: "", dates: "", area: "", age: "", insurance: "" },
+  stage: "engaged",
+  note: "",
+  reason: "hours",
+  ...patch,
+});
+let answer = decision();
+const HOLDING = "Lemme check on that";
+setTestWriter(async (prompt, apiKey) => {
+  written.push({ ...prompt, apiKey });
+  return { text: JSON.stringify(answer), model: "claude-check", inputTokens: 0, cacheWriteTokens: 0, cacheReadTokens: 0, outputTokens: 0, refused: false };
 });
 
 // ---- the app ----
@@ -218,17 +236,31 @@ assert.ok((await call("GET", "/clients/c1/dm/ai", OWNER)).json().killedAt);
 res = await call("POST", "/clients/c1/dm/ai/kill", OWNER, { stopped: false });
 assert.equal(res.json().killedAt, null);
 
-// 5. Try a test message: a handoff rule never asks the model; otherwise the reply comes back, unsent.
+// 5. Try a test message: the decision a real chat would get, unsent. A handoff rule goes through the model
+// too, and comes back as a handoff with its code and the holding line, never with what the model wrote as a reply.
+const tried = (r: { json(): Row }) => {
+  const { action, label, handoff, asked, bubbles, reason } = r.json();
+  return { action, label, handoff, asked, bubbles, reason };
+};
 res = await call("POST", "/clients/c1/dm/ai/test", OWNER, { accountId: "sa-ig", text: "Can I get a refund?" });
-assert.equal(res.json().action, "handoff");
-assert.equal(res.json().rule, true);
-assert.equal(written.length, 0);
+assert.deepEqual(tried(res), { action: "handoff", label: "business", handoff: "complaint", asked: false, bubbles: [HOLDING], reason: "Asked about a refund" });
+assert.equal(written.length, 1);
+assert.match(written[0]!.volatile, /^About this turn: Asked about a refund\. A person takes over this chat: choose "handoff"\.$/m);
 res = await call("POST", "/clients/c1/dm/ai/test", OWNER, { accountId: "sa-ig", text: "Are you open on Sundays?" });
 // A test message counts as the start of a chat: the automated-assistant line (on by default) comes first.
 const DISCLOSURE = "Hi, you are chatting with Sample Client's automated assistant. Ask for a real person anytime.";
-assert.deepEqual(res.json().bubbles, [DISCLOSURE, "We are open Sundays 9 to 5."]);
+assert.deepEqual(tried(res), { action: "reply", label: "business", handoff: "none", asked: false, bubbles: [DISCLOSURE, "We are open Sundays 9 to 5"], reason: "hours" });
 assert.equal(res.json().sources, undefined, "no live sources yet");
-assert.match(written[0]!.system, /assistant for Sample Client/);
+assert.match(written[1]!.stable, /^You answer Instagram direct messages for Sample Client\. You are an AI assistant for Sample Client\.$/m);
+assert.match(written[1]!.user, /^Person: Test\n\nConversation so far \(oldest first\):\nTHEM: Are you open on Sundays\?\n/);
+// Earlier lines of the same chat (C15) reach the model in front of the test message; a line that is not one is refused.
+answer = decision({ label: "booking", bubbles: ["Which day works for you?"], asked: true });
+res = await call("POST", "/clients/c1/dm/ai/test", OWNER, { accountId: "sa-ig", text: "When is it free?", lines: [{ direction: "in", text: "Do you have the Escalade?" }, { direction: "out", text: "Yes we do" }] });
+assert.deepEqual(tried(res), { action: "reply", label: "booking", handoff: "none", asked: true, bubbles: [DISCLOSURE, "Which day works for you?"], reason: "hours" });
+assert.match(written[2]!.user, /\nTHEM: Do you have the Escalade\?\nYOU: Yes we do\nTHEM: When is it free\?\n/);
+assert.equal((await call("POST", "/clients/c1/dm/ai/test", OWNER, { accountId: "sa-ig", text: "hi", lines: [{ direction: "up", text: "x" }] })).statusCode, 400);
+assert.equal(written.length, 3);
+answer = decision();
 
 // 6. The per-chat switch and Let the AI answer again.
 res = await call("POST", "/clients/c1/dm/threads/t1/ai", OWNER, { off: true });
@@ -245,6 +277,16 @@ assert.equal(res.json().reason, "ai_off");
 drafts = [{ id: "d2", dmAccountId: "dm-ig", threadId: "t1", status: "draft" }];
 assert.equal((await call("POST", "/clients/c1/dm/ai/drafts/d2/discard", OWNER)).statusCode, 200);
 assert.equal(drafts[0]!.status, "discarded");
+// The holding line of a handoff that went out is a sent row, yet the chat was handed off, not answered.
+drafts = [
+  { id: "d3", dmAccountId: "dm-ig", threadId: "t1", createdAt: new Date(Date.now() - 60_000), status: "sent", sentHow: "auto", kind: "handoff", costCents: 1 },
+  { id: "d4", dmAccountId: "dm-ig", threadId: "t2", createdAt: new Date(Date.now() - 60_000), status: "sent", sentHow: "auto", kind: "reply", costCents: 1 },
+];
+const held = (await call("GET", "/clients/c1/dm/ai", OWNER)).json().stats;
+assert.deepEqual([held.handedOff, held.answered, held.autoSent, held.drafts], [1, 1, 1, 1], "a holding line counts as handed off, not as an answer");
+const heldAi = (await call("GET", "/clients/c1/dm/metrics?range=7", OWNER)).json().ai;
+assert.deepEqual([heldAi.handedOff, heldAi.autoSent, heldAi.drafts], [1, 1, 1], "and the same in Measure");
+drafts = [];
 
 // 7. Metrics and the rail summary.
 res = await call("GET", "/clients/c1/dm/metrics?range=30", VIEWER);
@@ -279,7 +321,7 @@ assert.equal(res.json().configured, true);
 res = await call("PUT", "/clients/c1/dm/ai/brand", OWNER, {
   sources: [{ kind: "fleet", url: FLEET }, { kind: "promos", url: PROMOS }],
   sourceKey: SOURCE_KEY,
-  contactEmail: "tyrone@torerone.com",
+  contactEmail: "team@sample.test",
   anthropicKey: CLAUDE_KEY,
 });
 assert.equal(res.statusCode, 200);
@@ -311,7 +353,7 @@ assert.equal((await call("PUT", "/clients/c1/dm/ai/brand", OWNER, { sources: [{ 
 assert.equal((await call("PUT", "/clients/c1/dm/ai/brand", OWNER, { anthropicKey: "not-a-claude-key" })).statusCode, 400);
 assert.equal((await call("PUT", "/clients/c9/dm/ai/brand", OWNER, { contactEmail: null })).statusCode, 404, "another agency's client");
 res = await call("GET", "/clients/c1/dm/ai", VIEWER);
-assert.equal(res.json().brand.contactEmail, "tyrone@torerone.com");
+assert.equal(res.json().brand.contactEmail, "team@sample.test");
 for (const secret of [SOURCE_KEY, CLAUDE_KEY, brandRow!.sourceKeyEnc, brandRow!.anthropicKeyEnc]) assert.ok(!res.body.includes(secret), "the page never holds a key");
 // configured: the agency key, or the brand's own.
 Object.assign(env, { ANTHROPIC_API_KEY: "" });
@@ -331,25 +373,37 @@ assert.equal(fetched.length, before + 2, "Check sources always reads fresh");
 // Try a test message: an opt-out stops it before the model.
 written = [];
 res = await call("POST", "/clients/c1/dm/ai/test", OWNER, { accountId: "sa-ig", text: "STOP" });
-assert.deepEqual({ action: res.json().action, reason: res.json().reason, optOut: res.json().optOut }, { action: "stop", reason: "They asked not to be messaged", optOut: true });
-// A source it depends on is down: handed off, no model call.
+assert.deepEqual({ ...tried(res), optOut: res.json().optOut }, { action: "ignore", label: null, handoff: "none", asked: false, bubbles: [], reason: "They asked not to be messaged", optOut: true });
+assert.equal(written.length, 0, "an opt-out never reaches the model");
+// A source it depends on is down: read once more (a failed read is not cached), then a person takes over.
+const promoReads = () => fetched.filter((f) => f.url === PROMOS).length;
+const readsBefore = promoReads();
 res = await call("POST", "/clients/c1/dm/ai/test", OWNER, { accountId: "sa-ig", text: "Any specials this weekend?" });
-assert.equal(res.json().action, "handoff");
-assert.equal(res.json().reason, "Specials and promo codes could not be read just now, so the team should answer");
-assert.equal(res.json().rule, false);
+assert.equal(promoReads() - readsBefore, 2);
+assert.deepEqual(tried(res), { action: "handoff", label: "business", handoff: "site_down", asked: false, bubbles: [HOLDING], reason: "Specials and promo codes could not be read just now, so the team should answer" });
 assert.deepEqual(res.json().sources, [
   { kind: "fleet", label: "Fleet and availability", ok: true },
   { kind: "promos", label: "Specials and promo codes", ok: false },
 ]);
-assert.equal(written.length, 0, "neither reached the model");
+assert.equal(written.length, 1);
 // Otherwise the model, with the live sources, on the brand's key, the brand's own line first.
 res = await call("POST", "/clients/c1/dm/ai/test", OWNER, { accountId: "sa-ig", text: "What are your hours?" });
 assert.equal(res.statusCode, 200);
-assert.deepEqual(res.json().bubbles, ["Automated assistant here.", "We are open Sundays 9 to 5."]);
+assert.deepEqual(res.json().bubbles, ["Automated assistant here.", "We are open Sundays 9 to 5"]);
 assert.equal(res.json().sources.length, 2);
-assert.equal(written[0]!.apiKey, CLAUDE_KEY, "written on the brand's key");
-assert.match(written[0]!.system, /LIVE SOURCE: Fleet and availability \(from https:\/\/dudrents\.com\/fleet\)/);
-assert.match(written[0]!.system, /These live sources could not be read just now: Specials and promo codes\./);
+assert.equal(written[1]!.apiKey, CLAUDE_KEY, "written on the brand's key");
+assert.match(written[1]!.volatile, /LIVE SOURCE: Fleet and availability \(from https:\/\/dudrents\.com\/fleet\)/);
+assert.match(written[1]!.volatile, /These live sources could not be read just now: Specials and promo codes\./);
+assert.match(written[1]!.stable, /give exactly team@sample\.test\.$/m);
+// A saved Claude key that cannot be read (C33): the test says so, and the server's key is never used in its place.
+const goodKey = brandRow!.anthropicKeyEnc;
+brandRow!.anthropicKeyEnc = "not-a-key-blob";
+Object.assign(env, { ANTHROPIC_API_KEY: "sk-check" });
+res = await call("POST", "/clients/c1/dm/ai/test", OWNER, { accountId: "sa-ig", text: "What are your hours?" });
+assert.deepEqual([res.statusCode, res.json().reason], [503, "ai_key_unreadable"]);
+assert.equal(written.length, 2, "the model is not asked on the server's key");
+brandRow!.anthropicKeyEnc = goodKey;
+Object.assign(env, { ANTHROPIC_API_KEY: "" });
 // No key anywhere: the AI cannot write.
 await call("PUT", "/clients/c1/dm/ai/brand", OWNER, { anthropicKey: null });
 assert.equal(brandRow!.anthropicKeyEnc, null, "null removes the key");

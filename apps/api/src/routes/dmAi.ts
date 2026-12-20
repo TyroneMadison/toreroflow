@@ -3,7 +3,7 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import {
   computeDmMetrics,
-  DM_AI_DECISION_SCHEMA,
+  DM_AI_HISTORY,
   DM_AI_WAITING_MS,
   DM_METRIC_RANGES,
   DM_STAGES,
@@ -13,7 +13,6 @@ import {
   dmAiChannelOf,
   dmAiSettingsOf,
   dmAiSettingsPatchSchema,
-  dmAiTranscript,
   dmAiTurn,
   dmMetricsWindow,
   dmPlatformOf,
@@ -27,7 +26,7 @@ import {
   type DmMetricRange,
   type DmStage,
 } from "@toreroflow/core";
-import { decryptSecret, encryptSecret, enqueue, getPrisma, Prisma, type DmAiDraft } from "@toreroflow/db";
+import { decryptSecret, dmAiWriter, encryptSecret, enqueue, getPrisma, Prisma, type DmAiDraft } from "@toreroflow/db";
 import { actingUserId } from "../auth/actingUser";
 import { dmWriteGuard } from "../dm/guard";
 import { dmSocialAccounts, INBOX_PLATFORMS, ownedClient, threadInclude, threadView, transportOf, zernio, type DmSocial } from "../dm/service";
@@ -53,7 +52,14 @@ const DAY = 24 * 3600_000;
 
 const toggleSchema = z.object({ off: z.boolean().optional(), resume: z.literal(true).optional() }).strict();
 const killSchema = z.object({ stopped: z.boolean() }).strict();
-const testSchema = z.object({ accountId: z.string().min(1).max(40), text: z.string().trim().min(1).max(1000) }).strict();
+/** lines: the chat before the test message, oldest first, for a question about the same chat. */
+const testSchema = z
+  .object({
+    accountId: z.string().min(1).max(40),
+    text: z.string().trim().min(1).max(1000),
+    lines: z.array(z.object({ direction: z.enum(["in", "out"]), text: z.string().trim().min(1).max(1000) }).strict()).max(DM_AI_HISTORY).optional(),
+  })
+  .strict();
 
 export function draftView(d: DmAiDraft): DmAiDraftView {
   return {
@@ -68,22 +74,10 @@ export function draftView(d: DmAiDraft): DmAiDraftView {
   };
 }
 
-/** The model the repo writes captions and ideas with, on the brand's own key when it has one. */
-async function writeOnce(system: string, user: string, apiKey?: string): Promise<{ text: string; refused: boolean }> {
-  const r = await new Anthropic({ apiKey: apiKey || env.ANTHROPIC_API_KEY }).messages.create({
-    model: env.SUGGESTIONS_MODEL,
-    max_tokens: 2048,
-    thinking: { type: "adaptive" },
-    output_config: { effort: "medium", format: { type: "json_schema", schema: DM_AI_DECISION_SCHEMA } },
-    system,
-    messages: [{ role: "user", content: user }],
-  });
-  const block = r.content.find((b) => b.type === "text");
-  return { text: block?.type === "text" ? block.text : "", refused: r.stop_reason === "refusal" };
-}
-let writer = writeOnce;
+/** The same Claude call as the worker (db dmAiWriter): DM_AI_MODEL, on the brand's own key when it has one. */
+let writer = dmAiWriter(Anthropic, env);
 /** The check swaps the model. */
-export const setTestWriter = (w: typeof writeOnce): void => {
+export const setTestWriter = (w: typeof writer): void => {
   writer = w;
 };
 
@@ -161,7 +155,7 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
         orderBy: { lastMessageAt: "asc" },
         take: 50,
       }),
-      prisma.dmAiDraft.findMany({ where: { dmAccount: { clientId: client.id }, createdAt: { gte: from } }, select: { status: true, sentHow: true, costCents: true, threadId: true }, take: 20000 }),
+      prisma.dmAiDraft.findMany({ where: { dmAccount: { clientId: client.id }, createdAt: { gte: from } }, select: { status: true, kind: true, sentHow: true, costCents: true, threadId: true }, take: 20000 }),
       prisma.dmAiDraft.aggregate({ where: { dmAccount: { clientId: client.id }, createdAt: { gte: monthFrom } }, _sum: { costCents: true } }),
       prisma.dmContact.groupBy({ by: ["stage"], where: { dmAccount: { clientId: client.id } }, _count: { _all: true } }),
       prisma.dmContact.findMany({
@@ -193,6 +187,8 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
     const queue = [...waiting, ...handoffs.map((t) => row(t, "handoff"))];
 
     const sent = drafts.filter((d) => d.status === "sent");
+    // The holding line of a handoff is a sent row, yet the chat was handed off, not answered.
+    const auto = sent.filter((d) => d.sentHow === "auto" && d.kind !== "handoff");
     const stages = Object.fromEntries(DM_STAGES.map((s) => [s, 0])) as Record<DmStage, number>;
     for (const g of stageGroups) if (g.stage in stages) stages[g.stage as DmStage] = g._count._all;
     const brand = dmAiBrandViewOf(brandSaved, decryptSecret);
@@ -206,12 +202,12 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
       counts: { all: queue.length, waiting: waiting.length, handoff: handoffs.length },
       period: { from: from.toISOString(), to: now.toISOString() },
       stats: {
-        answered: new Set(sent.filter((d) => d.sentHow === "auto").map((d) => d.threadId)).size,
-        handedOff: drafts.filter((d) => d.status === "handoff").length,
-        drafts: drafts.filter((d) => ["draft", "queued", "sent", "discarded"].includes(d.status)).length,
+        answered: new Set(auto.map((d) => d.threadId)).size,
+        handedOff: drafts.filter((d) => d.kind === "handoff" || d.status === "handoff").length,
+        drafts: drafts.filter((d) => d.kind !== "handoff" && ["draft", "queued", "sent", "discarded"].includes(d.status)).length,
         sentAsIs: sent.filter((d) => d.sentHow === "as_is").length,
         edited: sent.filter((d) => d.sentHow === "edited").length,
-        autoSent: sent.filter((d) => d.sentHow === "auto").length,
+        autoSent: auto.length,
         discarded: drafts.filter((d) => d.status === "discarded").length,
         costCents: drafts.reduce((a, d) => a + d.costCents, 0),
       },
@@ -350,7 +346,12 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
     if (!client) return reply.status(404).send({ error: "client not found" });
     const s = (await dmSocialAccounts(client.id, INBOX_PLATFORMS)).find((x) => x.id === body.accountId);
     if (!s) return reply.status(404).send({ error: "account not found" });
-    const brand = dmAiBrandOf(await brandRow(client.id), decryptSecret);
+    const saved = await brandRow(client.id);
+    const brand = dmAiBrandOf(saved, decryptSecret);
+    // A saved Claude key that cannot be read: say so, never the server's key in its place.
+    if (saved?.anthropicKeyEnc && !brand.anthropicKey) {
+      return reply.status(503).send({ error: "The brand's saved Claude key could not be read. Save it again in AI Replies.", reason: "ai_key_unreadable" });
+    }
     if (!env.ANTHROPIC_API_KEY && !brand.anthropicKey) return reply.status(503).send({ error: "The server has no ANTHROPIC_API_KEY, so the AI cannot write.", reason: "ai_not_configured" });
     const row = s.dmAccount ? await prisma.dmAiSettings.findUnique({ where: { dmAccountId: s.dmAccount.id } }) : null;
     const settings = dmAiSettingsOf(row as unknown as Record<string, unknown> | null);
@@ -364,7 +365,8 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
         settings,
         brand,
         text: body.text,
-        transcript: dmAiTranscript("Test", [{ direction: "in", text: body.text }]),
+        name: "Test",
+        lines: [...(body.lines ?? []), { direction: "in", text: body.text }],
         now: new Date(),
         timeZone: env.BUSINESS_TIMEZONE,
         rules: true,
@@ -372,10 +374,11 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
         needsDisclosure: () => true,
       });
       const sources = r.sources.length ? r.sources.map((x) => ({ kind: x.kind, label: x.label, ok: x.ok })) : undefined;
-      if (r.step === "optout") return { action: "stop", bubbles: [], reason: r.reason, optOut: true, rule: false };
-      if (r.step !== "model") return { action: "handoff", bubbles: [], reason: r.reason, rule: r.step === "rule", sources };
+      // They asked not to be messaged: nothing is sent, and the AI stays out of the chat.
+      if (r.step === "optout") return { action: "ignore", label: null, handoff: "none", asked: false, bubbles: [], reason: r.reason, optOut: true };
+      // A handoff rule, a photo or a source that is down comes back as a handoff with its code and the holding line.
       const d = r.decision;
-      return { action: d.action, bubbles: d.bubbles, reason: d.reason, note: d.note, rule: false, sources };
+      return { action: d.action, label: d.label, handoff: d.handoff, asked: d.asked, bubbles: d.bubbles, reason: d.reason, note: d.note, sources };
     } catch (e) {
       return reply.status(502).send({ error: `The AI could not answer: ${e instanceof Error ? e.message : "request failed"}` });
     }
@@ -460,7 +463,7 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
         select: { id: true, createdAt: true, dmAccount: { select: { platform: true } }, contact: { select: { externalId: true } } },
         take: CAP,
       }),
-      prisma.dmAiDraft.findMany({ where: { dmAccountId: { in: dmIds }, createdAt: { gte: w.from } }, select: { createdAt: true, status: true, sentHow: true, costCents: true }, take: CAP }),
+      prisma.dmAiDraft.findMany({ where: { dmAccountId: { in: dmIds }, createdAt: { gte: w.from } }, select: { createdAt: true, status: true, kind: true, sentHow: true, costCents: true }, take: CAP }),
       prisma.dmAutomation.findMany({ where: { clientId: client.id }, select: { id: true, name: true, status: true } }),
     ]);
     // A thread's first message says what started it, when it is one we hold.
@@ -483,7 +486,7 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
         contact: t.contact.externalId,
         firstKind: (firstIn.get(t.id) ?? null) as "story_reply" | "story_mention" | "dm" | null,
       })),
-      drafts: drafts.map((d) => ({ at: d.createdAt, status: d.status, sentHow: d.sentHow, costCents: d.costCents })),
+      drafts: drafts.map((d) => ({ at: d.createdAt, status: d.status, kind: d.kind, sentHow: d.sentHow, costCents: d.costCents })),
       automations,
     });
     return {

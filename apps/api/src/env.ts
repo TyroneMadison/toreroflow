@@ -1,6 +1,7 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
+import { DM_AI_MODEL } from "@toreroflow/core";
 
 // Load the repo root .env regardless of cwd. This file lives at
 // apps/api/src/env.ts, so the repo root is three levels up.
@@ -75,6 +76,8 @@ export interface Env {
   TRELLO_BOARD_ID: string;
   TRELLO_BOARD_NAME: string;
   SUGGESTIONS_MODEL: string;
+  /** The model that writes AI replies to DMs. Captions and ideas keep SUGGESTIONS_MODEL. */
+  DM_AI_MODEL: string;
   /** dryrun until a real provider (Ayrshare/Blotato/Zernio/Postiz) is chosen in M1. */
   PUBLISH_PROVIDER: string;
   PUBLISH_PROVIDER_API_KEY: string;
@@ -213,6 +216,7 @@ export const env: Env = {
   TRELLO_BOARD_ID: process.env.TRELLO_BOARD_ID ?? "",
   TRELLO_BOARD_NAME: process.env.TRELLO_BOARD_NAME ?? "Torone Editor Pipeline",
   SUGGESTIONS_MODEL: process.env.SUGGESTIONS_MODEL ?? "claude-opus-4-8",
+  DM_AI_MODEL: process.env.DM_AI_MODEL || DM_AI_MODEL,
   PUBLISH_PROVIDER: process.env.PUBLISH_PROVIDER ?? "dryrun",
   PUBLISH_PROVIDER_API_KEY: process.env.PUBLISH_PROVIDER_API_KEY ?? "",
   YOUTUBE_API_KEY: process.env.YOUTUBE_API_KEY ?? "",

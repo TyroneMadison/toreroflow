@@ -53,6 +53,7 @@ export * from "./funnel";
 export * from "./footnotes";
 export * from "./dmAi";
 export * from "./dmAiKnowledge";
+export * from "./dmAiTests";
 export * from "./dmMetrics";
 export * from "./ctaScan";
 export * from "./landing";

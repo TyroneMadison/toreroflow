@@ -3,8 +3,9 @@
 // ranges, failed sources, the cap), the links it may send, the fail-safe for a
 // source that is down, opt-out, the disclosure line, and the one-minute cache.
 import assert from "node:assert/strict";
-import { dmAiOptOut, dmAiSettingsOf } from "./dmAi";
+import { DM_AI_HOLDING, dmAiOptOut, dmAiSettingsOf, type DmAiDecision, type DmAiPrompt } from "./dmAi";
 import {
+  DM_AI_NAMES_RE,
   clearDmKnowledgeCache,
   dmAiBrandOf,
   dmAiBrandPatchSchema,
@@ -12,11 +13,17 @@ import {
   dmAiDisclosureText,
   dmAiTurn,
   fetchDmKnowledge,
+  fetchDmQuote,
   knowledgeBlock,
   knowledgeGap,
   knowledgeLinks,
+  pickKnowledge,
+  pinKnowledge,
   scrubKnowledge,
+  skipAsLive,
   sourceHeaders,
+  type DmAiDoc,
+  type DmAiTurnInput,
   type DmKnowledgeResult,
 } from "./dmAiKnowledge";
 
@@ -196,18 +203,38 @@ await fetchDmKnowledge("c1", b, { now: later(60_000), fetchImpl: fakeFetch });
 assert.equal(hits.length, 6, "after a minute: read again");
 await fetchDmKnowledge("c1", b, { now: later(60_001), fetchImpl: fakeFetch, fresh: true });
 assert.equal(hits.length, 8, "fresh skips the cache");
-// A failure is cached for the minute too, and its message is short and holds no key.
+// A failure is never cached (C28): the next call reads the source again. Its message is short and holds no key.
 clearDmKnowledgeCache();
 hits = [];
 reply = async () => new Response(`no ${SECRET}`, { status: 401, headers: { "content-type": "text/plain" } });
 k = await fetchDmKnowledge("c1", b, { now: t0, fetchImpl: fakeFetch });
 assert.deepEqual(k.results.map((r) => [r.ok, r.error]), [[false, "HTTP 401"], [false, "HTTP 401"]]);
 reply = async () => new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
-k = await fetchDmKnowledge("c1", b, { now: later(30_000), fetchImpl: fakeFetch });
-assert.equal(hits.length, 2, "a failure is cached for the minute");
-assert.equal(k.results[0]!.ok, false);
-k = await fetchDmKnowledge("c1", b, { now: later(61_000), fetchImpl: fakeFetch });
-assert.ok(k.results.every((r) => r.ok), "and read again after it");
+k = await fetchDmKnowledge("c1", b, { now: later(1_000), fetchImpl: fakeFetch });
+assert.equal(hits.length, 4, "a failed read is not cached");
+assert.ok(k.results.every((r) => r.ok), "so the next call has the answer");
+// And a read that fails takes the older answer out with it: nothing stale is served for the rest of the minute.
+reply = async () => new Response("", { status: 500 });
+await fetchDmKnowledge("c1", b, { now: later(2_000), fetchImpl: fakeFetch, fresh: true });
+k = await fetchDmKnowledge("c1", b, { now: later(3_000), fetchImpl: fakeFetch });
+assert.equal(hits.length, 8, "read again, not served from the minute before");
+assert.ok(k.results.every((r) => !r.ok));
+// The alert source is where the text to the owner goes: kept in the brand's list, never read as knowledge.
+const alertSource = { kind: "alert" as const, url: "https://dudrents.biz/api/bot/alerts/handoff" };
+reply = async () => new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+hits = [];
+k = await fetchDmKnowledge("c8", { ...b, sources: [b.sources[0]!, alertSource] }, { now: t0, fetchImpl: fakeFetch, fresh: true });
+assert.deepEqual([hits.map((h) => h.url), k.results.map((r) => r.kind)], [[b.sources[0]!.url], ["fleet"]], "the alert source is never asked");
+assert.deepEqual(dmAiBrandOf({ sources: [alertSource] }, decrypt).sources, [alertSource]);
+assert.ok(dmAiBrandPatchSchema.safeParse({ sources: [alertSource] }).success);
+// Pages the site reader leaves out: a car's own page and the list above it are read live, never stored.
+const liveLinks = ["https://dudrents.com/fleet/corvette-c8"];
+assert.equal(skipAsLive("https://dudrents.com/fleet/corvette-c8/", liveLinks), true, "a link the live sources give");
+assert.equal(skipAsLive("https://DudRents.com/fleet", liveLinks), true, "and its direct parent");
+assert.equal(skipAsLive("https://dudrents.com/faq", liveLinks), false);
+assert.equal(skipAsLive("https://dudrents.com/fleet/corvette-c8/gallery", liveLinks), false);
+assert.equal(skipAsLive("https://dudrents.com", ["https://dudrents.com/invest"]), false, "the front page is never the parent of a live page");
+assert.equal(skipAsLive("https://dudrents.com/faq", []), false);
 const one = { ...b, sources: [b.sources[0]!] };
 clearDmKnowledgeCache();
 reply = async () => new Response("<html>nope</html>", { status: 200, headers: { "content-type": "text/html" } });
@@ -254,31 +281,230 @@ assert.ok(guideBlock.includes("https://dudrents.com/blog/guide-49") && !guideBlo
 
 const turnSettings = dmAiSettingsOf({ enabled: true, handoffTopics: ["price", "custom", "person"] });
 const turnBrand = dmAiBrandOf(null, (x) => x);
-const turn = (text: string, extra: Partial<typeof turnBrand> = {}, answer = { action: "reply", bubbles: ["Sure."], stage: "engaged", note: "", reason: "" }) => {
-  let system = "";
-  return dmAiTurn({
+const answer = (patch: Record<string, unknown> = {}) => ({
+  label: "booking",
+  action: "reply",
+  handoff: "none",
+  bubbles: ["Sure"],
+  asked: false,
+  quote: { slug: "", days: 0, start: "", area: "" },
+  facts: { car: "", dates: "", area: "", age: "", insurance: "" },
+  stage: "engaged",
+  note: "",
+  reason: "",
+  ...patch,
+});
+type Written = { text: string; refused: boolean };
+// One turn with a model that answers what the test tells it to. Returns the decision, and the prompt the model was given.
+const turn = async (text: string | null, extra: Partial<typeof turnBrand> = {}, ans: Record<string, unknown> | Written = {}, more: Partial<DmAiTurnInput<Written>> = {}) => {
+  let prompt: DmAiPrompt | undefined;
+  const r = await dmAiTurn<Written>({
     clientId: "turn", brandName: "Dud Rents", handle: "dud.rents_", channel: "Instagram", settings: turnSettings, brand: { ...turnBrand, disclose: false, ...extra },
-    text, transcript: `THEM: ${text}`, now: t0, timeZone: "America/New_York", rules: true,
-    write: async (sys) => ((system = sys), { text: JSON.stringify(answer), refused: false }),
+    text, name: null, lines: [{ direction: "in", text }], now: t0, timeZone: "America/New_York", rules: true,
+    write: async (p) => ((prompt = p), "refused" in ans ? (ans as Written) : { text: JSON.stringify(answer(ans)), refused: false }),
     needsDisclosure: () => false, fetchImpl: fakeFetch,
-  }).then((r) => ({ r, system: () => system }));
+    ...more,
+  });
+  assert.equal(r.step, "model");
+  if (r.step !== "model") throw new Error("unreachable");
+  return { d: r.decision, prompt: prompt!, sources: r.sources };
 };
-reply = async () => new Response(JSON.stringify({ url: "https://dudrents.com/fleet", cars: [] }), { status: 200, headers: { "content-type": "application/json" } });
-const withSources = { sources: [{ kind: "fleet" as const, url: "https://dudrents.biz/api/bot/fleet-availability" }] };
-assert.equal((await turn("How much is the Urus this weekend?")).r.step, "rule", "no sources: the price topic hands off");
-const priced = await turn("How much is the Urus this weekend?", withSources);
-assert.equal(priced.r.step, "model", "with live sources the listed rates are answered");
-assert.doesNotMatch(priced.system(), /handoff" for prices and discounts/, "the prompt drops the price topic with sources");
-assert.equal((await turn("Can you knock some off?", withSources)).r.step, "rule", "a custom deal still hands off");
-assert.equal((await turn("Is it negotiable?", withSources)).r.step, "rule", "negotiable");
-const emailOnly = await turn("how do I email you?", { contactEmail: "tyrone@torerone.com" });
-assert.match(emailOnly.system(), /give exactly tyrone@torerone\.com/, "the email alone reaches the prompt");
-const okEmail = await turn("email?", { contactEmail: "tyrone@torerone.com" }, { action: "reply", bubbles: ["Email us at tyrone@torerone.com"], stage: "engaged", note: "", reason: "" });
-assert.equal(okEmail.r.step === "model" && okEmail.r.decision.action, "reply", "the contact email is not the agency");
-for (const said of ["This page is run by Torerone.", "Tyrone will text you back.", "Built on Toreroflow."]) {
-  const named = await turn("who runs this?", { contactEmail: "tyrone@torerone.com" }, { action: "reply", bubbles: [said], stage: "engaged", note: "", reason: "" });
-  assert.equal(named.r.step === "model" && named.r.decision.action, "handoff", `agency named: ${said}`);
+const sent = (x: { d: DmAiDecision }) => [x.d.action, x.d.handoff, x.d.bubbles];
+const fleetJson = {
+  url: "https://dudrents.com/fleet",
+  cars: [{ slug: "corvette-c8", name: "Corvette C8", dailyRate: 399, deposit: 1000, status: { state: "available", label: "Available now", freeFrom: null }, openDates: ["2026-12-03"], bookingUrl: "https://dudrents.com/fleet/corvette-c8" }],
+};
+const siteQuote: Record<string, unknown> = {
+  source: "quote", slug: "corvette-c8", name: "Corvette C8", days: 3, start: null, dailyRate: 399, subtotal: 1197, discount: 0, total: 1197,
+  delivery: [{ area: "Palm Beach", fee: 100 }, { area: "Broward", fee: 100 }, { area: "Miami-Dade", fee: 150 }],
+  deposit: 1000, milesPerDay: null, milesText: "100 to 150 miles a day", bookingUrl: "https://dudrents.com/fleet/corvette-c8", available: null, generatedAt: "2026-12-02T15:00:00.000Z",
+};
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+let quoteReply: () => Response = () => json(siteQuote);
+reply = async (url) => (url.includes("/api/bot/quote") ? quoteReply() : json(fleetJson));
+const withSources = { sources: [{ kind: "fleet" as const, url: "https://dudrents.biz/api/bot/fleet-availability" }], sourceKey: SECRET };
+// The fleet line carries the deposit, so a deposit question is answered from the Live section (C23).
+assert.match(knowledgeBlock([res("fleet", fleetJson)]), /^- Corvette C8 \(corvette-c8\): \$399\/day\. Deposit \$1000 refundable\. Available now\. Open in the next 30 days: 2026-12-03\. Book: /m);
+
+// A handoff rule does not skip the model any more: it forces the handoff, and the model still picks the label and writes the holding line.
+const ruled = await turn("How much is the Urus this weekend?");
+assert.deepEqual([...sent(ruled), ruled.d.label, ruled.d.reason], ["handoff", "deal", [DM_AI_HOLDING], "booking", "Asked about price"], "no sources: the price topic hands off, and a normal reply is not a holding line");
+assert.match(ruled.prompt.volatile, /^About this turn: Asked about price\. A person takes over this chat: choose "handoff"\.$/m);
+assert.deepEqual(sent(await turn("Cuanto cuesta, hay discount?", {}, { action: "handoff", handoff: "other", bubbles: ["Dame un momento"] })), ["handoff", "deal", ["Dame un momento"]], "the model's own holding line is kept, in their language");
+assert.deepEqual(sent(await turn("Can I talk to a real person?")), ["handoff", "wants_person", [DM_AI_HOLDING]]);
+assert.deepEqual(sent(await turn("How much is the Urus this weekend?", { sources: [alertSource] })), ["handoff", "deal", [DM_AI_HOLDING]], "the alert source is not a live source: the price topic still hands off");
+assert.equal((await turn("How much is the Urus this weekend?", {}, {}, { rules: false })).d.action, "reply", "a person's own request skips the rules");
+const priced = await turn("How much is the Corvette this weekend?", withSources, { bubbles: ["Its 399 a day"] });
+assert.deepEqual(sent(priced), ["reply", "none", ["Its 399 a day"]], "with live sources the listed rates are answered");
+assert.doesNotMatch(priced.prompt.volatile, /About this turn/, "no hint for a plain message");
+assert.match(priced.prompt.volatile, /^LIVE SOURCE: Fleet and availability \(from https:\/\/dudrents\.com\/fleet\)\n- Corvette C8 \(corvette-c8\): \$399\/day\. Deposit \$1000 refundable\./m, "the live sources reach the prompt");
+assert.equal(priced.sources.length, 1);
+assert.deepEqual(sent(await turn("Can you knock some off?", withSources)), ["handoff", "deal", [DM_AI_HOLDING]], "a custom deal still hands off");
+assert.deepEqual(sent(await turn("Is it negotiable?", withSources)), ["handoff", "deal", [DM_AI_HOLDING]], "negotiable");
+assert.equal((await dmAiTurn({ clientId: "turn", brandName: "Dud Rents", handle: "dud.rents_", channel: "Instagram", settings: turnSettings, brand: turnBrand, text: "STOP", name: null, lines: [], now: t0, timeZone: "America/New_York", rules: true, write: async () => ({ text: "", refused: false }), needsDisclosure: () => false })).step, "optout", "an opt-out stops before the model");
+// A model that fails does not undo a handoff the code already decided: the error carries it, so the caller still hands the chat off.
+const modelDown = { write: () => Promise.reject(new Error("529 overloaded_error")) };
+await assert.rejects(turn("Is it negotiable?", withSources, {}, modelDown), (e: { forced?: { code: string } }) => e.forced?.code === "deal", "a model error carries the forced handoff");
+await assert.rejects(turn("What are your hours?", withSources, {}, modelDown), (e: { forced?: unknown }) => e.forced === undefined, "and nothing when the code had not decided one");
+
+// A number the model was never given never goes out (A3, C3).
+const invented = await turn("How much is the Corvette?", withSources, { bubbles: ["I can do 350 a day", "How many days?"], asked: true });
+assert.deepEqual([...sent(invented), invented.d.asked, invented.d.reason], ["handoff", "deal", [DM_AI_HOLDING], false, "The reply held a number the website does not give"]);
+assert.deepEqual(sent(await turn("My budget is 500 for the weekend", withSources, { bubbles: ["500 works"] })), ["handoff", "deal", [DM_AI_HOLDING]], "a number only they typed is not a price");
+const onCamera = [{ kind: "transcript", title: "Video", text: "I rented this Corvette out for 650 a day last summer." }];
+assert.equal((await turn("Corvette for 650?", withSources, { bubbles: ["650 a day"] }, { knowledge: onCamera })).d.handoff, "deal", "nor is a number said in a video");
+assert.equal((await turn("Corvette for 650?", withSources, { bubbles: ["650 a day"] }, { knowledge: [{ ...onCamera[0]!, kind: "page" }] })).d.action, "reply", "a number on a website page is");
+assert.equal((await turn("ok", withSources, { bubbles: ["Still 475 for you"] }, { lines: [{ direction: "out", text: "475 for the day", owner: true }, { direction: "in", text: "ok" }] })).d.action, "reply", "nor does it block a number the owner typed in this chat");
+
+// The site's own price fills the placeholders (C29), with the brand's key, never cached.
+const priceBlock = "{total}/{days} days\n+ {deposit} refundable deposit\n\nComes with {miles}\nLicense & Insurance Required";
+const ask = { slug: "corvette-c8", days: 3, start: "", area: "Broward" };
+hits = [];
+const quoted = await turn("Corvette for 3 days delivered to Fort Lauderdale", withSources, { bubbles: [priceBlock, "dudrents.com/fleet/corvette-c8"], quote: ask });
+assert.deepEqual(sent(quoted), ["reply", "none", ["1297/3 days\n+ 1000 refundable deposit\n\nComes with 100 to 150 miles a day\nLicense & Insurance Required", "dudrents.com/fleet/corvette-c8"]], "the site total plus the delivery fee of the area, and the car's own page without its https://");
+const quoteHit = hits.find((h) => h.url.includes("/api/bot/quote"))!;
+assert.equal(quoteHit.url, "https://dudrents.biz/api/bot/quote?slug=corvette-c8&days=3", "the quote is asked at the fleet source's own origin");
+assert.equal(quoteHit.auth, `Bearer ${SECRET}`);
+assert.deepEqual(sent(await turn("Corvette for 3 days", withSources, { bubbles: [priceBlock.replace("days\n", "days with pick-up\n")], quote: { ...ask, area: "pickup" } }))[2], ["1197/3 days with pick-up\n+ 1000 refundable deposit\n\nComes with 100 to 150 miles a day\nLicense & Insurance Required"]);
+quoteReply = () => json({ error: "nope" }, 500);
+assert.deepEqual(sent(await turn("Corvette for 3 days", withSources, { bubbles: [priceBlock, "dudrents.com/fleet/corvette-c8"], quote: ask })), ["handoff", "site_down", [DM_AI_HOLDING]], "no price read: nothing with a price goes out");
+quoteReply = () => json({ ...siteQuote, start: "2026-12-05", available: false });
+assert.deepEqual(sent(await turn("Corvette for 3 days from the 5th", withSources, { bubbles: [priceBlock, "dudrents.com/fleet/corvette-c8"], quote: { ...ask, start: "2026-12-05" } })), ["handoff", "other", [DM_AI_HOLDING]], "the site says the dates are taken (C5)");
+quoteReply = () => json(siteQuote);
+assert.deepEqual(sent(await turn("Corvette for 3 days in Orlando", withSources, { bubbles: [priceBlock], quote: { ...ask, area: "Orlando" } })), ["handoff", "not_on_site", [DM_AI_HOLDING]]);
+assert.deepEqual(sent(await turn("Corvette for 3 days", withSources, { bubbles: [priceBlock] })), ["handoff", "site_down", [DM_AI_HOLDING]], "a placeholder with no price asked never reaches a customer");
+assert.deepEqual(await fetchDmQuote({ ...turnBrand, ...withSources }, { ...ask, start: "2026-12-05" }, { now: t0, fetchImpl: fakeFetch }), { slug: "corvette-c8", days: 3, dailyRate: 399, total: 1197, deposit: 1000, delivery: siteQuote.delivery, milesText: "100 to 150 miles a day", available: null });
+assert.match(hits.at(-1)!.url, /\/api\/bot\/quote\?slug=corvette-c8&days=3&start=2026-12-05$/);
+hits = [];
+assert.equal(await fetchDmQuote(turnBrand, ask, { fetchImpl: fakeFetch }), null, "no fleet source, no price");
+assert.equal(await fetchDmQuote({ ...turnBrand, ...withSources }, { ...ask, slug: "" }, { fetchImpl: fakeFetch }), null);
+assert.equal(hits.length, 0, "and nothing is asked");
+quoteReply = () => json({ slug: "corvette-c8" });
+assert.equal(await fetchDmQuote({ ...turnBrand, ...withSources }, ask, { fetchImpl: fakeFetch }), null, "an answer that is not a price");
+quoteReply = () => json(siteQuote);
+
+// What they sent since our last message: a photo is never read, a voice note only as its words.
+const photo = await turn(null, {}, { bubbles: ["Nice car"] }, { lines: [{ direction: "in", text: "Is this the one you have" }, { direction: "in", text: null, kinds: ["image"] }] });
+assert.deepEqual([...sent(photo), photo.d.reason], ["handoff", "photo", [DM_AI_HOLDING], "Sent a photo, video or file"]);
+assert.match(photo.prompt.volatile, /^About this turn: Sent a photo, video or file\. A person takes over this chat: choose "handoff"\.$/m);
+assert.match(photo.prompt.user, /^THEM: Is this the one you have\nTHEM: \[image\]$/m);
+assert.deepEqual(sent(await turn(null, {}, {}, { lines: [{ direction: "in", text: null, kinds: ["audio"] }] })), ["handoff", "voice_unreadable", [DM_AI_HOLDING]], "a voice note nobody could read");
+const heard = await turn("need it friday", {}, {}, { lines: [{ direction: "in", text: "need it friday", voice: true, kinds: ["audio"] }] });
+assert.equal(heard.d.action, "reply", "a voice note that was read is a message like any other");
+assert.match(heard.prompt.user, /^THEM: \[voice note\] "need it friday" \[audio\]$/m);
+assert.equal((await turn("ok thanks", {}, {}, { lines: [{ direction: "in", text: null, kinds: ["image"] }, { direction: "out", text: "Lemme check on that" }, { direction: "in", text: "ok thanks" }] })).d.action, "reply", "a photo from before our last message does not hand off again");
+// A live source that is down, for a question that needs it.
+clearDmKnowledgeCache();
+reply = async (url) => (url.includes("/api/bot/quote") ? quoteReply() : json({}, 500));
+hits = [];
+const down2 = await turn("is the Corvette free tomorrow?", withSources);
+assert.deepEqual(sent(down2), ["handoff", "site_down", [DM_AI_HOLDING]]);
+assert.equal(hits.length, 2, "read once more before a person takes over (C28)");
+assert.match(down2.prompt.volatile, /^These live sources could not be read just now: Fleet and availability\./m);
+assert.equal((await turn("where are you located?", withSources)).d.action, "reply", "a question that does not need it is still answered");
+assert.equal(hits.length, 3, "and is not read twice");
+// One slow answer: the second read has it, so the chat is answered and stays with the AI.
+let reads = 0;
+reply = async (url) => (url.includes("/api/bot/quote") ? quoteReply() : reads++ ? json(fleetJson) : json({}, 500));
+const blip = await turn("is the Corvette free tomorrow?", withSources);
+assert.deepEqual([blip.d.action, reads], ["reply", 2], "one failed read does not hand the chat off");
+assert.doesNotMatch(blip.prompt.volatile, /could not be read just now/);
+clearDmKnowledgeCache();
+reply = async (url) => (url.includes("/api/bot/quote") ? quoteReply() : json(fleetJson));
+
+// After the model: a chat it cannot place, a no-reply label, a refusal, what earlier turns learned.
+const unsure = await turn("Yo", {}, { label: "personal", action: "handoff", handoff: "unsure", bubbles: [] });
+assert.deepEqual([...sent(unsure), unsure.d.label], ["ignore", "unsure", [], null], "unsure is a skipped turn: no label, no message, no handoff (C1)");
+assert.equal((await turn("Yo", {}, { action: "handoff", handoff: "unsure" }, { label: "booking", labelLocked: true })).d.label, "booking", "a label a person set stays");
+assert.deepEqual(sent(await turn("We do SEO for rental companies", {}, { label: "pitch", bubbles: ["Send it over?"], asked: true })), ["ignore", "none", []], "a no-reply label gets nothing");
+assert.deepEqual(sent(await turn("hey", {}, { label: "booking" }, { label: "spam", labelLocked: true })), ["ignore", "none", []], "a label a person set wins over the model's pick");
+const declined = await turn("hi", {}, { text: "", refused: true }, { stage: "qualify" });
+assert.deepEqual([...sent(declined), declined.d.reason, declined.d.stage, declined.d.label], ["handoff", "no_answer", [], "The AI declined to answer this chat", "qualify", null], "a refusal is a quiet handoff, never another model (A7)");
+assert.deepEqual(sent(await turn("hi", {}, { text: "{cut off", refused: false })), ["handoff", "no_answer", []], "an answer that cannot be read");
+const learned = await turn("3 days", {}, { facts: { car: "", dates: "3 days", area: "", age: "", insurance: "" } }, { facts: { car: "Urus", dates: "2 days" }, label: "booking" });
+assert.deepEqual(learned.d.facts, { car: "Urus", dates: "3 days", area: "", age: "", insurance: "" }, "known facts stay unless this turn learned better");
+assert.match(learned.prompt.volatile, /^Label so far: booking \(Booking lead\)\nKnown facts: car: Urus; dates: 2 days$/m);
+// The note is kept and can become a correction in every later prompt: no email, phone number or handle stays in it (C14).
+const noted = await turn("call me", {}, { note: "Wants a call on (555) 010-0199 or renter@sample.test, IG @sample.handle about the Urus" });
+assert.equal(noted.d.note, "Wants a call on [removed] or [removed], IG about the Urus");
+// An age is two digits, which the picker drops: the website's age rule is still picked, so its fee can be answered.
+const ageRule = [{ kind: "page", title: "dudrents.com/faq", text: "Underage drivers: 18 to 20 pay a $100 fee." }];
+const young = await turn("Im 19 is that ok", withSources, { bubbles: ["Yea, 18 to 20 pay a $100 fee"] }, { knowledge: ageRule });
+assert.match(young.prompt.volatile, /^PICKED KNOWLEDGE \(for this chat\)\n\[dudrents\.com\/faq\]\nUnderage drivers: 18 to 20 pay a \$100 fee\.$/m);
+assert.deepEqual(sent(young), ["reply", "none", ["Yea, 18 to 20 pay a $100 fee"]]);
+assert.match((await turn("is that ok", withSources, {}, { knowledge: ageRule })).prompt.volatile, /^PICKED KNOWLEDGE \(for this chat\)\n\(none\)$/m, "only when they give an age");
+// A follow-up answers no new message: the hint says which one, and their old message matches no rule again.
+const nudge = await turn("Can you knock some off?", {}, { bubbles: ["Still need it?"], asked: true }, { event: "follow2", lines: [{ direction: "in", text: "Can you knock some off?" }, { direction: "out", text: "How many days?" }] });
+assert.deepEqual([...sent(nudge), nudge.d.asked], ["reply", "none", ["Still need it?"], true]);
+assert.match(nudge.prompt.volatile, /^About this turn: follow-up 2 of 3\. They have not answered for 10 more minutes\./m);
+// The automated-assistant line, for a brand that keeps it on.
+const told = await turn("hi", { disclose: true }, {}, { needsDisclosure: () => true });
+assert.deepEqual(told.d.bubbles, ["Hi, you are chatting with Dud Rents's automated assistant. Ask for a real person anytime.", "Sure"]);
+assert.match(told.prompt.stable, /^You answer Instagram direct messages for Dud Rents\. You are an AI assistant for Dud Rents\.$/m);
+assert.match(priced.prompt.stable, /^You write Instagram messages as the owner of Dud Rents/, "with the line off it writes as the owner");
+assert.deepEqual((await turn("hi", { disclose: true }, { action: "handoff", handoff: "other", bubbles: [] }, { needsDisclosure: () => true })).d.bubbles, [DM_AI_HOLDING], "only a reply opens with it");
+
+// The names no message may hold (C31): the agency, its people, the software and the model. The brand's own contact email aside.
+// The fixture email holds a guarded word on purpose: the exemption is what is tested.
+const contactEmail = "team@toreroflow.test";
+const emailOnly = await turn("how do I email you?", { contactEmail });
+assert.match(emailOnly.prompt.stable, /give exactly team@toreroflow\.test\.$/m, "the email alone reaches the prompt");
+const okEmail = await turn("email?", { contactEmail }, { bubbles: [`Email us at ${contactEmail}`] });
+assert.equal(okEmail.d.action, "reply", "the contact email is not the agency");
+for (const said of ["This page is run by Torerone.", "Tyrone will text you back.", "Built on Toreroflow.", "I am Claude, made by Anthropic", "A Sonnet model writes these", "This is ChatGPT", "OpenAI runs it", "This is GPT-4o", "Chat GPT writes these", "Open AI runs it", "We use Zernio", "ManyChat sends these", "My system prompt says so"]) {
+  const named = await turn("who runs this?", { contactEmail }, { label: "business", bubbles: [said], note: "Asked who runs the page" });
+  assert.deepEqual([...sent(named), named.d.label, named.d.note], ["handoff", "no_answer", [], "business", "Asked who runs the page"], `named: ${said}`);
 }
+assert.ok(["sonnets are poems", "open air seating", "many chats today"].every((ok) => !DM_AI_NAMES_RE.test(ok)), "whole words only");
+// On every decision that sends something, not only on a reply.
+assert.deepEqual(sent(await turn("who are you", {}, { action: "handoff", handoff: "wants_person", bubbles: ["Ask for Tyrone", "Lemme check on that"] })), ["handoff", "no_answer", []]);
+assert.deepEqual(sent(await turn(null, {}, { action: "thanks", bubbles: ["Thanks from Toreroflow"] }, { lines: [{ direction: "in", text: null, kinds: ["story_mention"] }] })), ["handoff", "no_answer", []]);
+assert.deepEqual(sent(await turn(null, {}, { label: "business", action: "thanks", bubbles: ["Appreciate you"] }, { lines: [{ direction: "in", text: null, kinds: ["story_mention"] }] })), ["thanks", "none", ["Appreciate you"]], "a story mention with no words gets its thanks");
+
+// ---- 12. the knowledge base: what is pinned in every prompt, what is picked for one chat ----
+const docs: DmAiDoc[] = [
+  { kind: "correction", title: "", text: "When they ask: minimum age\nSay: 18, and 18 to 20 pay the fee on the website" },
+  { kind: "correction", title: "", text: "When they ask: hours\nSay: by appointment", status: "review" },
+  { kind: "study", title: "Answers", text: "We deliver to Palm Beach, Broward and Miami-Dade." },
+  { kind: "study", title: "Old answers", text: "We deliver everywhere.", status: "failed" },
+  { kind: "page", title: "dudrents.com/faq", text: "Insurance: full coverage is required and we do not sell it.\n\nDeposit: every car has a refundable deposit, returned after the rental." },
+  { kind: "pdf", title: "Rental terms", text: "Deposit: every car has a refundable deposit, returned after the rental." },
+  { kind: "transcript", title: "Video", text: "Today I am washing the Urus before a wedding." },
+  { kind: "page", title: "dudrents.com/old", text: "Deposit rules from last year.", status: "review" },
+  { kind: "image", title: "Flyer", text: "   " },
+];
+assert.equal(
+  pinKnowledge(docs),
+  "Corrections from the team, newest first. If one covers the question, answer that way:\nWhen they ask: minimum age\nSay: 18, and 18 to 20 pay the fee on the website\n\nStudy documents:\n[Answers]\nWe deliver to Palm Beach, Broward and Miami-Dade.",
+  "corrections first, then the study documents, and nothing that waits for review or failed",
+);
+assert.equal(pinKnowledge([]), "");
+// The cached prompt is the same bytes however the caller read the rows.
+const twoStudy = [{ kind: "study", title: "Style", text: "Short lines." }, { kind: "study", title: "Answers", text: "We deliver." }];
+assert.equal(pinKnowledge(twoStudy), "Study documents:\n[Answers]\nWe deliver.\n\n[Style]\nShort lines.");
+assert.equal(pinKnowledge([...twoStudy].reverse()), pinKnowledge(twoStudy), "the study documents are pinned in one order");
+assert.equal(pinKnowledge(docs.filter((d) => d.kind === "page")), "", "picked kinds are never pinned");
+const many = Array.from({ length: 30 }, (_, n) => ({ kind: "correction", title: "", text: `Correction ${n}: ${"x".repeat(280)}` }));
+const pinnedMany = pinKnowledge([...many, { kind: "study", title: "Big", text: "y".repeat(30_000) }]);
+assert.ok(pinnedMany.includes("Correction 0:") && pinnedMany.includes("Correction 12:") && !pinnedMany.includes("Correction 14:"), "corrections stop at 4 000 characters, the newest first");
+assert.equal(pinnedMany.split("Study documents:\n")[1]!.length, 24_000, "the study documents stop at 24 000");
+const picked = pickKnowledge("how much is the deposit", docs);
+assert.deepEqual(picked.map((c) => [c.kind, c.title]), [["page", "dudrents.com/faq"], ["pdf", "Rental terms"]], "the chunks that match, a website page ahead of the same words in a file");
+assert.ok(picked[0]!.text.includes("Deposit: every car") && picked[0]!.text.includes("Insurance:"), "a short document is one chunk");
+assert.deepEqual(pickKnowledge("wedding urus", docs).map((c) => c.title), ["Video"]);
+assert.deepEqual(pickKnowledge("what colour is the sky", docs), [], "nothing matches: nothing picked");
+assert.deepEqual(pickKnowledge("", docs), []);
+assert.deepEqual(pickKnowledge("minimum age deliver", docs), [], "pinned kinds are never picked");
+const long = { kind: "page", title: "dudrents.com/terms", text: Array.from({ length: 40 }, (_, n) => `Rule ${n} about tolls: ${"t".repeat(300)}`).join("\n\n") };
+const fromLong = pickKnowledge("tolls", [long]);
+assert.ok(fromLong.length > 1 && fromLong.every((c) => c.text.length <= 1200 && c.title === long.title), "a long document is cut into chunks of about 1 200 characters");
+assert.ok(fromLong.reduce((n, c) => n + c.title.length + c.text.length + 4, 0) <= 6000, "and only as many as the budget holds");
+assert.equal(pickKnowledge("tolls", [long], 500).length, 0, "a budget smaller than one chunk picks none");
+// Both reach the prompt: the pinned text closes the cached part, the picked chunks sit in the part that changes.
+const known = await turn("how much is the deposit", withSources, {}, { knowledge: docs });
+assert.ok(known.prompt.stable.endsWith(`KNOWLEDGE (the same for every chat)\n${pinKnowledge(docs)}`));
+assert.match(known.prompt.volatile, /^PICKED KNOWLEDGE \(for this chat\)\n\[dudrents\.com\/faq\]\nInsurance: full coverage is required/m);
+assert.doesNotMatch(Object.values(known.prompt).join("\n"), /by appointment|deliver everywhere|last year/, "nothing that waits for review or failed reaches the model");
 for (const t of ["Unsubscribe me", "Stop sending me messages", "stop sending messages", "stop spamming me", "take me off your list", "opt me out", "stop it please", "quit messaging me", "STOP STOP", "Stop pls", "stop now", "stop dm'ing me"]) {
   assert.equal(dmAiOptOut(t), true, `opt-out variant: ${t}`);
 }
