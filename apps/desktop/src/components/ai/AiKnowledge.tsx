@@ -1,0 +1,553 @@
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import Pf from "../Pf";
+import { useToast } from "../Toasts";
+import { ApiError, type ClientSummary } from "../../lib/api";
+import { useIsPhone } from "../../lib/phone";
+import { usePageHead } from "../../lib/pageHead";
+import { PF_ID } from "../../lib/platforms";
+import { askLines, groupSources, kindTag, knowledgeLink, plural, sourcePill } from "../../lib/aiMetrics";
+import { aiResponder, KNOWLEDGE_GROUPS, type KnowledgeSource, type ResponderAccount, type TestResult } from "../../lib/aiResponder";
+import { CouldNotLoad, Dialog, I, Skeleton, Switch } from "../automations/parts";
+import { LabelPill } from "./AiSent";
+import "./areas.css";
+
+/**
+ * Workflows > AI Responder > Knowledge base (?view=knowledge; mockups
+ * Knowledge and PhoneKnowledge), and the same adders and list inside setup
+ * step 1 (`embedded`). What the AI answers from: files dropped or picked,
+ * links (one page or the whole site), the DM study, video transcripts and the
+ * corrections a thumbs-down taught it. A source that needs a look waits for
+ * "Use it". The Ask panel sends a question through the test route, so nothing
+ * goes to a real person, and shows the answer, whether it was read live or
+ * from the stored sources, and the label. Viewers read only.
+ */
+
+const MAX_FILES = 10;
+const MAX_BYTES = 25 * 1024 * 1024;
+const POLL_MS = 5000;
+/** Questions anyone might ask, so the panel works for every brand. */
+const PRESETS = ["Is anything free this weekend?", "How much is it?", "Do I need a deposit?", "How do I book?"];
+const gone = (e: unknown): boolean => e instanceof ApiError && e.status === 404;
+const acctName = (a: { platform: string; handle: string }): string => (a.platform === "facebook" ? "Messenger" : `@${a.handle}`);
+
+export default function AiKnowledge({
+  client,
+  accounts = [],
+  viewer,
+  embedded = false,
+  onChanged,
+}: {
+  client: ClientSummary;
+  /** The accounts it answers on: the Ask panel answers in one account's voice. null while they load. */
+  accounts?: ResponderAccount[] | null;
+  viewer: boolean;
+  /** Inside setup step 1: the adders and the list only, no page head, no Ask panel. */
+  embedded?: boolean;
+  /** A source was added, read again, accepted or removed. */
+  onChanged?(): void;
+}) {
+  const isPhone = useIsPhone();
+  const toast = useToast();
+  const [list, setList] = useState<KnowledgeSource[] | null>(null);
+  const [err, setErr] = useState(false);
+  /** "files", "link", or the id of the source being changed. */
+  const [busy, setBusy] = useState<string | null>(null);
+  const [over, setOver] = useState(false);
+  const [link, setLink] = useState("");
+  const [whole, setWhole] = useState(true);
+  const [confirm, setConfirm] = useState<KnowledgeSource | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const r = await aiResponder.knowledge(client.id);
+      setList(Array.isArray(r?.sources) ? r.sources : []);
+      setErr(false);
+    } catch (e) {
+      // A server without this route yet answers 404: an empty knowledge base, not an error.
+      if (gone(e)) setList((l) => l ?? []);
+      else setErr(true);
+    }
+  }, [client.id]);
+  useEffect(() => {
+    void load();
+  }, [load]);
+  const reading = (list ?? []).some((s) => sourcePill(s.status).cls === "info");
+  // ponytail: asks again every 5 s while a source is reading, with no cap. Back off if a stuck row ever matters.
+  useEffect(() => {
+    if (!reading) return;
+    const t = window.setInterval(() => document.visibilityState === "visible" && void load(), POLL_MS);
+    return () => window.clearInterval(t);
+  }, [reading, load]);
+
+  usePageHead(
+    embedded
+      ? null
+      : isPhone
+        ? { title: "Knowledge base", crumb: "AI Responder" }
+        : { title: "Knowledge base", crumb: "AI Responder", sub: viewer ? "What the AI answers from." : "What the AI answers from. Only you can change it." },
+  );
+
+  const changed = async () => {
+    await load();
+    onChanged?.();
+  };
+  const addFiles = async (picked: FileList) => {
+    const all = [...picked];
+    const ok = all.filter((f) => f.size <= MAX_BYTES);
+    if (ok.length < all.length) toast.error(`${plural(all.length - ok.length, "file")} left out: each file can be up to 25 MB.`);
+    if (!ok.length) return;
+    setBusy("files");
+    try {
+      // The route takes 10 files a call.
+      for (let i = 0; i < ok.length; i += MAX_FILES) await aiResponder.addFiles(client.id, ok.slice(i, i + MAX_FILES));
+      toast.success(`${plural(ok.length, "file")} added. The AI is reading ${ok.length === 1 ? "it" : "them"} now.`);
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 413) toast.error("That upload is too big. Each file can be up to 25 MB.");
+      else if (gone(e)) toast.error("This server cannot add files to the knowledge base yet.");
+      else toast.fail("Could not add the files", e);
+    } finally {
+      setBusy(null);
+      void changed();
+    }
+  };
+  const addLink = async () => {
+    const url = knowledgeLink(link);
+    if (!url) return toast.error("That is not a link the AI can read. Paste one like https://example.com");
+    setBusy("link");
+    try {
+      await aiResponder.addLink(client.id, url, whole);
+      setLink("");
+      toast.success(whole ? "Reading the whole site now. Its pages show here as they finish." : "Reading that page now.");
+      void changed();
+    } catch (e) {
+      if (gone(e)) toast.error("This server cannot add links to the knowledge base yet.");
+      else toast.fail("Could not add the link", e);
+    } finally {
+      setBusy(null);
+    }
+  };
+  const act = async (s: KnowledgeSource, what: "read" | "accept" | "remove") => {
+    setBusy(s.id);
+    try {
+      if (what === "remove") {
+        await aiResponder.removeSource(client.id, s.id);
+        setList((l) => l && l.filter((x) => x.id !== s.id));
+      } else {
+        const r = await (what === "read" ? aiResponder.readNow : aiResponder.accept)(client.id, s.id);
+        if (r?.source) setList((l) => l && l.map((x) => (x.id === s.id ? r.source : x)));
+      }
+      toast.success(what === "remove" ? (s.kind === "correction" ? "Removed. The AI forgot that fix." : "Removed. The AI no longer answers from it.") : what === "read" ? `Reading ${s.name} again.` : `The AI answers from ${s.name} now.`);
+      void changed();
+    } catch (e) {
+      if (gone(e)) toast.error("This server cannot change the knowledge base yet.");
+      else toast.fail("Could not change it", e);
+    } finally {
+      setBusy(null);
+      setConfirm(null);
+    }
+  };
+
+  if (!list) return err ? <CouldNotLoad phone={isPhone} lastLoaded={null} onRetry={() => void load()} what="the knowledge base" /> : <Skeleton phone={isPhone} label="Loading the knowledge base" />;
+
+  const count = (cls: string) => list.filter((s) => sourcePill(s.status).cls === cls).length;
+  const tally = list.length > 0 && (
+    <span className="wa-tally" data-testid="ai.knowledge.tally">
+      <span className="au-pill ok">{count("ok")} ready</span>
+      <span className="au-pill info">{count("info")} reading</span>
+      <span className="au-pill warn">{count("warn")} needs a look</span>
+    </span>
+  );
+
+  const adders = !viewer && (
+    <>
+      <input
+        ref={fileInput}
+        type="file"
+        multiple
+        hidden
+        onChange={(e) => {
+          if (e.target.files?.length) void addFiles(e.target.files);
+          e.target.value = "";
+        }}
+        data-testid="ai.knowledge.files"
+      />
+      {isPhone ? (
+        <div className="wa-kadd">
+          <button type="button" className="mb-btn block" disabled={busy === "files"} onClick={() => fileInput.current?.click()} data-testid="ai.knowledge.add">
+            <I name="i-upload" />
+            {busy === "files" ? "Adding..." : "Add files"}
+          </button>
+          <p className="wa-sum">PDF, text documents, CSV, PNG, JPEG and other files</p>
+        </div>
+      ) : (
+        <div
+          className={`wa-drop${over ? " over" : ""}`}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setOver(true);
+          }}
+          onDragLeave={() => setOver(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setOver(false);
+            if (e.dataTransfer.files.length) void addFiles(e.dataTransfer.files);
+          }}
+          data-testid="ai.knowledge.drop"
+        >
+          <span className="ic">
+            <I name="i-upload" />
+          </span>
+          <span className="lt">
+            <b>Drop files here</b>
+            <small>PDF, text documents, CSV, PNG, JPEG and other files. Up to 25 MB each.</small>
+          </span>
+          <button type="button" className="ibx-btn" disabled={busy === "files"} onClick={() => fileInput.current?.click()} data-testid="ai.knowledge.add">
+            {busy === "files" ? "Adding..." : "Choose files"}
+          </button>
+        </div>
+      )}
+      <form
+        className={isPhone && !embedded ? "mb-card wa-klink" : "wa-klink"}
+        onSubmit={(e) => {
+          e.preventDefault();
+          void addLink();
+        }}
+        data-testid="ai.knowledge.link"
+      >
+        {isPhone ? (
+          <>
+            <div className="mb-inrow">
+              <input className="mb-input" type="text" inputMode="url" autoCapitalize="off" autoCorrect="off" spellCheck={false} value={link} onChange={(e) => setLink(e.target.value)} placeholder="Paste a website link" aria-label="Website or page link" />
+              <button type="submit" className="mb-btn" disabled={!link.trim() || busy === "link"}>
+                {busy === "link" ? "Adding..." : "Add"}
+              </button>
+            </div>
+            <div className="au-optrow">
+              <span className="lt">
+                <b>Read the whole site</b>
+                <small>{whole ? "Every page, FAQ and article" : "Only the page you paste"}</small>
+              </span>
+              <Switch on={whole} label="Read the whole site" onChange={setWhole} />
+            </div>
+          </>
+        ) : (
+          <>
+            <label className="ibx-input round">
+              <I name="i-link" />
+              <input type="text" inputMode="url" autoCapitalize="off" autoCorrect="off" spellCheck={false} value={link} onChange={(e) => setLink(e.target.value)} placeholder="Paste a website or page link" aria-label="Website or page link" />
+            </label>
+            <button type="button" role="checkbox" aria-checked={whole} className="au-check" onClick={() => setWhole((v) => !v)}>
+              <span className="box">{whole && <I name="i-check" />}</span>
+              Read the whole site
+            </button>
+            <button type="submit" className="ibx-btn on" disabled={!link.trim() || busy === "link"}>
+              {busy === "link" ? "Adding..." : "Add link"}
+            </button>
+          </>
+        )}
+      </form>
+    </>
+  );
+
+  const row = (s: KnowledgeSource) => {
+    const pill = sourcePill(s.status);
+    const isReading = pill.cls === "info";
+    const meta = s.meta || (s.pages != null ? plural(s.pages, "page") : "");
+    // The note says why it needs a look or could not be read, so it is amber on those rows.
+    const note = s.note && s.note !== meta ? s.note : "";
+    const flagged = pill.cls === "warn" || pill.cls === "bad";
+    const btn = isPhone ? "mb-btn sm" : "ibx-btn";
+    return (
+      <div key={s.id} className="wa-krow" data-testid="ai.knowledge.row" data-status={s.status}>
+        <span className="au-kw">{kindTag(s.kind, s.name)}</span>
+        <span className="lt">
+          <b>{s.name}</b>
+          {meta && <small>{meta}</small>}
+          {note && <small className={flagged ? "why" : undefined}>{note}</small>}
+        </span>
+        <span className={viewer ? "acts ro" : "acts"}>
+          {!viewer && s.status === "review" && (
+            <button type="button" className={btn} disabled={busy === s.id} onClick={() => void act(s, "accept")} data-testid="ai.knowledge.use">
+              Use it
+            </button>
+          )}
+          {!viewer && (s.kind === "site" || pill.cls === "bad") && (
+            <button type="button" className={btn} disabled={busy === s.id || isReading} onClick={() => void act(s, "read")} data-testid="ai.knowledge.read">
+              {isReading ? "Reading" : "Read now"}
+            </button>
+          )}
+          <span className={`au-pill ${pill.cls}`}>{pill.label}</span>
+          {!viewer &&
+            (isPhone ? (
+              <button type="button" className="mb-ib ghost" aria-label={`Remove ${s.name}`} disabled={busy === s.id} onClick={() => setConfirm(s)} data-testid="ai.knowledge.remove">
+                <I name="i-trash" />
+              </button>
+            ) : (
+              <button type="button" className="au-lnk" aria-label={`Remove ${s.name}`} disabled={busy === s.id} onClick={() => setConfirm(s)} data-testid="ai.knowledge.remove">
+                Remove
+              </button>
+            ))}
+        </span>
+      </div>
+    );
+  };
+  const sources = (
+    <>
+      {isPhone && !embedded && (
+        <div className="au-sech">
+          <h2>{plural(list.length, "source")}</h2>
+          {!viewer && <span className="small muted">Only you can change these</span>}
+        </div>
+      )}
+      {isPhone && tally}
+      <section className={`wa-klist${embedded ? " in" : isPhone ? " au-rlist" : " au-card p0"}`} aria-label="In the knowledge base" data-testid="ai.knowledge.list">
+        {!isPhone && (
+          <div className="wa-qhead">
+            <div className="sect-t">
+              <h3>In the knowledge base</h3>
+              <small>{plural(list.length, "source")}</small>
+            </div>
+            {tally}
+          </div>
+        )}
+        {!list.length && <p className="wa-qempty">{viewer ? "Nothing in the knowledge base yet." : "Nothing here yet. Add a file or a link, and the AI starts reading it."}</p>}
+        {groupSources(list, KNOWLEDGE_GROUPS).map((g) => (
+          <Fragment key={g.group}>
+            <div className="wa-kgh">
+              <b>{g.group}</b>
+              <span>{g.rows.length}</span>
+            </div>
+            {g.rows.map(row)}
+          </Fragment>
+        ))}
+      </section>
+    </>
+  );
+  const dialog = confirm && (
+    <Dialog
+      phone={isPhone}
+      title={confirm.kind === "correction" ? "Remove this correction?" : "Remove this source?"}
+      sub={confirm.kind === "correction" ? "The AI forgets this fix and answers the way it did before." : "The AI stops answering from it. You can add it again later."}
+      onClose={() => setConfirm(null)}
+      foot={
+        <>
+          <button type="button" className={isPhone ? "mb-btn" : "au-hbtn"} onClick={() => setConfirm(null)}>
+            Cancel
+          </button>
+          <button type="button" className={isPhone ? "mb-btn danger" : "au-hbtn pri"} disabled={busy === confirm.id} onClick={() => void act(confirm, "remove")} data-testid="ai.knowledge.remove.yes">
+            {busy === confirm.id ? "Removing..." : "Remove"}
+          </button>
+        </>
+      }
+      testId="ai.knowledge.confirm"
+    >
+      <p className="au-help">{confirm.name}</p>
+    </Dialog>
+  );
+
+  if (embedded) {
+    return (
+      <>
+        {adders}
+        {sources}
+        {dialog}
+      </>
+    );
+  }
+  const notes = (
+    <>
+      <div className={isPhone ? "au-slim info" : "au-notice info wa-note"}>
+        <I name="i-info" />
+        <span className="grow">
+          <b>Live from the website, never stored:</b> availability, rates, deposits and promo codes.
+        </span>
+      </div>
+      <div className={isPhone ? "au-slim" : "au-notice wa-note"}>
+        <I name="i-shield" />
+        <span className="grow">
+          <b>Never read:</b> anything behind a login, except what the live sources share.
+        </span>
+      </div>
+    </>
+  );
+  const ask = <Ask phone={isPhone} clientId={client.id} accounts={accounts} viewer={viewer} />;
+  if (isPhone) {
+    return (
+      <>
+        {adders}
+        {sources}
+        {ask}
+        {notes}
+        {dialog}
+      </>
+    );
+  }
+  return (
+    <div className="wa-aigrid">
+      <div className="wa-col">
+        {adders}
+        {sources}
+        {notes}
+      </div>
+      <aside className="wa-side">{ask}</aside>
+      {dialog}
+    </div>
+  );
+}
+
+// -----------------------------------------------------------------------------
+// Ask the knowledge base: the test route, one chat at a time
+// -----------------------------------------------------------------------------
+
+interface Turn {
+  q: string;
+  out: TestResult;
+}
+
+function Ask({ phone, clientId, accounts: loaded, viewer }: { phone: boolean; clientId: string; accounts: ResponderAccount[] | null; viewer: boolean }) {
+  const toast = useToast();
+  const accounts = loaded ?? [];
+  const [acctId, setAcctId] = useState<string | null>(null);
+  const [turns, setTurns] = useState<Turn[]>([]);
+  const [text, setText] = useState("");
+  /** The question on its way. */
+  const [asking, setAsking] = useState<string | null>(null);
+  const acct = accounts.find((a) => a.accountId === acctId) ?? accounts.find((a) => a.settings.enabled) ?? accounts[0] ?? null;
+
+  const ask = async (q: string) => {
+    const question = q.trim();
+    if (!question || !acct || asking) return;
+    setAsking(question);
+    try {
+      // The chat so far goes along, so "When is it free?" is about what was asked before (C15).
+      const lines = askLines(turns.map((t) => ({ q: t.q, bubbles: t.out.bubbles ?? [] })));
+      const out = await aiResponder.test(clientId, { accountId: acct.accountId, text: question, ...(lines.length ? { lines } : {}) });
+      setTurns((t) => [...t, { q: question, out }]);
+      setText("");
+    } catch (e) {
+      if (gone(e)) toast.error("This server cannot answer test questions yet.");
+      else toast.fail("The AI could not answer", e);
+    } finally {
+      setAsking(null);
+    }
+  };
+
+  return (
+    <section className={phone ? "mb-card wa-ask" : "au-card wa-ask"} data-testid="ai.knowledge.ask">
+      <div className="sect-t">
+        <h3>Ask the knowledge base</h3>
+        <small>Pick a question</small>
+      </div>
+      {viewer ? (
+        <p className="au-help">Read only. The team can ask it questions here.</p>
+      ) : !acct ? (
+        <p className="au-help">{loaded ? "Connect an Instagram account first. It answers in that account's voice." : "Loading the accounts..."}</p>
+      ) : (
+        <>
+          {accounts.length > 1 && (
+            <label className="au-select">
+              <Pf p={PF_ID[acct.platform]} size="xs" />
+              <select
+                value={acct.accountId}
+                onChange={(e) => {
+                  setAcctId(e.target.value);
+                  setTurns([]);
+                }}
+                aria-label="Account"
+              >
+                {accounts.map((a) => (
+                  <option key={a.accountId} value={a.accountId}>
+                    {acctName(a)}
+                  </option>
+                ))}
+              </select>
+              <I name="i-chev" className="chev" />
+            </label>
+          )}
+          <div className="ibx-chips" aria-label="Pick a question">
+            {PRESETS.map((p) => (
+              <button key={p} type="button" className="ibx-chip" disabled={!!asking} onClick={() => void ask(p)} data-testid="ai.knowledge.preset">
+                {p}
+              </button>
+            ))}
+          </div>
+          <p className="wa-askctx">
+            <span>
+              {turns.length ? "Same chat" : "New chat"} on {acctName(acct)}. Nothing is sent.
+            </span>
+            {turns.length > 0 && (
+              <button type="button" className="au-lnk" onClick={() => setTurns([])}>
+                New chat
+              </button>
+            )}
+          </p>
+          {turns.map((t, i) => (
+            <AskTurn key={i} turn={t} />
+          ))}
+          {asking && (
+            <>
+              <div className="au-dmcard q">
+                <p>{asking}</p>
+              </div>
+              <p className="au-help" role="status">
+                Writing...
+              </p>
+            </>
+          )}
+          <form
+            className="wa-askf"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void ask(text);
+            }}
+          >
+            <input className={phone ? "mb-input" : "au-input"} type="text" maxLength={1000} value={text} onChange={(e) => setText(e.target.value)} placeholder="Or type your own question" aria-label="Your question" />
+            <button type="submit" className={phone ? "mb-btn" : "ibx-btn on"} disabled={!text.trim() || !!asking} data-testid="ai.knowledge.ask.go">
+              Ask
+            </button>
+          </form>
+        </>
+      )}
+    </section>
+  );
+}
+
+/** One question and what the AI would answer: the bubbles, Live or Stored with the source, and the label. */
+function AskTurn({ turn }: { turn: Turn }) {
+  const out = turn.out;
+  const used = out.used ?? [];
+  const quiet = out.action !== "reply" && out.action !== "thanks";
+  return (
+    <div className="wa-turn" data-testid="ai.knowledge.answer">
+      <div className="au-dmcard q">
+        <p>{turn.q}</p>
+      </div>
+      {(out.bubbles ?? []).map((b, i) => (
+        <div key={i} className="au-dmcard">
+          <p>{b}</p>
+        </div>
+      ))}
+      {quiet && <p className="au-help warn">{out.optOut ? "Opted out: the AI stays quiet in this chat" : out.action === "handoff" ? `It would hand this to your team: ${out.reason}` : out.reason || "No reply needed"}</p>}
+      <div className="wa-tres">
+        <div className="wa-kvr">
+          <span className="k">Source</span>
+          <span className="v">
+            {used.length
+              ? used.map((u, i) => (
+                  <span key={i} className="wa-asrc">
+                    <span className={`au-pill nodot${u.kind === "live" ? " ok" : ""}`}>{u.kind === "live" ? "Live" : "Stored"}</span>
+                    {u.name}
+                  </span>
+                ))
+              : out.source || (out.sources ? `Live sources: ${out.sources.filter((x) => x.ok).length} of ${out.sources.length} read` : "Nothing")}
+          </span>
+        </div>
+        <div className="wa-kvr">
+          <span className="k">Label</span>
+          <span className="v">{out.label ? <LabelPill label={out.label} /> : "No label"}</span>
+        </div>
+      </div>
+    </div>
+  );
+}

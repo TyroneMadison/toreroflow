@@ -253,6 +253,10 @@ export interface DmThreadView {
   contact: DmContactView;
   /** AI replies (F5) in this one chat. */
   ai: { off: boolean; handoffAt: string | null; handoffReason: string | null; pausedUntil: string | null };
+  /** AI Responder: the chat's one label, a value of DM_AI_LABELS (dmAi.ts). Missing on older servers. */
+  aiLabel?: string | null;
+  /** AI Responder: the newest message here was written by the AI. */
+  lastByAi?: boolean;
 }
 
 /** GET /clients/:id/dm/threads/:threadId: the details pane's Activity. */
@@ -295,4 +299,6 @@ export interface DmMessageView {
   status: "sent" | "failed";
   error: string | null;
   sentAt: string | null;
+  /** AI Responder: set when the AI wrote this message, to the kind of its draft ("reply", "handoff"). Only the team sees it. */
+  ai?: string | null;
 }

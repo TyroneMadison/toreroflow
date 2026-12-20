@@ -1,15 +1,28 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { DM_STAGE_LABEL, type DmAiDraftView, type DmMessageView, type DmStage, type DmThreadActivity, type DmThreadView } from "@toreroflow/core";
+import {
+  DM_AI_FACTS,
+  DM_AI_LABEL_NAME,
+  DM_AI_LABELS,
+  DM_STAGE_LABEL,
+  type DmAiDraftView,
+  type DmAiLabel,
+  type DmMessageView,
+  type DmStage,
+  type DmThreadActivity,
+  type DmThreadView,
+} from "@toreroflow/core";
 import { api, ApiError, type ClientSummary, type DmStatus } from "../../lib/api";
 import {
   accountName,
+  AI_STAYS_OUT,
   atHandle,
   channelName,
   clock,
   convoState,
   CONVO_LABEL,
   CONVO_STATES,
+  followRows,
   LIST_TABS,
   isDmChannel,
   isPinned,
@@ -19,6 +32,7 @@ import {
   mergeMessages,
   messageCount,
   messageSummary,
+  nearTime,
   NO_FILTERS,
   pollEvery,
   prependOlder,
@@ -41,6 +55,8 @@ import {
   type LiveState,
   type ReplyState,
 } from "../../lib/inbox";
+import { LABEL_TONE } from "../../lib/aiMetrics";
+import { aiResponder, threadAiInfo, type LabelCounts, type ThreadAiInfo } from "../../lib/aiResponder";
 import { useDmStream } from "../../lib/dmStream";
 import { useIsPhone } from "../../lib/phone";
 import { usePhoneBar } from "../../lib/phoneBar";
@@ -50,7 +66,7 @@ import { useAppState } from "../../state/AppState";
 import { Sheet, usePullToRefresh } from "../analytics/phoneBits";
 import DmConnect, { startInstagramConnect } from "../DmConnect";
 import { useToast } from "../Toasts";
-import { Avatar, Channel, EmojiPop, I, Message, Stage, StateChip } from "./parts";
+import { AiTag, Avatar, Channel, EmojiPop, I, LabelPill, Message, Stage, StateChip } from "./parts";
 import "./inbox.css";
 
 /*
@@ -69,6 +85,12 @@ import "./inbox.css";
  * read everything; every write control turns into the read-only notice, and
  * the server refuses their writes anyway (403). Marking read is the exception
  * (F7): opening a conversation and Mark all as read work for viewers too.
+ *
+ * AI Responder (mockups Inbox and PhoneInbox): a chips row filters by the AI's
+ * label, a row carries its label and the account, what the AI wrote has an AI
+ * tag only the team sees, what it did reads as lines between the bubbles, and
+ * Lead details holds the label, what it learned, the follow-ups and the AI
+ * switch of this one chat. A server without those fields shows none of it.
  */
 
 const RETRY_MS = 15_000;
@@ -81,6 +103,8 @@ interface ListResp {
   nextCursor: string | null;
   counts: { all: number; open: number; waiting: number; done: number; unread: number; paused: number };
   warnings: string[];
+  /** AI Responder: the chats under each label. Missing on older servers and for a brand without labels. */
+  labelCounts?: LabelCounts;
 }
 interface Detail {
   thread: DmThreadView;
@@ -99,6 +123,10 @@ interface ThreadAi {
   draft: DmAiDraftView | null;
   note: string | null;
 }
+
+/** The AI answers in this chat right now: on for the account, not switched off here, not handed off, not waiting after a team reply. */
+const aiAnswers = (t: DmThreadView, ai: ThreadAi | null): boolean =>
+  !!ai?.enabled && !t.ai?.off && !t.ai?.handoffAt && !(t.ai?.pausedUntil && Date.parse(t.ai.pausedUntil) > Date.now());
 
 const errText = (e: unknown, fallback: string) =>
   e instanceof ApiError && e.status === 403
@@ -213,7 +241,7 @@ export default function Inbox({
   }, [list, listErr, loadList]);
 
   // The rail's and the phone chip's unread count: the whole brand, not a filtered view.
-  const unfiltered = !filters.search && !filters.stage && !filters.tag && !filters.accountId && !filters.platform;
+  const unfiltered = !filters.search && !filters.stage && !filters.tag && !filters.accountId && !filters.platform && !filters.label;
   useEffect(() => {
     if (list && unfiltered) onUnread?.(list.counts.unread);
   }, [list, unfiltered, onUnread]);
@@ -360,7 +388,8 @@ export default function Inbox({
   /** One thread changed (PATCH, pause): both the list row and the open conversation take it. */
   const applyThread = useCallback((t: DmThreadView) => {
     setList((l) => (l ? { ...l, threads: l.threads.map((x) => (x.id === t.id ? { ...t, unread: x.unread } : x)) } : l));
-    setDetail((d) => (d && d.thread.id === t.id ? { ...d, thread: { ...t, unread: 0 } } : d));
+    // Lead details (what it learned, the follow-ups, the notes) ride on the thread's own answer: keep them.
+    setDetail((d) => (d && d.thread.id === t.id ? { ...d, thread: { ...t, unread: 0, ai: t.ai && { ...d.thread.ai, ...t.ai } } } : d));
   }, []);
 
   const patch = useCallback(
@@ -387,17 +416,33 @@ export default function Inbox({
     [client.id, applyThread, toast],
   );
 
-  /** AI replies in this one chat (F5): off, or "Let the AI answer again". */
+  /** The AI in this one chat (F5): off, or "Let the AI answer again". */
   const setAi = useCallback(
     async (t: DmThreadView, body: { off?: boolean; resume?: true }) => {
       try {
         const r = await api.post<{ thread: DmThreadView }>(`/clients/${client.id}/dm/threads/${t.id}/ai`, body);
         applyThread(r.thread);
       } catch (e) {
-        toast.fail("Could not change AI replies for this chat", e);
+        toast.fail("Could not change the AI in this chat", e);
       }
     },
     [client.id, applyThread, toast],
+  );
+
+  /** A person's own label for the chat. The server locks it, so the AI does not change it back. */
+  const setLabel = useCallback(
+    async (t: DmThreadView, label: DmAiLabel) => {
+      try {
+        const r = await aiResponder.setLabel(client.id, t.id, label);
+        applyThread(r.thread);
+        // The lock and the chip counts come with the next read.
+        void loadDetail(t.id, true);
+        void loadList(true);
+      } catch (e) {
+        toast.fail("Could not change the label", e);
+      }
+    },
+    [client.id, applyThread, loadDetail, loadList, toast],
   );
 
   const setConvo = useCallback(
@@ -562,7 +607,7 @@ export default function Inbox({
               )
             }
           >
-            <Details phone thread={shown} activity={detail?.thread.id === shown.id ? detail.activity : null} ai={detail?.thread.id === shown.id ? (detail.ai ?? null) : null} onAi={(b) => void setAi(shown, b)} viewer={viewer} knownTags={knownTags} onPatch={(b) => void patch(shown, b)} onPause={(p) => void setPause(shown, p)} onConvo={(s) => void setConvo(shown, s)} />
+            <Details phone thread={shown} activity={detail?.thread.id === shown.id ? detail.activity : null} ai={detail?.thread.id === shown.id ? (detail.ai ?? null) : null} info={threadAiInfo(detail?.thread.id === shown.id ? detail : null)} onAi={(b) => void setAi(shown, b)} onLabel={(l) => void setLabel(shown, l)} viewer={viewer} knownTags={knownTags} onPatch={(b) => void patch(shown, b)} onPause={(p) => void setPause(shown, p)} onConvo={(s) => void setConvo(shown, s)} />
           </Sheet>
         )}
       </div>
@@ -589,7 +634,9 @@ export default function Inbox({
               thread={shown}
               activity={detail?.thread.id === shown.id ? detail.activity : null}
               ai={detail?.thread.id === shown.id ? (detail.ai ?? null) : null}
+              info={threadAiInfo(detail?.thread.id === shown.id ? detail : null)}
               onAi={(b) => void setAi(shown, b)}
+              onLabel={(l) => void setLabel(shown, l)}
               viewer={viewer}
               knownTags={knownTags}
               onPatch={(b) => void patch(shown, b)}
@@ -697,6 +744,31 @@ function ThreadList({
       ))}
     </nav>
   );
+  // AI Responder: one chip per label with its count. Shown once a chat has a label (or one is picked),
+  // so a brand without the AI, and a server that does not count labels yet, keep the list they had.
+  const lc = list.labelCounts;
+  const labelChips = (!!filters.label || DM_AI_LABELS.some((l) => (lc?.[l] ?? 0) > 0)) && (
+    <nav className={`ibx-chips ibx-lchips${phone ? " accs" : " scroll"}`} aria-label="AI labels" data-testid="dm-labels">
+      <button type="button" className={`ibx-chip${!filters.label ? " on" : ""}`} aria-pressed={!filters.label} onClick={() => setFilters({ ...filters, label: null })} data-testid="dm-label-all">
+        All
+        {!filters.label && <small>{c.all}</small>}
+      </button>
+      {DM_AI_LABELS.map((l) => (
+        <button
+          key={l}
+          type="button"
+          className={`ibx-chip${filters.label === l ? " on" : ""}`}
+          aria-pressed={filters.label === l}
+          onClick={() => setFilters({ ...filters, label: filters.label === l ? null : l })}
+          data-testid={`dm-label-${l}`}
+        >
+          <span className={`ibx-ldot ${LABEL_TONE[l]}`} aria-hidden="true" />
+          {DM_AI_LABEL_NAME[l]}
+          <small>{lc?.[l] ?? 0}</small>
+        </button>
+      ))}
+    </nav>
+  );
   const seg = (
     <div className="ibx-seg full" role="tablist" aria-label="Conversation state">
       {LIST_TABS.map((t) => (
@@ -715,6 +787,14 @@ function ThreadList({
   const rows = list.threads.map((t) => {
     const unread = t.unread > 0;
     const name = t.platform === "facebook" ? who(t.contact) : (atHandle(t.contact)?.slice(1) ?? who(t.contact));
+    // AI Responder: the chat's label and the account it came to; the AI tag when the AI wrote last.
+    const acct = t.aiLabel && <span className="acct">@{t.accountHandle.replace(/^@/, "")}</span>;
+    const pv = (
+      <>
+        {t.lastByAi && <AiTag />}
+        <span className="pv">{previewLine(t)}</span>
+      </>
+    );
     return (
       <button
         key={t.id}
@@ -734,12 +814,13 @@ function ThreadList({
                 <span className="when">{ago(t.lastMessageAt, now)}</span>
               </span>
               <span className="l2">
-                <span className="pv">{previewLine(t)}</span>
+                {pv}
                 {unread && <span className="udot" aria-label={`${t.unread} unread`} />}
               </span>
               <span className="l2">
                 <StateChip thread={t} />
-                <Stage stage={t.contact.stage} />
+                {t.aiLabel ? <LabelPill label={t.aiLabel} /> : <Stage stage={t.contact.stage} />}
+                {acct}
               </span>
             </>
           ) : (
@@ -752,9 +833,15 @@ function ThreadList({
               </span>
               <span className="l2">
                 <StateChip thread={t} />
-                <span className="pv">{previewLine(t)}</span>
+                {pv}
                 {unread && <span className="udot" aria-label={`${t.unread} unread`} />}
               </span>
+              {t.aiLabel && (
+                <span className="l2">
+                  <LabelPill label={t.aiLabel} />
+                  {acct}
+                </span>
+              )}
             </>
           )}
         </span>
@@ -766,11 +853,12 @@ function ThreadList({
       Show more
     </button>
   );
-  const none = !list.threads.length && <p className="ibx-nomatch">No conversations match these filters.</p>;
+  const none = !list.threads.length && <p className="ibx-nomatch">{filters.label ? "No chats with this label right now." : "No conversations match these filters."}</p>;
 
   if (phone) {
     return (
       <>
+        {labelChips}
         {chips}
         <div className="ibx-ctl">
           {search}
@@ -814,6 +902,7 @@ function ThreadList({
         {seg}
         {search}
         {chips}
+        {labelChips}
         <div className="sb">
           <span className="tiny">{c.all} conversations</span>
           <span className="row">
@@ -954,7 +1043,9 @@ function Conversation({
   const [actionsFor, setActionsFor] = useState<DmMessageView | null>(null);
   const [rate, setRate] = useState(1);
   const msgsRef = useRef<HTMLDivElement>(null);
-  const items = useMemo(() => threadItems(detail?.messages ?? []), [detail?.messages]);
+  // AI Responder: what the AI did here ("No reply for 5 minutes. Follow-up 1 of 3") reads as lines between the bubbles.
+  const notes = threadAiInfo(detail).events;
+  const items = useMemo(() => threadItems(detail?.messages ?? [], undefined, notes), [detail?.messages, notes]);
   const byExternal = useMemo(() => new Map((detail?.messages ?? []).map((m) => [m.externalId, m])), [detail?.messages]);
   const state = replyState(thread, viewer);
   const native = thread.source === "native";
@@ -1068,6 +1159,7 @@ function Conversation({
         <small>
           {handle ?? (thread.platform === "facebook" ? "Messenger" : "")}
           <Channel platform={thread.platform} label={phone ? undefined : channelName(thread.platform)} />
+          {thread.aiLabel && <LabelPill label={thread.aiLabel} />}
         </small>
       </div>
       {phone ? (
@@ -1147,8 +1239,8 @@ function Conversation({
       )}
       {items.length === 0 && <p className="ibx-nomatch">No messages in this conversation yet.</p>}
       {items.map((it) =>
-        it.kind === "sep" ? (
-          <div key={it.key} className="ibx-dsep">
+        it.kind === "sep" || it.kind === "note" ? (
+          <div key={it.key} className={it.kind === "note" ? "ibx-dsep note" : "ibx-dsep"} data-testid={it.kind === "note" ? "dm-ai-note" : undefined}>
             {it.label}
           </div>
         ) : (
@@ -1596,6 +1688,12 @@ function Composer({
           </>
         )}
       </div>
+      {phone && ai?.mode === "autopilot" && aiAnswers(thread, ai) && (
+        <div className="ibx-wfoot" data-testid="dm-ai-stays-out">
+          <I name="i-spark" />
+          <span className="plain">{AI_STAYS_OUT}</span>
+        </div>
+      )}
       {ttHint && (
         <div className="ibx-wfoot" role="status" data-testid="dm-tiktok-hint">
           <I name="i-info" />
@@ -1622,7 +1720,9 @@ function Details({
   onPause,
   onConvo,
   ai = null,
+  info = {},
   onAi,
+  onLabel,
 }: {
   phone?: boolean;
   thread: DmThreadView;
@@ -1633,21 +1733,32 @@ function Details({
   onPause(pause: boolean): void;
   onConvo(s: ConvoState): void;
   ai?: ThreadAi | null;
+  /** AI Responder: the label's lock, what it learned and the follow-ups, from the thread's own answer. */
+  info?: ThreadAiInfo;
   onAi?(body: { off?: boolean; resume?: true }): void;
+  /** A person picks the label: the server locks it. */
+  onLabel?(label: DmAiLabel): void;
 }) {
   const c = thread.contact;
-  // AI replies in this chat (F5): off for the account, off here, handed off, paused after a team reply, or on.
+  // The AI in this chat (F5): off for the account, off here, handed off, paused after a team reply, or on.
   const tai = thread.ai ?? { off: false, handoffAt: null, handoffReason: null, pausedUntil: null };
   const aiPaused = !!tai.pausedUntil && Date.parse(tai.pausedUntil) > Date.now();
-  const aiState = !ai?.enabled
-    ? { text: "Off for this account", short: "Off", cls: "t3" }
+  const aiOn = !!ai?.enabled && !tai.off;
+  const aiState: { text: string; sub?: string } = !ai?.enabled
+    ? { text: "Off for this account" }
     : tai.off
-      ? { text: "Off in this chat", short: "Off here", cls: "warnc" }
+      ? { text: "Off in this chat", sub: "Only people reply here" }
       : tai.handoffAt
-        ? { text: "Handed to you", short: "Handed off", cls: "warnc" }
+        ? { text: "Handed to you", sub: [tai.handoffReason?.replace(/\.$/, ""), info.texted ? "A text was sent" : null].filter(Boolean).join(". ") }
         : aiPaused
-          ? { text: "Paused after your reply", short: "Paused", cls: "warnc" }
-          : { text: ai.mode === "autopilot" ? "Answers on its own" : "Writes drafts", short: ai.mode === "autopilot" ? "On" : "Drafts", cls: "okc" };
+          ? { text: "Paused after your reply", sub: `Answers again ${nearTime(tai.pausedUntil!)}` }
+          : { text: ai.mode === "autopilot" ? "Answers on its own" : "Writes drafts" };
+  // AI Responder: the chat's label (a person's pick is locked), what the AI learned and its follow-ups.
+  const label = thread.aiLabel ?? info.label ?? null;
+  const facts = DM_AI_FACTS.map((k) => [k, String(info.facts?.[k] ?? "").trim()] as const).filter(([, v]) => v);
+  const follows = followRows(info.followUps);
+  const [picking, setPicking] = useState(false);
+  useEffect(() => setPicking(false), [thread.id]);
   const [adding, setAdding] = useState(false);
   const [newTag, setNewTag] = useState("");
   const [notes, setNotes] = useState(c.notes ?? "");
@@ -1687,6 +1798,103 @@ function Details({
       </div>
     );
 
+  const lead = (
+    <>
+      {(label || ai?.enabled) &&
+        sec("Lead details", <>
+          <div className="ibx-leadh" data-testid="dm-lead">
+            {label ? <LabelPill label={label} /> : <span className="au-pill nodot">No label yet</span>}
+            {!viewer && onLabel && (
+              <button type="button" className="au-lnk" aria-expanded={picking} onClick={() => setPicking((v) => !v)} data-testid="dm-label-change">
+                Change label
+              </button>
+            )}
+          </div>
+          <p className="au-help">{!label ? "The AI labels a chat when it answers." : info.locked ? "Label set by your team. The AI leaves it as it is." : "Label picked by the AI"}</p>
+          {picking && onLabel && (
+            <>
+              <nav className="ibx-chips ibx-lpick" aria-label="Label">
+                {DM_AI_LABELS.map((l) => (
+                  <button key={l} type="button" className={`ibx-chip${label === l ? " on" : ""}`} aria-pressed={label === l} onClick={() => (setPicking(false), onLabel(l))} data-testid={`dm-label-set-${l}`}>
+                    <span className={`ibx-ldot ${LABEL_TONE[l]}`} aria-hidden="true" />
+                    {DM_AI_LABEL_NAME[l]}
+                  </button>
+                ))}
+              </nav>
+              <p className="au-help">Your pick stays: the AI does not change a label a person set.</p>
+            </>
+          )}
+        </>)}
+
+      {facts.length > 0 &&
+        sec("What it learned", <>
+          <div className={phone ? "mb-card list ibx-act" : "ibx-act"} data-testid="dm-learned">
+            {facts.map(([k, v]) => (
+              <div key={k} className={phone ? "mb-lrow" : "kv"}>
+                <span>{k.charAt(0).toUpperCase() + k.slice(1)}</span>
+                <b>{v}</b>
+              </div>
+            ))}
+          </div>
+        </>)}
+
+      {follows.length > 0 &&
+        sec("Follow-ups", <>
+          <ol className={phone ? "mb-card ibx-fu" : "ibx-fu"} data-testid="dm-followups">
+            {follows.map((f) => (
+              <li key={f.step} className={f.sent ? "sent" : undefined}>
+                <span className="d" aria-hidden="true">
+                  {f.sent && <I name="i-check" />}
+                </span>
+                <b>{f.name}</b>
+                <span className="t">{f.text}</span>
+              </li>
+            ))}
+            <li>
+              <span className="d quiet" aria-hidden="true" />
+              <b>Still no answer</b>
+              <LabelPill label="quiet" />
+            </li>
+          </ol>
+          <p className="au-help">They stop the moment {who(c).split(" ")[0]} replies.</p>
+        </>)}
+
+      {ai &&
+        sec("AI in this chat", <>
+          <div className="wa-swlist" data-testid="dm-ai-row">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={aiOn}
+              aria-label={`AI in this chat. ${aiState.text}`}
+              className={`wa-atog wa-sw ${aiOn ? "on" : "off"}`}
+              disabled={viewer || !ai.enabled || !onAi}
+              onClick={() => onAi?.({ off: !tai.off })}
+              data-testid="dm-ai-toggle"
+            >
+              <span className="h">
+                {aiState.text}
+                {aiState.sub && <small>{aiState.sub}</small>}
+              </span>
+              <b className="w">{aiOn ? "On" : "Off"}</b>
+              <span className={`au-tog${aiOn ? " on" : ""}`} aria-hidden="true" />
+            </button>
+          </div>
+          {!viewer && aiOn && (tai.handoffAt || aiPaused) && onAi && (
+            <button type="button" className={phone ? "mb-btn block" : "ibx-btn"} onClick={() => onAi({ resume: true })} data-testid="dm-ai-resume">
+              Let the AI answer again
+            </button>
+          )}
+          {ai.mode === "autopilot" && aiAnswers(thread, ai) && (
+            <div className={`ibx-banner info ibx-12h${phone ? " ph" : ""}`} data-testid="dm-ai-12h">
+              <I name="i-info" />
+              <div className="bt">{AI_STAYS_OUT}.</div>
+            </div>
+          )}
+        </>)}
+    </>
+  );
+
   return (
     <div className={phone ? "ibx-det ph" : "ibx-det"} data-testid="dm-details">
       <div className="info-h">
@@ -1712,6 +1920,8 @@ function Details({
           <p>{tiktok ? WHY_CLOSED_TT_2 : WHY_CLOSED_2}</p>
         </div>
       )}
+
+      {lead}
 
       {sec("Stage", <>
         {viewer ? (
@@ -1811,34 +2021,6 @@ function Details({
             )}
             <b className={rs.kind === "open" && rs.left ? "okc" : rs.kind === "closed" || rs.kind === "cap" ? "badc" : undefined}>{win}</b>
           </div>
-          {ai && (
-            <div className={phone ? "ibx-optrow" : "kv"} data-testid="dm-ai-row">
-              {phone ? (
-                <span className="lt">
-                  <b>AI replies</b>
-                  <small>{aiState.text}{tai.handoffReason && tai.handoffAt ? `: ${tai.handoffReason}` : ""}</small>
-                </span>
-              ) : (
-                <span>AI replies</span>
-              )}
-              <span className="row">
-                {!phone && <b className={aiState.cls} title={[aiState.text, tai.handoffAt ? tai.handoffReason : null].filter(Boolean).join(": ")}>{aiState.short}</b>}
-                {!viewer && ai.enabled && (tai.handoffAt || aiPaused) && onAi ? (
-                  <button type="button" className="ibx-btn sm" onClick={() => onAi({ resume: true })} data-testid="dm-ai-resume">
-                    {phone ? "Answer again" : "Resume"}
-                  </button>
-                ) : (
-                  !viewer &&
-                  ai.enabled &&
-                  onAi && (
-                    <button type="button" role="switch" aria-checked={!tai.off} aria-label="AI replies in this chat" className="ibx-togbtn" onClick={() => onAi({ off: !tai.off })} data-testid="dm-ai-toggle">
-                      <span className={`ibx-tog${tai.off ? "" : " on"}`} aria-hidden="true" />
-                    </button>
-                  )
-                )}
-              </span>
-            </div>
-          )}
         </div>
       </>)}
 

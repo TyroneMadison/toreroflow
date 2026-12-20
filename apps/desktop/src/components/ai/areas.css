@@ -246,3 +246,156 @@
 .wa-hseg button.on{background:#242424;color:var(--text);box-shadow:inset 0 0 0 1px rgba(255,255,255,.10)}
 [data-theme="light"] .wa-hseg button.on{background:#e2e2e8;box-shadow:inset 0 0 0 1px rgba(0,0,0,.08)}
 .wa-hseg button:focus-visible{outline:2px solid var(--accent-hi);outline-offset:2px}
+
+/* AI Responder: the Home and its setup (mockups Home, Main). A pill switch is
+   green when on and red when off, with the word written out. No coral here:
+   Deploy is grey, then green, then "Deployed". */
+.wa-atog.wa-sw{cursor:pointer;gap:9px;padding:0 6px 0 5px;color:var(--text)}
+.wa-sw .h{display:flex;flex-direction:column;min-width:0;text-align:left}
+.wa-sw .h small{display:none;font-size:12px;font-weight:500;color:var(--text-3)}
+.wa-sw .w{min-width:22px;font-weight:700;text-align:right}
+.wa-sw.on .w{color:var(--ibx-ok)} .wa-sw.off .w{color:var(--ibx-bad)}
+.wa-atog.wa-sw .au-tog{background:var(--ibx-bad);box-shadow:none}
+.wa-atog.wa-sw .au-tog::after{background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.35)}
+.wa-atog.wa-sw .au-tog.on{background:var(--ibx-ok)}
+.wa-sw:disabled{opacity:.55;cursor:not-allowed}
+.wa-sw:focus-visible,.wa-deploy:focus-visible{outline:2px solid var(--accent-hi);outline-offset:2px}
+.wa-swlist{display:flex;flex-direction:column;gap:8px}
+.wa-swlist .wa-sw{width:100%;height:auto;min-height:52px;padding:6px 10px 6px 8px;border-radius:16px}
+.wa-swlist .wa-sw .h{display:block;flex:1;font-size:13.5px;overflow:hidden;text-overflow:ellipsis}
+.wa-swlist .wa-sw .h small{display:block;overflow:hidden;text-overflow:ellipsis}
+.wa-rfacts .facts{flex:1;min-width:0;flex-wrap:wrap;row-gap:12px}
+.wa-rfacts .fact{flex:1 1 150px}
+.wa-rfacts .fact:first-child{padding-left:0;border-left:0}
+.wa-rfacts .fact .au-prog{width:auto;max-width:190px}
+.wa-rfacts .fact .au-prog>i{background:var(--ibx-info)}
+.wa-col{display:flex;flex-direction:column;gap:16px;min-width:0}
+.wa-qmeta{display:flex;align-items:center;gap:4px 12px;flex-wrap:wrap}
+.wa-qrow .who .wa-qmeta{font-size:11.5px;color:var(--text-3)}
+.wa-qmeta span{display:inline-flex;align-items:center;gap:4px}
+.wa-qmeta .ok{color:var(--ibx-ok)}
+.wa-qmeta .ibx-i{width:12px;height:12px}
+.wa-qhead .au-lnk{align-self:center}
+.wa-dv{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap;max-width:48%;font-size:13px;font-weight:650;text-align:right}
+.wa-cardp{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 0 0;font-size:12.5px;color:var(--text-2)}
+.wa-cardp b{color:var(--text);font-weight:650}
+.wa-back{align-self:flex-start}
+.wa-tres{display:flex;flex-direction:column}
+.wa-wiz{max-width:860px}
+.wa-stt h3{display:flex;align-items:center;gap:10px;margin:0;font-size:16px;font-weight:700}
+.wa-stt p{margin:3px 0 0;font-size:12.5px;color:var(--text-2)}
+.wa-chk{display:flex;flex-direction:column}
+.wa-chkrow{display:flex;align-items:center;gap:12px;min-height:52px;padding:6px 0;border-top:1px solid var(--ibx-hs)}
+.wa-chkrow:first-child{border-top:0}
+.wa-chkrow .st{display:grid;place-items:center;width:24px;height:24px;border-radius:50%;flex:none;background:rgba(224,164,88,.15);color:var(--ibx-warn)}
+.wa-chkrow.ok .st{background:rgba(74,222,154,.13);color:var(--ibx-ok)}
+.wa-chkrow .st .ibx-i{width:13px;height:13px}
+.wa-chkrow .lt,.wa-tick .lt{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.wa-chkrow .lt b,.wa-tick .lt b{font-size:13.5px;font-weight:650}
+.wa-chkrow .lt small,.wa-tick .lt small{font-size:12px;color:var(--text-3)}
+.wa-tick{padding:8px 12px;border-radius:14px;background:var(--ibx-p2);box-shadow:var(--ibx-ring)}
+.wa-sum{margin:0;font-size:12.5px;color:var(--text-2);line-height:1.5}
+.wa-wfoot{display:flex;align-items:center;gap:10px;padding:4px 4px 0;font-size:12.5px;color:var(--text-3)}
+.wa-wfoot .grow{flex:1;min-width:0}
+.wa-deploy{display:inline-flex;align-items:center;justify-content:center;gap:7px;height:36px;padding:0 22px;border-radius:999px;font-size:12.5px;font-weight:700;white-space:nowrap;background:var(--ibx-p3);box-shadow:var(--ibx-ring);color:var(--text-3)}
+.wa-deploy:disabled{opacity:1;cursor:not-allowed}
+.wa-deploy.ready{background:var(--ibx-ok);box-shadow:none;color:#000;cursor:pointer}
+[data-theme="light"] .wa-wfoot .wa-deploy.ready{color:#fff}
+.wa-deploy.done{background:rgba(74,222,154,.13);box-shadow:inset 0 0 0 1px rgba(74,222,154,.35);color:var(--ibx-ok)}
+.wa-deploy .ibx-i{width:14px;height:14px}
+
+/* AI Responder: the knowledge base (mockup Knowledge, and step 1 of Main).
+   The drop zone, the link row, the grouped list and the Ask panel. */
+.wa-drop{display:flex;align-items:center;gap:14px;min-height:76px;padding:14px 16px;border-radius:18px;border:1px dashed var(--ibx-h);background:var(--ibx-p1)}
+.wa-drop.over{border-color:var(--text);background:var(--ibx-p2)}
+.wa-drop .ic{display:grid;place-items:center;width:40px;height:40px;border-radius:12px;background:var(--ibx-p3);box-shadow:var(--ibx-ring);color:var(--text-2);flex:none}
+.wa-drop .lt,.wa-krow .lt{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.wa-drop .lt b,.wa-krow .lt b{font-size:13.5px;font-weight:650}
+.wa-drop .lt small,.wa-krow .lt small{font-size:12.5px;color:var(--text-3)}
+.wa-drop .ibx-btn,.wa-klink .ibx-btn{height:36px;flex:none}
+.wa-klink{display:flex;align-items:center;gap:10px}
+.wa-klink .ibx-input{flex:1;min-width:0}
+.wa-klink .au-check{width:auto;flex:none;white-space:nowrap}
+.wa-klist.in{border-radius:18px;background:var(--ibx-p2);box-shadow:var(--ibx-ring)}
+.wa-tally{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+.wa-kgh{display:flex;align-items:center;gap:8px;padding:12px 18px 4px;border-top:1px solid var(--ibx-hs);font-size:10.5px;letter-spacing:.14em;text-transform:uppercase;color:var(--text-3);font-weight:600}
+.wa-kgh b{font-weight:600}
+.wa-klist .wa-kgh:first-child{border-top:0}
+.wa-krow{display:flex;align-items:center;gap:12px;min-height:52px;padding:6px 18px}
+.wa-krow+.wa-krow{border-top:1px solid var(--ibx-hs)}
+.wa-krow .au-kw{min-width:46px;justify-content:center}
+.wa-krow .lt b,.wa-krow .lt small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wa-krow .lt small.why{color:var(--ibx-warn);white-space:normal}
+.wa-krow .acts{display:flex;align-items:center;gap:10px;flex:none}
+.au-notice.wa-note{padding:8px 14px}
+.au-notice.wa-note .grow{white-space:normal}
+.au-notice.wa-note:not(.info)>.ibx-i{color:var(--text-3)}
+.wa-ask{display:flex;flex-direction:column;gap:12px}
+.wa-ask .au-dmcard.q{align-self:flex-end;background:var(--ibx-p3)}
+.wa-turn{display:flex;flex-direction:column;gap:8px;padding-top:12px;border-top:1px solid var(--ibx-hs)}
+.wa-askctx{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0;font-size:12px;color:var(--text-3)}
+.wa-askf{display:flex;gap:8px}
+.wa-askf .au-input{flex:1;min-width:0}
+.wa-askf .ibx-btn{height:38px;flex:none}
+.wa-ask .wa-kvr .k{width:60px}
+.wa-asrc{display:inline-flex;align-items:center;gap:6px;min-width:0}
+
+/* AI Responder: Sent by AI (mockup Sent). Rows grow with the reply, a thumb
+   is green or red once pressed, and "Teach it" is the white button. */
+.wa-sfilt{flex-wrap:wrap}
+.cts-table.wa-sent{min-width:720px}
+.cts-table.wa-sent td{height:auto;padding-top:12px;padding-bottom:12px;vertical-align:top}
+.cts-table.wa-sent tr.fx td{padding-top:0;border-top:0}
+.cts-table.wa-sent tbody tr.fx:hover td{background:none}
+.wa-when{display:flex;flex-direction:column;gap:2px;line-height:1.3}
+.wa-when b{font-size:12.5px;font-weight:600}
+.wa-when small{font-size:12px;color:var(--text-3);overflow:hidden;text-overflow:ellipsis}
+.wa-lbl{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.wa-sent .q,.wa-scard .q{display:flex;flex-direction:column;align-items:flex-start;gap:3px;line-height:1.42;color:var(--text-2);overflow-wrap:anywhere}
+.wa-sent .q b{color:var(--text);font-weight:650}
+.wa-sent .a{display:flex;flex-direction:column;gap:6px}
+.wa-taught{display:flex;align-items:flex-start;gap:6px;margin:0;font-size:12.5px;line-height:1.42;color:var(--ibx-ok)}
+.wa-taught .ibx-i{width:13px;height:13px;margin-top:2px}
+.wa-taught b{font-weight:650}
+.wa-thumbs{display:inline-flex;gap:6px;flex:none}
+.wa-th{display:grid;place-items:center;width:30px;height:30px;border-radius:50%;background:var(--ibx-p2);box-shadow:var(--ibx-ring);color:var(--text-2);cursor:pointer}
+.wa-th .ibx-i{width:14px;height:14px}
+.wa-th.up.on{background:rgba(74,222,154,.13);box-shadow:inset 0 0 0 1px rgba(74,222,154,.35);color:var(--ibx-ok)}
+.wa-th.down.on{background:rgba(240,80,110,.14);box-shadow:inset 0 0 0 1px rgba(240,80,110,.35);color:var(--ibx-bad)}
+.wa-th:disabled{opacity:.5;cursor:not-allowed}
+.wa-fix{display:flex;flex-direction:column;gap:8px;padding:12px 14px;border-radius:16px;background:var(--ibx-p2);box-shadow:var(--ibx-ring)}
+.wa-fix label{font-size:12px;font-weight:600;color:var(--text-2)}
+.wa-fix .au-text{background:var(--ibx-p1)}
+.wa-fix .acts{display:flex;align-items:center;gap:8px}
+.wa-fix .acts .au-help{flex:1;min-width:0}
+.ibx-btn.wa-more{align-self:center}
+
+/* AI Responder: labels in the Inbox (mockups Inbox and PhoneInbox). The label
+   pill is the au-pill, whose soft fills are declared on .au, so the Inbox's
+   own roots get them here. Booking lead is green, investor blue, ebook and
+   went quiet amber, spam red, the rest grey. The AI tag is blue: only the
+   team sees it. */
+.ibx-wrap,.ibx-phone-thread,.ibx-detsheet{--au-ok-soft:rgba(74,222,154,.13);--au-bad-soft:rgba(240,80,110,.14);--au-info-soft:rgba(76,157,255,.14);--au-warn-soft:rgba(224,164,88,.15)}
+.ibx-ldot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--text-3)}
+.ibx-ldot.ok{background:var(--ibx-ok)} .ibx-ldot.info{background:var(--ibx-info)} .ibx-ldot.warn{background:var(--ibx-warn)} .ibx-ldot.bad{background:var(--ibx-bad)}
+.ibx-crow .au-pill,.thead .au-pill{flex:none}
+.ibx-crow .acct{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;color:var(--text-3)}
+.ibx-aitag{display:inline-flex;align-items:center;flex:none;height:18px;padding:0 6px;border-radius:6px;background:rgba(76,157,255,.14);color:var(--ibx-info);font-size:10.5px;font-weight:800;line-height:1}
+.ibx-m>.ibx-aitag{margin-bottom:8px}
+.ibx-dsep.note{margin:6px 0;text-align:center;line-height:1.4}
+/* Lead details: the label and its picker, the follow-up timeline, the switch
+   of this one chat (green on, red off, the word written out) and the note. */
+.ibx-leadh{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:24px}
+.ibx-leadh .au-lnk{font-size:11.5px}
+.ibx-fu{display:flex;flex-direction:column;gap:8px;margin:0;padding:0;list-style:none;font-size:12.5px}
+.ibx-fu li{display:flex;align-items:center;gap:10px;min-height:22px}
+.ibx-fu b{font-weight:600}
+.ibx-fu .t,.ibx-fu .au-pill{margin-left:auto}
+.ibx-fu .t{color:var(--text-2);text-align:right}
+.ibx-fu .d{display:grid;place-items:center;flex:none;width:20px;height:20px;border-radius:50%;box-shadow:inset 0 0 0 1.5px var(--ibx-h)}
+.ibx-fu .sent .d{background:#fff;color:#000;box-shadow:none}
+[data-theme="light"] .ibx-fu .sent .d{background:#111;color:#fff}
+.ibx-fu .d .ibx-i{width:12px;height:12px;stroke-width:2.6}
+.ibx-fu .d.quiet{box-shadow:inset 0 0 0 1.5px var(--ibx-warn)}
+.ibx-det .wa-sw .h{white-space:normal;line-height:1.35}
+.ibx-banner.ibx-12h{align-items:center;gap:10px;padding:8px 12px;border-radius:14px;font-size:12.5px;line-height:1.4}

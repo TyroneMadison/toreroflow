@@ -19,7 +19,9 @@ import {
   tiktokFoot,
   tiktokPhotoProblem,
   agoWords,
+  AI_STAYS_OUT,
   contactQuery,
+  followRows,
   convoState,
   liveRefresh,
   pollEvery,
@@ -30,6 +32,7 @@ import {
   markedRead,
   mergeMessages,
   messageCount,
+  nearTime,
   prependOlder,
   NO_CONTACT_FILTERS,
   NO_FILTERS,
@@ -64,10 +67,13 @@ eq(threadQuery({ ...NO_FILTERS, tab: "active" }), "?status=open&paused=0", "Acti
 eq(threadQuery({ ...NO_FILTERS, tab: "paused" }), "?paused=1", "Paused");
 eq(threadQuery({ ...NO_FILTERS, tab: "flagged" }), "?status=waiting", "Flagged");
 eq(
-  threadQuery({ ...NO_FILTERS, tab: "done", search: " @maya ", accountId: "sa1", platform: "facebook", stage: "qualify", tag: "group of 4", unread: true }, 60),
-  "?status=done&search=%40maya&accountId=sa1&platform=facebook&stage=qualify&tag=group+of+4&unread=1&limit=60",
+  threadQuery({ ...NO_FILTERS, tab: "done", search: " @maya ", accountId: "sa1", platform: "facebook", stage: "qualify", tag: "group of 4", label: "booking", unread: true }, 60),
+  "?status=done&search=%40maya&accountId=sa1&platform=facebook&stage=qualify&tag=group+of+4&label=booking&unread=1&limit=60",
   "everything",
 );
+// AI Responder: one label, from the chips row. None is picked at the start, so nothing is sent.
+eq(NO_FILTERS.label, null, "no label at the start");
+eq(threadQuery({ ...NO_FILTERS, label: "quiet" }), "?label=quiet", "one AI label");
 eq(contactQuery({ ...NO_CONTACT_FILTERS, stages: ["engaged", "qualify"], sort: "name", unread: true }, "c9"), "?unread=1&stage=engaged%2Cqualify&sort=name&cursor=c9", "contacts");
 
 // The reply window, as the composer shows it.
@@ -85,6 +91,8 @@ eq(agoWords(3 * 3600_000), "3 hours ago", "hours ago");
 // Rows.
 eq(previewLine({ lastPreview: "Here is the booking link", lastDirection: "out" }), "You: Here is the booking link", "You: prefix");
 eq(previewLine({ lastPreview: null, lastDirection: null }), "No messages yet", "empty thread");
+eq(previewLine({ lastPreview: "Cool. What dates?", lastDirection: "out", lastByAi: true }), "Cool. What dates?", "what the AI wrote carries the AI tag, not You");
+eq(previewLine({ lastPreview: "On it", lastDirection: "out", lastByAi: false }), "You: On it", "a person's reply still says You");
 eq(who({ displayName: null, handle: "maya.sample" }), "maya.sample", "handle when no name");
 eq(tone("abc"), tone("abc"), "stable tone");
 
@@ -96,7 +104,51 @@ const items = threadItems(
   [m("a", "in", "2026-11-27T09:14:00Z"), m("b", "in", "2026-11-27T09:15:00Z"), m("c", "out", "2026-11-27T09:16:00Z"), m("d", "in", "2026-11-27T11:00:00Z")],
   now,
 );
-eq(items.map((i) => (i.kind === "sep" ? "|" : `${i.key}:${i.pos}${i.avatar ? "*" : ""}`)), ["|", "a:first", "b:last*", "c:single", "|", "d:single*"], "runs and day lines");
+const show = (list: ReturnType<typeof threadItems>) => list.map((i) => (i.kind === "sep" ? "|" : i.kind === "note" ? `~${i.label}` : `${i.key}:${i.pos}${i.avatar ? "*" : ""}`));
+eq(show(items), ["|", "a:first", "b:last*", "c:single", "|", "d:single*"], "runs and day lines");
+
+// AI Responder: what the AI did reads as lines between the bubbles, by time. A note breaks a run, the
+// newest ones sit under the last message, and one older than the page on screen (or unreadable) is left out.
+const chat = [m("a", "in", "2026-11-27T09:14:00Z"), m("b", "out", "2026-11-27T09:15:00Z"), m("c", "out", "2026-11-27T09:19:30Z"), m("d", "out", "2026-11-27T09:20:00Z")];
+eq(show(threadItems(chat, now)), ["|", "a:single*", "b:first", "c:mid", "d:last"], "no notes: one run");
+eq(
+  show(
+    threadItems(chat, now, [
+      { at: "2026-11-27T09:21:00Z", text: "Handed to a person. A text was sent." },
+      { at: "2026-11-27T09:19:00Z", text: "No reply for 5 minutes. Follow-up 1 of 3" },
+      { at: "2026-11-27T08:00:00Z", text: "from a page that is not loaded" },
+      { at: "not a date", text: "unreadable" },
+      { at: "2026-11-27T09:19:10Z", text: "  " },
+    ]),
+  ),
+  ["|", "a:single*", "b:single", "~No reply for 5 minutes. Follow-up 1 of 3", "c:first", "d:last", "~Handed to a person. A text was sent."],
+  "notes sit by time and break the run",
+);
+eq(show(threadItems([], now, [{ at: "2026-11-27T09:19:00Z", text: "Labeled Spam. No reply." }])), ["~Labeled Spam. No reply."], "a note with no message on screen still shows");
+eq(show(threadItems(chat, now, null)), show(threadItems(chat, now)), "an older server sends no notes: the chat reads as before");
+
+// AI Responder: the follow-up timeline of Lead details, in step order, as the server lists it (C15: the
+// steps not sent yet come as scheduled). Local times, as the pane shows them.
+{
+  const local = (d: number, h: number, min: number) => new Date(2026, 11, d, h, min).toISOString();
+  const at20 = new Date(2026, 11, 20, 14, 20).getTime();
+  const plain = (rows: ReturnType<typeof followRows>) => rows.map((r) => ({ ...r, text: r.text.replace(/\s/g, " ") }));
+  eq(
+    plain(followRows([{ step: 3, at: local(21, 13, 13), state: "scheduled" }, { step: 1, at: local(20, 14, 19), state: "sent" }, { step: 2, at: local(20, 14, 29), state: "scheduled" }], at20)),
+    [
+      { step: 1, name: "5 min", text: "Sent 2:19 PM", sent: true },
+      { step: 2, name: "10 min", text: "Scheduled 2:29 PM", sent: false },
+      { step: 3, name: "23 hours", text: "Scheduled tomorrow 1:13 PM", sent: false },
+    ],
+    "the follow-up timeline",
+  );
+  eq(followRows(undefined), [], "an older server sends no follow-ups: no timeline");
+  eq(followRows([{ step: 2, at: null, state: "skipped" }], at20), [{ step: 2, name: "10 min", text: "Skipped", sent: false }], "a step with no time says its state");
+  eq(followRows([{ step: 1 }], at20)[0]!.text, "Scheduled", "no state reads as scheduled");
+  eq(nearTime(local(19, 9, 2), at20).replace(/\s/g, " "), "yesterday 9:02 AM", "yesterday");
+}
+// The phone composer's note, word for word (the 12 is the core default, so a change there shows up here).
+eq(AI_STAYS_OUT, "Reply yourself and the AI stays out of this chat for 12 hours", "the phone composer note");
 
 // F7: marking read clears at once, before the server answers.
 const lst = { threads: [{ id: "a", unread: 2 }, { id: "b", unread: 0 }, { id: "c", unread: 3 }], counts: { all: 3, unread: 9 }, warnings: ["w"] };
@@ -215,6 +267,58 @@ for (const want of ["useDmStream(", "liveRefresh(e, openRef.current)", "pollEver
   if (!inbox.includes(want)) throw new Error(`Inbox.tsx lacks ${want}`);
 }
 if (/POLL_MS = 4000/.test(inbox)) throw new Error("the fixed 4 second poll is replaced by pollEvery");
+
+// AI Responder in the Inbox: label chips with counts, the label on rows, the AI tag, notes, Lead details.
+for (const want of [
+  'data-testid="dm-labels"',
+  "list.labelCounts",
+  "!filters.label",
+  "No chats with this label right now.",
+  "<LabelPill label={t.aiLabel} />",
+  "{t.lastByAi && <AiTag />}",
+  "threadItems(detail?.messages ?? [], undefined, notes)",
+  '"dm-ai-note"',
+  "Lead details",
+  "Change label",
+  "aiResponder.setLabel(client.id, t.id, label)",
+  "What it learned",
+  "Follow-ups",
+  "followRows(info.followUps)",
+  "AI in this chat",
+  'data-testid="dm-ai-toggle"',
+  "onAi?.({ off: !tai.off })",
+  'data-testid="dm-ai-12h"',
+  'data-testid="dm-ai-stays-out"',
+  "{AI_STAYS_OUT}",
+]) {
+  if (!inbox.includes(want)) throw new Error(`Inbox.tsx lacks ${want}`);
+}
+// The Inbox never switches the AI on for an account: that is the deploy route's job. The chat switch only sends off or resume.
+if (/enabled:\s*true/.test(inbox) || inbox.includes(".deploy(")) throw new Error("the Inbox must not turn the AI on");
+if (/AI replies in this chat|Could not change AI replies/.test(inbox)) throw new Error("the Inbox still says AI replies where it means the AI in this chat");
+const partsSrc = read("src/components/inbox/parts.tsx");
+for (const want of ["export function LabelPill(", "LABEL_TONE[", "export function AiTag(", "Sent by AI. Only your team sees this tag", "{m.ai && m.direction === \"out\""]) {
+  if (!partsSrc.includes(want)) throw new Error(`parts.tsx lacks ${want}`);
+}
+// One label pill for every screen: Sent by AI and the Home take the Inbox's.
+if (!/import \{ LabelPill \} from "\.\.\/inbox\/parts"/.test(read("src/components/ai/AiSent.tsx"))) throw new Error("AiSent must use the Inbox's LabelPill");
+{
+  // No person is named, and no dash of either kind, in what these screens say.
+  const [em, en] = [String.fromCharCode(0x2014), String.fromCharCode(0x2013)];
+  for (const f of ["src/components/inbox/Inbox.tsx", "src/components/inbox/parts.tsx", "src/lib/inbox.ts", "src/lib/aiResponder.ts", "src/components/ai/areas.css", "src/styles/mobile/areas.css"]) {
+    const src = read(f);
+    if (src.includes(em) || src.includes(en)) throw new Error(`${f} has an em or en dash`);
+    if (/Tyrone|Madison/.test(src)) throw new Error(`${f} names a person`);
+  }
+  // Phone: the label styles stay inside the phone query, Change label is a 44px target, and nothing is coral.
+  const areasPhone = read("src/styles/mobile/areas.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  if (areasPhone.indexOf(".ibx-lchips") < areasPhone.indexOf("@media (max-width:768px){") || !/\}\s*\}\s*$/.test(areasPhone)) throw new Error("the phone label rules must sit inside the phone query");
+  if (!/\.ibx-det\.ph \.ibx-leadh \.au-lnk\{[^}]*min-height:44px/.test(areasPhone)) throw new Error("Change label must be a 44px target on the phone");
+  const areas = read("src/components/ai/areas.css");
+  for (const want of [".ibx-aitag{", ".ibx-ldot.ok{background:var(--ibx-ok)}", ".ibx-ldot.info{background:var(--ibx-info)}", ".ibx-ldot.warn{background:var(--ibx-warn)}", ".ibx-ldot.bad{background:var(--ibx-bad)}"]) {
+    if (!areas.includes(want)) throw new Error(`areas.css lacks ${want}`);
+  }
+}
 // 0.3.74: the desktop dot sits by the title. A bare "dot" class picks up the global .dot
 // (position:absolute, top right, styles.css) and the dot lands in the corner of the screen.
 if (/[" ]dot["`]/.test(inbox.slice(inbox.indexOf("const liveTag"), inbox.indexOf("const liveTag") + 600))) throw new Error("the live dot must not use the global .dot class");

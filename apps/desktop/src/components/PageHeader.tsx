@@ -25,7 +25,7 @@ const AREA_SUB: Partial<Record<string, (brand: string, tiktok: boolean) => strin
   inbox: (b, tt) => (tt ? `Instagram, Messenger and TikTok conversations for ${b}, in one list.` : `Instagram and Messenger conversations for ${b}, in one list.`),
   automations: (b) => `${b}. Each automation is a trigger plus the messages it sends.`,
   contacts: (b, tt) => (tt ? `Everyone who has messaged ${b} on Instagram, Messenger or TikTok.` : `Everyone who has messaged ${b} on Instagram or Messenger.`),
-  "ai-replies": (b) => `Answers DMs for ${b} and hands the chat to your team when it is not sure.`,
+  "ai-replies": (b) => `Answers Instagram DMs and story replies for ${b}. Hands off what it is not sure about.`,
   metrics: (b) => `How DMs and automations did for ${b}.`,
   "auto-post": () => "Videos that post on their own: Drive auto-post, plus the fan-out rules you have saved.",
 };

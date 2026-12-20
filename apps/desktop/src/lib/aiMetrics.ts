@@ -1,16 +1,22 @@
 import {
   DM_AI_DELAYS,
+  DM_AI_FOLLOW_LAST_MS,
+  DM_AI_FOLLOW_MS,
+  DM_AI_HISTORY,
+  DM_AI_REPLY_WAIT_MS,
   DM_AI_TOPIC_INFO,
   DM_METRIC_KEYS,
   DM_METRIC_LABEL,
   type DmAiAccountView,
   type DmAiBrandView,
+  type DmAiLabel,
   type DmAiOverview,
   type DmAiQueueRow,
   type DmAiSettings,
   type DmMetricKey,
   type DmMetricsView,
 } from "@toreroflow/core";
+import type { DeployReason, KnowledgeCounts, ResponderTests } from "./aiResponder";
 
 /**
  * Workflows > AI replies, Metrics and Auto-post (F5): the copy and the small
@@ -45,7 +51,7 @@ export const delayChip = (s: Pick<DmAiSettings, "replyDelayMinSec" | "replyDelay
 /** "After 12 hours with no reply from you", or "Not on its own". */
 export const resumeLabel = (h: number): string => (h === 0 ? "Not on its own: you turn it back on" : `After ${h} ${h === 1 ? "hour" : "hours"} with no reply from you`);
 
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 /** "Instructions, 3 links, 3 lessons from handoffs". */
 export function knowsSummary(s: Pick<DmAiSettings, "instructions" | "links" | "lessons">, phone = false): string {
@@ -125,6 +131,162 @@ export function queueNote(r: DmAiQueueRow, accounts: DmAiAccountView[]): string 
             ? "AI is off on this account"
             : "Not sure of the answer";
   return said ? `${said} ${why}` : why;
+}
+
+// ---------------------------------------------------------------------------
+// AI Responder: the Home band, the setup checklist and a refused deploy, in
+// plain words (mockups Home, PhoneHome, Main and PhoneSetup)
+// ---------------------------------------------------------------------------
+
+/** "47.5 seconds": the wait before every reply. */
+export const REPLY_WAIT_TEXT = `${DM_AI_REPLY_WAIT_MS / 1000} seconds`;
+/** "5 min, 10 min, 23 hours": the follow-ups after it asked something. */
+export const FOLLOW_TEXT = `${DM_AI_FOLLOW_MS.map((ms) => `${ms / 60_000} min`).join(", ")}, ${DM_AI_FOLLOW_LAST_MS / 3_600_000} hours`;
+/** "5m, 10m, 23h" for a tile. */
+export const FOLLOW_SHORT = `${DM_AI_FOLLOW_MS.map((ms) => `${ms / 60_000}m`).join(", ")}, ${DM_AI_FOLLOW_LAST_MS / 3_600_000}h`;
+/** The pill colour of each AI label, on the existing au-pill tones (the rest stay grey). */
+export const LABEL_TONE: Record<DmAiLabel, "" | "ok" | "info" | "warn" | "bad"> = { booking: "ok", investor: "info", ebook: "warn", business: "", pitch: "", personal: "", spam: "bad", quiet: "warn" };
+
+/** Why the server would not turn an account on, said so a person can fix it. */
+export const DEPLOY_REFUSAL: Record<DeployReason, string> = {
+  needs_key: "Save the Claude key first. It is in Keys and live sources.",
+  needs_source_key: "Save the website key first, and check that every live source can be read.",
+  needs_alert: "Add the text alert address to the live sources first, so a handoff can send a text.",
+  autopilot_needs_native: "Connect this account through Instagram first. Until then it cannot send on its own.",
+  no_knowledge: "The knowledge base has nothing ready yet. Add a source and let it finish reading.",
+  tests_not_passed: "The test messages have to pass first. Run them in setup.",
+  bot_still_on: "Switch the old keyword bot off first, then tick the box in setup.",
+};
+/** Reasons the setup wizard fixes, so the Home offers to open it. */
+export const NEEDS_SETUP: readonly string[] = ["no_knowledge", "tests_not_passed", "bot_still_on"];
+export const deployRefusal = (reason: string | null): string => (reason && (DEPLOY_REFUSAL as Record<string, string>)[reason]) || "The server did not turn it on. Try again in a minute.";
+
+type BandAccount = { platform: string; handle: string; settings: { enabled: boolean } };
+const acctName = (a: BandAccount) => (a.platform === "facebook" ? "Messenger" : `@${a.handle}`);
+
+export interface ResponderBand {
+  state: "on" | "off" | "stopped";
+  pill: { cls: "ok" | "bad"; label: string };
+  line: string;
+  /** The phone's shorter line. */
+  short: string;
+}
+
+/** The Home band: On in green or Off in red, with the words written out. Off until someone deploys. */
+export function responderBand(accounts: BandAccount[], killedAt: string | null): ResponderBand {
+  const on = accounts.filter((a) => a.settings.enabled);
+  const n = accounts.length;
+  if (!on.length) {
+    const where = n === 2 ? "both accounts" : n === 1 ? acctName(accounts[0]!) : "every account";
+    return { state: "off", pill: { cls: "bad", label: "Off" }, line: `Off on ${where}. No replies or follow-ups go out.`, short: n === 2 ? "Off on both. Chats wait for a person" : "Off. Chats wait for a person" };
+  }
+  if (killedAt) return { state: "stopped", pill: { cls: "bad", label: "Stopped" }, line: "All AI sending is stopped. Nothing goes out until you start it again.", short: "Stopped. Nothing goes out" };
+  const where =
+    on.length === n ? (n === 1 ? `on ${acctName(on[0]!)}` : n === 2 ? "on both accounts" : `on all ${n} accounts`) : on.length === 1 ? `on ${acctName(on[0]!)} only` : `on ${on.length} of ${n} accounts`;
+  return { state: "on", pill: { cls: "ok", label: "On" }, line: `Answering DMs and story replies ${where}.`, short: on.length === n ? "Answers DMs and story replies" : `Answering on ${on.length} of ${n} accounts` };
+}
+
+export interface SetupCheck {
+  id: "key" | "source" | "alert" | "accounts" | "knowledge" | "tests";
+  label: string;
+  note: string;
+  ok: boolean;
+}
+const DAY_MS = 24 * 3_600_000;
+
+/** The "Before it goes live" rows. Each one mirrors a check the deploy route makes, so a green list deploys. */
+export function setupChecks(i: {
+  brand: Pick<DmAiBrandView, "hasAnthropicKey" | "anthropicKeyLast4" | "hasSourceKey" | "sources"> | null;
+  /** The Instagram accounts and whether each is connected through Instagram. */
+  accounts: Array<{ accountId: string; handle: string; native: boolean }>;
+  picked: string[];
+  knowledge: KnowledgeCounts | null;
+  tests: ResponderTests | null;
+  now?: number;
+}): SetupCheck[] {
+  const b = i.brand;
+  // "alert" is the text endpoint, not a source the AI reads.
+  const live = (b?.sources ?? []).filter((s) => (s.kind as string) !== "alert").length;
+  const alert = (b?.sources ?? []).some((s) => (s.kind as string) === "alert");
+  const picked = i.accounts.filter((a) => i.picked.includes(a.accountId));
+  const notNative = picked.find((a) => !a.native);
+  const t = i.tests;
+  const fresh = !!t && (i.now ?? Date.now()) - Date.parse(t.at) < DAY_MS;
+  const ready = i.knowledge?.ready ?? 0;
+  return [
+    { id: "key", label: "Claude key", ok: !!b?.hasAnthropicKey, note: b?.hasAnthropicKey ? `Saved, ends in ${b.anthropicKeyLast4 ?? "...."}` : "Not saved yet" },
+    { id: "source", label: "Website key", ok: !!b?.hasSourceKey && live > 0, note: !b?.hasSourceKey ? "Not saved yet" : live ? `Saved. ${plural(live, "live source")}` : "Saved, but there is no live source yet" },
+    { id: "alert", label: "Text alerts", ok: alert, note: alert ? "Set. A handoff sends a text" : "No alert address in the live sources yet" },
+    {
+      id: "accounts",
+      label: "Accounts connected through Instagram",
+      ok: picked.length > 0 && !notNative,
+      note: notNative ? `@${notNative.handle} is not connected through Instagram yet` : `${picked.length} of ${i.accounts.length} switched on`,
+    },
+    { id: "knowledge", label: "Knowledge base", ok: ready > 0, note: ready ? `${plural(ready, "source")} ready` : "Nothing ready yet" },
+    {
+      id: "tests",
+      label: "Test messages",
+      ok: !!t && fresh && t.total > 0 && t.passed === t.total,
+      note: !t ? "Not run yet" : !fresh ? "Last run is over a day old. Run them again" : `${t.passed} of ${t.total} passed`,
+    },
+  ];
+}
+
+/** The line beside the Deploy button: what is still missing, in the order a person fixes it. */
+export function deployHint(checks: SetupCheck[], picked: number, botOff: boolean, live: boolean): string {
+  if (live) return "AI Responder is on";
+  if (!picked) return botOff ? "Turn on at least one account" : "Turn on an account and tick the box";
+  const miss = checks.find((c) => !c.ok);
+  if (miss) return `Still needed: ${miss.label}`;
+  return botOff ? "Ready. Also answers DMs from the last 24 hours" : "Tick the box once the old bot is off";
+}
+
+// ---------------------------------------------------------------------------
+// The knowledge base (mockups Knowledge and PhoneKnowledge)
+// ---------------------------------------------------------------------------
+
+/** A source's status pill: Ready, Reading, Needs a look. Anything not finished yet reads as Reading. */
+export function sourcePill(status: string): { cls: "ok" | "info" | "warn" | "bad"; label: string } {
+  if (status === "ready") return { cls: "ok", label: "Ready" };
+  if (status === "review") return { cls: "warn", label: "Needs a look" };
+  if (status === "failed") return { cls: "bad", label: "Could not read" };
+  return { cls: "info", label: "Reading" };
+}
+
+const KIND_TAG: Record<string, string> = { site: "Site", page: "Page", study: "Study", transcript: "Video", correction: "Fix", pdf: "PDF", image: "IMG", text: "TXT" };
+/** The small tag before a source: what it is, or a file's own extension ("PDF", "CSV", "PNG"). */
+export function kindTag(kind: string, name: string): string {
+  const ext = /\.([a-z0-9]{1,4})$/i.exec(name.trim())?.[1];
+  const file = kind === "pdf" || kind === "text" || kind === "image" || kind === "other";
+  return (file && ext ? ext.toUpperCase() : KIND_TAG[kind]) ?? "File";
+}
+
+/** The sources in the given group order, empty groups left out. A group the order does not know shows under Files. */
+export function groupSources<T extends { group: string }>(sources: T[], order: readonly string[]): Array<{ group: string; rows: T[] }> {
+  const groupOf = (s: T) => (order.includes(s.group) ? s.group : "Files");
+  return order.map((group) => ({ group, rows: sources.filter((s) => groupOf(s) === group) })).filter((g) => g.rows.length);
+}
+
+/** The link the "Add link" row sends, or null when the text is not one: https only (http is upgraded), a real host, no login in it. */
+export function knowledgeLink(text: string): string | null {
+  const t = text.trim().replace(/^http:\/\//i, "https://");
+  if (!t || /\s/.test(t)) return null;
+  try {
+    const u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(t) ? t : `https://${t}`);
+    return u.protocol === "https:" && u.hostname.includes(".") && !u.username && !u.password ? u.href : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The Ask panel's chat so far as the test route's `lines`: oldest first, the newest DM_AI_HISTORY kept, each cut to the route's 1000 characters. */
+export function askLines(turns: Array<{ q: string; bubbles: string[] }>): Array<{ direction: "in" | "out"; text: string }> {
+  return turns
+    .flatMap((t) => [{ direction: "in" as const, text: t.q }, ...t.bubbles.map((text) => ({ direction: "out" as const, text }))])
+    .map((l) => ({ ...l, text: l.text.trim().slice(0, 1000) }))
+    .filter((l) => l.text)
+    .slice(-DM_AI_HISTORY);
 }
 
 // ---------------------------------------------------------------------------

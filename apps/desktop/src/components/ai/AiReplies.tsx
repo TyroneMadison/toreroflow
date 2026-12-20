@@ -1,99 +1,119 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import {
   centsText,
-  DM_AI_DELAYS,
-  DM_AI_RESUME,
+  DM_AI_LABEL_NAME,
   DM_AI_SOURCE_INFO,
   DM_AI_SOURCE_KINDS,
-  DM_AI_TOPIC_INFO,
-  DM_AI_TOPICS,
-  DM_STAGE_LABEL,
-  DM_STAGES,
   dmAiDisclosureText,
-  type DmAiAccountView,
   type DmPlatform,
   dmAiBrandPatchSchema,
   type DmAiBrandPatch,
   type DmAiBrandView,
   type DmAiOverview,
   type DmAiQueueRow,
-  type DmAiSettings,
   type DmAiSettingsPatch,
   type DmAiSource,
-  type DmStage,
 } from "@toreroflow/core";
 import Pf from "../Pf";
 import { useToast } from "../Toasts";
-import { api, type ClientSummary } from "../../lib/api";
+import { api, ApiError, type ClientSummary } from "../../lib/api";
 import { useIsPhone } from "../../lib/phone";
 import { usePageHead } from "../../lib/pageHead";
+import { usePhoneBar } from "../../lib/phoneBar";
 import { PF_ID } from "../../lib/platforms";
-import { channelName } from "../../lib/inbox";
-
-/** An account in a select, where no icon can show: TikTok (TT1) says so, the same handle is often on Instagram too. */
-const selectLabel = (a: { platform: string; handle: string }): string =>
-  a.platform === "facebook" ? "Messenger" : a.platform === "tiktok" ? `@${a.handle} (TikTok)` : `@${a.handle}`;
-import { tone, who } from "../../lib/inbox";
-import { aiBand, delayChip, delayPreset, delaySummary, handoffSummary, knowsSummary, neverSummary, queueNote, resumeLabel, sourcesSummary, waitText } from "../../lib/aiMetrics";
+import { aiSetupPath, linkProps, navigatePath, pathLinkProps, setQuery, useRoute } from "../../lib/routes";
+import { channelName, tone, who } from "../../lib/inbox";
+import { deployRefusal, FOLLOW_SHORT, FOLLOW_TEXT, NEEDS_SETUP, neverSummary, plural, queueNote, REPLY_WAIT_TEXT, responderBand, sourcesSummary, waitText } from "../../lib/aiMetrics";
+import { aiResponder, refusalOf, type ResponderAccount, type ResponderOverview, type ResponderQueueRow, type TestResult } from "../../lib/aiResponder";
 import { useAppState } from "../../state/AppState";
-import { CouldNotLoad, Dialog, I, KwBox, Skeleton, Switch } from "../automations/parts";
-import { Avatar, Channel } from "../inbox/parts";
+import { CouldNotLoad, Dialog, I, Skeleton, Switch } from "../automations/parts";
+import { Avatar } from "../inbox/parts";
+import AiKnowledge from "./AiKnowledge";
+import AiSent, { LabelPill as Label } from "./AiSent";
 import "./areas.css";
 
 /**
- * Workflows > AI replies (F5): round 2 mockup 03, desktop and phone. One
- * status band with a switch per account, the Needs you queue (chats waiting
- * on a person and chats the AI handed off), the period's numbers and stage
- * mix, and How it answers folded into rows that open an editor. OFF until a
- * person turns it on; drafts only until someone picks "Send it on its own".
- * Viewers read only.
+ * Workflows > AI Responder, the Home (mockups Home and PhoneHome). One band
+ * with a pill switch per account (On in green, Off in red, the word written
+ * out), today's four numbers and the Claude key's month, How it answers, the
+ * knowledge base, Needs you (chats it handed off or nobody answered) and Sent
+ * by AI. OFF until someone deploys: switching an account on goes through the
+ * deploy route, which checks the keys, the sources and the connection again
+ * and says why when it refuses. Switching off is a plain save. Viewers read
+ * only.
  */
 
 const RETRY_MS = 15_000;
 const POLL_MS = 30_000;
-type Range = "today" | "7" | "30";
-const RANGES: Array<{ id: Range; label: string }> = [
-  { id: "today", label: "Today" },
-  { id: "7", label: "7 days" },
-  { id: "30", label: "30 days" },
-];
-const STAGE_COLOR: Record<DmStage, string> = {
-  new: "rgba(255,255,255,.4)",
-  engaged: "var(--ibx-info)",
-  qualify: "var(--ibx-trial)",
-  offer: "var(--ibx-drive)",
-  link: "var(--ibx-warn)",
-  won: "var(--ibx-ok)",
-};
-type Editor = "timing" | "knows" | "sources" | "never" | "handoff" | "test" | null;
+type Editor = "answers" | "sources" | "never" | "test" | null;
+/** Pages inside the area (?view=). needs and answers are the phone's own; AiKnowledge and AiSent mount at the other two. */
+const VIEW_TITLE: Record<string, string> = { needs: "Needs you", answers: "How it answers", knowledge: "Knowledge base", sent: "Sent by AI" };
+const EMPTY_QUEUE = "Nobody is waiting on you. Chats show up here when the AI hands one over, or after 30 minutes with no answer.";
+/** An account by name: TikTok says so in a select, where no icon can show. */
+const selectLabel = (a: { platform: string; handle: string }): string =>
+  a.platform === "facebook" ? "Messenger" : a.platform === "tiktok" ? `@${a.handle} (TikTok)` : `@${a.handle}`;
+const acctLabel = (a: { platform: string; handle: string }): string => (a.platform === "facebook" ? "Messenger" : `@${a.handle}`);
+
+/** One account's pill switch: the handle, On or Off written out, and a green or red track (never coral). */
+export function AccountSwitch({
+  account,
+  on,
+  note,
+  busy,
+  disabled,
+  onChange,
+  testId = "ai.power",
+}: {
+  account: { platform: DmPlatform; handle: string };
+  on: boolean;
+  /** A second line on the phone, the tooltip on desktop. */
+  note?: string;
+  busy?: boolean;
+  disabled?: boolean;
+  onChange(on: boolean): void;
+  testId?: string;
+}) {
+  const name = acctLabel(account);
+  return (
+    <button type="button" role="switch" aria-checked={on} aria-busy={busy || undefined} aria-label={`AI Responder on ${name}`} title={note} className={`wa-atog wa-sw ${on ? "on" : "off"}`} disabled={disabled || busy} onClick={() => onChange(!on)} data-testid={testId}>
+      <Pf p={PF_ID[account.platform]} size="sm" />
+      <span className="h">
+        {name}
+        {note && <small>{note}</small>}
+      </span>
+      <b className="w">{on ? "On" : "Off"}</b>
+      <span className={`au-tog${on ? " on" : ""}`} aria-hidden="true" />
+    </button>
+  );
+}
 
 export default function AiReplies({ client, onOpenThread }: { client: ClientSummary; onOpenThread(threadId: string): void }) {
   const isPhone = useIsPhone();
   const toast = useToast();
   const { user } = useAppState();
   const viewer = user?.role === "viewer";
-  const [range, setRange] = useState<Range>("7");
-  const [data, setData] = useState<DmAiOverview | null>(null);
+  const route = useRoute();
+  const view = route.view && route.view in VIEW_TITLE ? route.view : null;
+  // Desktop shows Needs you and How it answers on the Home itself.
+  const page = isPhone || view === "knowledge" || view === "sent" ? view : null;
+  const [data, setData] = useState<ResponderOverview | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [lastLoaded, setLastLoaded] = useState<Date | null>(null);
   const [filter, setFilter] = useState<"all" | "waiting" | "handoff">("all");
   const [editing, setEditing] = useState<Editor>(null);
   const [acctId, setAcctId] = useState<string | null>(null);
-  const [menuFor, setMenuFor] = useState<DmAiQueueRow | null>(null);
-  const [acctSheet, setAcctSheet] = useState(false);
-  const [more, setMore] = useState(false);
-  const [powerBusy, setPowerBusy] = useState(false);
+  const [menuFor, setMenuFor] = useState<ResponderQueueRow | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
-      const r = await api.get<DmAiOverview>(`/clients/${client.id}/dm/ai?range=${range}`);
-      setData(r);
+      setData(await aiResponder.overview(client.id));
       setErr(null);
       setLastLoaded(new Date());
     } catch (e) {
-      setErr(e instanceof Error ? e.message : "could not load AI replies");
+      setErr(e instanceof Error ? e.message : "could not load the AI Responder");
     }
-  }, [client.id, range]);
+  }, [client.id]);
   useEffect(() => {
     void load();
   }, [load]);
@@ -102,53 +122,41 @@ export default function AiReplies({ client, onOpenThread }: { client: ClientSumm
     return () => window.clearInterval(t);
   }, [load, data]);
 
-  const accounts = data?.accounts ?? [];
-  // The account How it answers shows: the one picked, else the first that is on, else the first Instagram.
-  const acct = accounts.find((a) => a.accountId === acctId) ?? accounts.find((a) => a.settings.enabled) ?? accounts.find((a) => a.platform === "instagram") ?? accounts[0] ?? null;
-  const band = useMemo(() => aiBand(accounts, data?.killedAt ?? null, client.name), [accounts, data?.killedAt, client.name]);
+  // It answers on Instagram. Any other account shows only while it is still on, so it can be switched off.
+  const accounts = (data?.accounts ?? []).filter((a) => a.platform === "instagram" || a.settings.enabled);
+  // The account the Edit sheet and the test use: the one picked, else the first that is on.
+  const acct = accounts.find((a) => a.accountId === acctId) ?? accounts.find((a) => a.settings.enabled) ?? accounts[0] ?? null;
+  const band = responderBand(accounts, data?.killedAt ?? null);
+  const anyOn = accounts.some((a) => a.settings.enabled);
 
-  const save = async (a: DmAiAccountView, patch: DmAiSettingsPatch, done?: string): Promise<boolean> => {
+  // On goes through the deploy route and nowhere else (it keeps the key, source, alert and connection checks). Off is a plain save.
+  const toggle = async (a: ResponderAccount, on: boolean) => {
+    const name = acctLabel(a);
+    setBusyId(a.accountId);
     try {
-      const r = await api.put<{ account: DmAiAccountView }>(`/clients/${client.id}/dm/ai/${a.accountId}`, patch);
-      setData((d) => d && { ...d, accounts: d.accounts.map((x) => (x.accountId === a.accountId ? r.account : x)) });
-      if (done) toast.success(done);
-      return true;
-    } catch (e) {
-      toast.fail("Could not save", e);
-      return false;
-    }
-  };
-  const toggle = (a: DmAiAccountView, on: boolean) =>
-    void save(
-      a,
-      { enabled: on },
-      on
-        ? `AI replies are on for ${label(a)}: ${a.settings.mode === "autopilot" ? "it answers on its own" : "it writes drafts, a person sends them"}.`
-        : `AI replies are off for ${label(a)}.`,
-    );
-  // The brand-wide switch: every account of the brand on or off, one toast.
-  const power = async (on: boolean) => {
-    setPowerBusy(true);
-    // Every account settles before anything is shown, so a failed one never races the others.
-    const rs = await Promise.allSettled(
-      (data?.accounts ?? []).filter((a) => a.settings.enabled !== on).map((a) => api.put<{ account: DmAiAccountView }>(`/clients/${client.id}/dm/ai/${a.accountId}`, { enabled: on })),
-    );
-    const done = rs.flatMap((r) => (r.status === "fulfilled" ? [r.value.account] : []));
-    const failed = rs.find((r): r is PromiseRejectedResult => r.status === "rejected");
-    setData((d) => d && { ...d, accounts: d.accounts.map((x) => done.find((a) => a.accountId === x.accountId) ?? x) });
-    if (failed) {
-      toast.fail("Could not change every account", failed.reason);
+      if (on) {
+        await aiResponder.deploy(client.id, { accountIds: [a.accountId], botOff: false });
+        toast.success(`AI Responder is on for ${name}. It answers new DMs and story replies on its own.`);
+      } else {
+        await api.put(`/clients/${client.id}/dm/ai/${a.accountId}`, { enabled: false } satisfies DmAiSettingsPatch);
+        toast.success(`AI Responder is off for ${name}. Chats there wait for a person.`);
+      }
       await load();
-    } else {
-      toast.success(on ? `AI replies are on for every ${client.name} account.` : `AI replies are off for every ${client.name} account.`);
+    } catch (e) {
+      const reason = refusalOf(e);
+      if (on && e instanceof ApiError && e.status === 400 && reason) {
+        toast.error(`${name} stays off. ${deployRefusal(reason)}`, NEEDS_SETUP.includes(reason) ? { label: "Open setup", run: () => navigatePath(aiSetupPath()) } : undefined);
+      } else if (on && e instanceof ApiError && e.status === 404) toast.error(`${name} stays off. This server cannot turn the AI Responder on yet.`);
+      else toast.fail("Could not change it", e);
+    } finally {
+      setBusyId(null);
     }
-    setPowerBusy(false);
   };
   const kill = async (stopped: boolean) => {
     try {
       const r = await api.post<{ killedAt: string | null }>(`/clients/${client.id}/dm/ai/kill`, { stopped });
       setData((d) => d && { ...d, killedAt: r.killedAt });
-      toast.success(stopped ? "AI sending is stopped for every account. Drafts still come." : "AI sending is back on where autopilot is chosen.");
+      toast.success(stopped ? "AI sending is stopped for every account." : "AI sending is back on for the accounts that are switched on.");
     } catch (e) {
       toast.fail("Could not change it", e);
     }
@@ -166,17 +174,15 @@ export default function AiReplies({ client, onOpenThread }: { client: ClientSumm
   };
 
   usePageHead(
-    !isPhone
+    !isPhone && !page
       ? {
           controls: (
             <>
-              <div className="wa-hseg" role="tablist" aria-label="Period">
-                {RANGES.map((r) => (
-                  <button key={r.id} type="button" role="tab" aria-selected={range === r.id} className={range === r.id ? "on" : undefined} onClick={() => setRange(r.id)}>
-                    {r.label}
-                  </button>
-                ))}
-              </div>
+              {!viewer && data && (anyOn || data.killedAt) && (
+                <button type="button" className="au-lnk" onClick={() => void kill(!data.killedAt)} data-testid="ai.kill">
+                  {data.killedAt ? "Start AI sending again" : "Stop all AI sending"}
+                </button>
+              )}
               {!viewer && (
                 <button type="button" className="au-hbtn" onClick={() => setEditing("test")} disabled={!accounts.length} data-testid="ai.test">
                   <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -190,12 +196,31 @@ export default function AiReplies({ client, onOpenThread }: { client: ClientSumm
         }
       : null,
   );
+  usePhoneBar(isPhone && page ? { title: VIEW_TITLE[page]!, back: () => setQuery({ view: null }) } : null);
 
   const wrap = isPhone ? "ibx-wrap ph au wa" : "ibx-wrap au wa";
+  // The knowledge base and Sent by AI are their own pages: AiKnowledge and AiSent mount in these two slots.
+  if (page === "knowledge" || page === "sent") {
+    return (
+      <div className={wrap} data-testid="ai-replies" data-state="ready" data-view={page}>
+        {!isPhone && (
+          <button type="button" className="au-lnk wa-back" onClick={() => setQuery({ view: null })}>
+            <I name="i-arrow-l" />
+            AI Responder
+          </button>
+        )}
+        {page === "knowledge" ? (
+          <AiKnowledge key={client.id} client={client} accounts={data ? accounts : null} viewer={viewer} onChanged={() => void load()} />
+        ) : (
+          <AiSent key={client.id} client={client} accounts={accounts} needs={data?.counts.all} viewer={viewer} onOpenThread={onOpenThread} />
+        )}
+      </div>
+    );
+  }
   if (!data) {
     return (
       <div className={wrap} data-testid="ai-replies" data-state={err ? "error" : "loading"}>
-        {err ? <CouldNotLoad phone={isPhone} lastLoaded={lastLoaded} onRetry={() => void load()} what="AI replies" /> : <Skeleton phone={isPhone} label="Loading AI replies" />}
+        {err ? <CouldNotLoad phone={isPhone} lastLoaded={lastLoaded} onRetry={() => void load()} what="the AI Responder" /> : <Skeleton phone={isPhone} label="Loading the AI Responder" />}
       </div>
     );
   }
@@ -207,34 +232,96 @@ export default function AiReplies({ client, onOpenThread }: { client: ClientSumm
             <I name="i-spark" />
           </span>
           <h3>Connect Instagram first</h3>
-          <p>AI replies answer {client.name}'s Instagram and TikTok DMs and write drafts for Messenger. Connect an account in Connected Accounts to start.</p>
+          <p>The AI Responder answers {client.name}'s Instagram DMs and story replies. Connect an account in Connected Accounts to start.</p>
         </section>
       </div>
     );
   }
 
-  const queue = data.queue.filter((r) => filter === "all" || r.why === filter);
   const now = Date.now();
-  const periodLabel = range === "today" ? "Today" : range === "30" ? "Last 30 days" : "This week";
-  const periodSub = `${new Date(data.period.from).toLocaleDateString("en-US", { month: "short", day: "numeric" })} to ${new Date(data.period.to).toLocaleDateString("en-US", { month: "short", day: "numeric" })}`;
-  const stageTotal = DM_STAGES.reduce((s, k) => s + data.stages[k], 0);
-  const anyAuto = accounts.some((a) => a.settings.enabled && a.settings.mode === "autopilot");
-  const label = (a: DmAiAccountView) => (a.platform === "facebook" ? "Messenger" : `@${a.handle}`);
-  const s = acct?.settings ?? null;
-  const anyOn = accounts.some((a) => a.settings.enabled);
-  const powerBtn = (
-    <button type="button" role="switch" aria-checked={anyOn} className={`wa-power${anyOn ? " on" : ""}`} disabled={viewer || powerBusy} onClick={() => void power(!anyOn)} data-testid="ai.power">
-      <span className={`au-tog${anyOn ? " on" : ""}`} aria-hidden="true" />
-      {anyOn ? "AI replies ON" : "AI replies OFF"}
-    </button>
+  const queue = data.queue.filter((r) => filter === "all" || r.why === filter);
+  // Missing on a server that is not updated yet: the tiles fall back to what the overview always had.
+  const today = data.responder?.today;
+  const tiles = [
+    { k: "Chats answered", p: "Answered", v: today?.answered ?? data.stats.answered },
+    { k: "Booking links sent", p: "Links sent", v: today?.links ?? 0 },
+    { k: "Handed to your team", p: "Handed off", v: today?.handed ?? data.stats.handedOff },
+    { k: "Follow-ups sent", p: "Follow-ups", v: today?.followUps ?? 0 },
+  ];
+  const budget = data.responder?.budgetCents ?? 0;
+  const spent = data.monthCostCents;
+  const kn = data.responder?.knowledge ?? null;
+  const sentToday = today?.sent ?? accounts.reduce((n, a) => n + a.sentToday, 0);
+  const sentLine = `${sentToday} ${sentToday === 1 ? "reply" : "replies"} today`;
+  const cap = acct?.settings.dailyCap ?? 50;
+
+  const answerRows: Array<{ icon: string; k: string; v: string; pill?: string; s: string }> = [
+    { icon: "i-mic", k: "Voice", v: "Each account in its own style", s: `${data.brand?.disclose ? "Opens with the assistant line" : "No assistant line"}. Says so if someone asks whether it is a bot` },
+    { icon: "i-clock", k: "Reply wait", v: REPLY_WAIT_TEXT, s: `Before every reply. Up to ${cap} replies per account per day` },
+    { icon: "i-repeat", k: "Follow-ups", v: `${FOLLOW_TEXT}, then`, pill: DM_AI_LABEL_NAME.quiet, s: "Only after it asked something. It writes each one for that chat" },
+    { icon: "i-moon", k: "Hours", v: "Any hour", s: "Replies and follow-ups go out day and night" },
+    { icon: "i-users", k: "Who gets a reply", v: "Business chats only", s: "Friends, pitches, job requests and spam get a label, no reply" },
+    { icon: "i-dollar", k: "Prices", v: "Website only, deals go to your team", s: "The live rate and the site's own multi-day discount" },
+    { icon: "i-tag", k: "Promo codes", v: "Only when asked", s: "A deal question gets the live holiday code and its terms" },
+  ];
+  const setRows: Array<{ id: "sources" | "never"; icon: string; b: string; s: string }> = [
+    // Missing on older servers: the row waits for the update.
+    ...(data.brand ? [{ id: "sources" as const, icon: "i-key", b: "Keys and live sources", s: sourcesSummary(data.brand) }] : []),
+    { id: "never", icon: "i-shield", b: "Never auto-reply to", s: neverSummary(data.never, isPhone) },
+  ];
+
+  const switches = accounts.map((a) => (
+    <AccountSwitch
+      key={a.accountId}
+      account={a}
+      on={a.settings.enabled}
+      note={a.settings.enabled ? `${a.sentToday} of ${a.settings.dailyCap} replies today` : "Off. Chats wait for a person"}
+      busy={busyId === a.accountId}
+      disabled={viewer || (busyId !== null && busyId !== a.accountId)}
+      onChange={(v) => void toggle(a, v)}
+    />
+  ));
+  const keyMeter = (
+    <>
+      <div className="k">Claude key</div>
+      <div className="v">
+        {centsText(spent)} <small>{budget ? `of ${centsText(budget).replace(/\.00$/, "")} this month` : "this month"}</small>
+      </div>
+      {budget > 0 && (
+        <div className="au-prog" role="meter" aria-label="Claude key spend this month" aria-valuemin={0} aria-valuemax={budget / 100} aria-valuenow={Math.min(spent, budget) / 100} aria-valuetext={`${centsText(spent)} of ${centsText(budget)}`}>
+          <i style={{ width: `${Math.min(100, (spent / budget) * 100)}%` }} />
+        </div>
+      )}
+    </>
   );
+  // The line under a Needs you row: which account, and what already went out.
+  const meta = (r: ResponderQueueRow) => {
+    const a = data.accounts.find((x) => x.accountId === r.accountId);
+    return (
+      <small className="wa-qmeta">
+        <span>{a ? acctLabel(a) : channelName(r.platform)}</span>
+        {!!r.holdingSent && (
+          <span className="ok">
+            <I name="i-check" />
+            Holding line sent
+          </span>
+        )}
+        {!!r.texted && (
+          <span>
+            <I name="i-phone" />
+            Owner was texted
+          </span>
+        )}
+      </small>
+    );
+  };
 
   const notices = (
     <>
       {!data.configured && (
         <div className={isPhone ? "au-slim warn" : "au-notice warn"}>
           <I name="i-alert" />
-          <span className="grow">The server has no ANTHROPIC_API_KEY, so the AI cannot write replies yet.</span>
+          <span className="grow">No Claude key is saved, so the AI cannot write replies yet. Add it in Keys and live sources.</span>
         </div>
       )}
       {viewer && (
@@ -246,51 +333,30 @@ export default function AiReplies({ client, onOpenThread }: { client: ClientSumm
     </>
   );
 
-  const statsRow = [
-    { k: isPhone ? "Answered" : "chats answered without help", v: String(data.stats.answered) },
-    { k: isPhone ? "Handed off" : "handed to your team", v: String(data.stats.handedOff) },
-    { k: isPhone ? "Spent" : `spent on the AI, ${centsText(data.monthCostCents)} this month`, v: centsText(data.stats.costCents) },
-  ];
-
-  const answerRows: Array<{ id: Exclude<Editor, "test" | null>; icon: string; b: string; s: string }> = s
-    ? [
-        { id: "knows", icon: "i-bulb", b: "What the AI knows", s: knowsSummary(s, isPhone) },
-        // Missing on older servers: the row waits for the update.
-        ...(data.brand ? [{ id: "sources" as const, icon: "i-globe", b: "Live sources", s: sourcesSummary(data.brand) }] : []),
-        { id: "timing", icon: "i-clock", b: "Reply timing", s: s.mode === "autopilot" ? delaySummary(s, isPhone) : "Drafts only: a person sends each reply" },
-        { id: "never", icon: "i-shield", b: "Never auto-reply to", s: neverSummary(data.never, isPhone) },
-        { id: "handoff", icon: "i-hand", b: "When it hands off", s: handoffSummary(s) },
-      ]
-    : [];
-
-  const editor = editing === "sources" ? (
-    data.brand && <SourcesDialog
-      phone={isPhone}
-      clientId={client.id}
-      brandName={client.name}
-      brand={data.brand}
-      viewer={viewer}
-      onSaved={(brand) => {
-        setData((d) => d && { ...d, brand });
-        // "configured" can change with the brand's own Claude key.
-        void load();
-      }}
-      onClose={() => setEditing(null)}
-    />
-  ) : editing && acct && (
-    <EditorDialog
-      kind={editing}
-      phone={isPhone}
-      clientId={client.id}
-      account={acct}
-      accounts={accounts}
-      overview={data}
-      onPick={setAcctId}
-      onClose={() => setEditing(null)}
-      onSave={(patch, done) => save(acct, patch, done)}
-      onChanged={() => void load()}
-    />
-  );
+  const dialog =
+    editing === "sources" ? (
+      data.brand && (
+        <SourcesDialog
+          phone={isPhone}
+          clientId={client.id}
+          brandName={client.name}
+          brand={data.brand}
+          viewer={viewer}
+          onSaved={(brand) => {
+            setData((d) => d && { ...d, brand });
+            // "configured" can change with the brand's own Claude key.
+            void load();
+          }}
+          onClose={() => setEditing(null)}
+        />
+      )
+    ) : editing === "never" ? (
+      <NeverDialog phone={isPhone} clientId={client.id} overview={data} viewer={viewer} onClose={() => setEditing(null)} onChanged={() => void load()} />
+    ) : editing === "answers" && acct ? (
+      <AnswersDialog phone={isPhone} clientId={client.id} account={acct} accounts={accounts} brand={data.brand ?? null} viewer={viewer} onPick={setAcctId} onSaved={() => void load()} onClose={() => setEditing(null)} />
+    ) : editing === "test" && acct ? (
+      <TestDialog phone={isPhone} clientId={client.id} account={acct} accounts={accounts} onPick={setAcctId} onClose={() => setEditing(null)} toast={toast} />
+    ) : null;
 
   const menu = menuFor && (
     <QueueMenu
@@ -304,95 +370,111 @@ export default function AiReplies({ client, onOpenThread }: { client: ClientSumm
   );
 
   // ---------------------------------------------------------------------------
-  // Phone (mockup 03-ai-replies-phone)
+  // Phone (mockup PhoneHome): stacked cards, and rows that open the pages
   // ---------------------------------------------------------------------------
   if (isPhone) {
-    const on = accounts.filter((a) => a.settings.enabled);
-    const shown = more ? queue : queue.slice(0, 4);
+    if (page === "needs") {
+      return (
+        <div className={wrap} data-testid="ai-replies" data-state="ready" data-view="needs">
+          <section className="au-rlist" aria-label="Needs you">
+            {!queue.length && <p className="ibx-nomatch">{EMPTY_QUEUE}</p>}
+            {queue.map((r) => (
+              <div key={`${r.why}:${r.threadId}`} className="au-ar wa-ar" data-testid="ai.queue.row">
+                <Avatar contact={r.contact} size={36} />
+                <button type="button" className="t" onClick={() => onOpenThread(r.threadId)}>
+                  <b>
+                    <span className="grow">{who(r.contact)}</span>
+                    {r.label && <Label label={r.label} />}
+                  </b>
+                  <small>
+                    <span className={`wa-why${r.why === "waiting" ? " wait" : ""}`}>
+                      <I name={r.why === "waiting" ? "i-clock" : "i-hand"} />
+                      {r.why === "waiting" ? waitText(r.since, now, true) : "Handed off"}
+                    </span>
+                    <span className="grow">{r.why === "waiting" ? (r.preview ? `"${r.preview}"` : "") : r.reason}</span>
+                  </small>
+                  {meta(r)}
+                </button>
+                <button type="button" className="mb-ib ghost" aria-label={`More for ${who(r.contact)}`} onClick={() => setMenuFor(r)}>
+                  <I name="i-dots-h" />
+                </button>
+              </div>
+            ))}
+          </section>
+          {menu}
+        </div>
+      );
+    }
+    if (page === "answers") {
+      return (
+        <div className={wrap} data-testid="ai-replies" data-state="ready" data-view="answers">
+          <section className="mb-card list">
+            {answerRows.map((r) => (
+              <div key={r.k} className="mb-lrow au-basicrow wa-prow">
+                <span className="au-lic">
+                  <I name={r.icon} />
+                </span>
+                <span className="mb-lt">
+                  <b>{r.k}</b>
+                  <small>
+                    {r.v}
+                    {r.pill ? ` ${r.pill}` : ""}. {r.s}
+                  </small>
+                </span>
+              </div>
+            ))}
+          </section>
+          <button type="button" className="mb-btn block" onClick={() => setEditing("answers")} data-testid="ai.edit.answers">
+            {viewer ? "View the voice" : "Edit the voice"}
+          </button>
+          {dialog}
+        </div>
+      );
+    }
+    const navRows: Array<{ id: string; icon: string; b: string; s: string; badge?: number; run(): void }> = [
+      { id: "knowledge", icon: "i-bulb", b: "Knowledge base", s: `${kn ? `${plural(kn.total, "source")}. ` : ""}Website read again daily`, run: () => setQuery({ view: "knowledge" }) },
+      { id: "answers", icon: "i-spark", b: "How it answers", s: `${REPLY_WAIT_TEXT}, follow-ups ${FOLLOW_SHORT}`, run: () => setQuery({ view: "answers" }) },
+      { id: "needs", icon: "i-hand", b: "Needs you", s: data.counts.all ? `${plural(data.counts.all, "chat")} waiting on a person` : "Nobody is waiting", badge: data.counts.all, run: () => setQuery({ view: "needs" }) },
+      { id: "sent", icon: "i-send", b: "Sent by AI", s: `${sentToday} today. Thumbs-down teaches it`, run: () => setQuery({ view: "sent" }) },
+      ...setRows.map((r) => ({ id: r.id, icon: r.icon, b: r.b, s: r.s, run: () => setEditing(r.id) })),
+    ];
     return (
       <div className={wrap} data-testid="ai-replies" data-state="ready" data-ai={band.state}>
         {notices}
         <section className="wa-status">
           <div className="top">
-            <span className={`bi ${band.state === "on" ? "ok" : band.state === "drafts" ? "info" : band.state === "stopped" ? "bad" : ""}`}>
+            <span className={`bi ${band.state === "on" ? "ok" : band.state === "stopped" ? "bad" : ""}`}>
               <I name="i-spark" />
             </span>
             <span className="bt">
               <b>
-                {band.title} <span className={`au-pill${band.pill.cls ? ` ${band.pill.cls}` : ""}`}>{band.pill.label}</span>
+                AI Responder <span className={`au-pill ${band.pill.cls}`}>{band.pill.label}</span>
               </b>
-              <small>{band.state === "off" ? "Off for every account until you turn it on." : "Says it is an assistant if asked. Never pretends to be a person."}</small>
+              <small>{band.short}</small>
             </span>
           </div>
-          {powerBtn}
-          <button type="button" className="au-linkrow" onClick={() => setAcctSheet(true)} data-testid="ai.accounts">
-            <span className="k">Answers on</span>
-            <span className="v">
-              {on[0] ? (
-                <>
-                  <Pf p={PF_ID[on[0].platform]} size="xs" />
-                  {label(on[0])} <span className="muted" style={{ fontWeight: 500 }}>{on.length} of {accounts.length}</span>
-                </>
-              ) : (
-                <span className="muted">No account yet</span>
-              )}
-            </span>
-            <I name="i-chev-r" className="chev" />
-          </button>
-        </section>
-
-        <div className="au-sech">
-          <h2>Needs you</h2>
-          <span className="small muted">{data.counts.all} {data.counts.all === 1 ? "chat" : "chats"}</span>
-        </div>
-        <section className="au-rlist" aria-label="Needs you">
-          {!queue.length && <p className="ibx-nomatch">Nobody is waiting on you. Chats show up here after 30 minutes with no answer, or when the AI hands one over.</p>}
-          {shown.map((r) => (
-            <div key={`${r.why}:${r.threadId}`} className="au-ar wa-ar" data-testid="ai.queue.row">
-              <Avatar contact={r.contact} size={36} />
-              <button type="button" className="t" onClick={() => onOpenThread(r.threadId)}>
-                <b>{who(r.contact)}</b>
-                <small>
-                  <span className={`wa-why${r.why === "waiting" ? " wait" : ""}`}>
-                    <I name={r.why === "waiting" ? "i-clock" : "i-hand"} />
-                    {r.why === "waiting" ? waitText(r.since, now, true) : "Handed off"}
-                  </span>
-                  <span className="grow">{r.why === "waiting" ? (r.platform === "facebook" ? "Messenger, AI is off there" : r.preview ? `"${r.preview}"` : "") : r.reason}</span>
-                </small>
-              </button>
-              <button type="button" className="mb-ib ghost" aria-label={`More for ${who(r.contact)}`} onClick={() => setMenuFor(r)}>
-                <I name="i-dots-h" />
-              </button>
-            </div>
-          ))}
-          {queue.length > 4 && (
-            <button type="button" className="au-showmore" onClick={() => setMore((v) => !v)}>
-              {more ? "Show fewer" : `Show ${queue.length - 4} more`}
-              <I name="i-chev" />
+          <div className="wa-swlist">{switches}</div>
+          {!anyOn && !viewer && (
+            <button type="button" className="mb-btn block" onClick={() => navigatePath(aiSetupPath())} data-testid="ai.setup">
+              Open setup
             </button>
           )}
         </section>
 
-        <div className="au-sech">
-          <h2>{periodLabel}</h2>
-          <span className="small muted">{periodSub}</span>
-        </div>
-        <div className="au-mstats">
-          {statsRow.map((x) => (
-            <div key={x.k}>
-              <div className="k">{x.k}</div>
-              <div className="v">{x.v}</div>
+        <div className="wa-st4" aria-label="Today">
+          {tiles.map((t) => (
+            <div key={t.k} className="stat">
+              <div className="k">{t.p}</div>
+              <div className="v">
+                {t.v} <small>today</small>
+              </div>
             </div>
           ))}
         </div>
 
-        <div className="au-sech">
-          <h2>How it answers</h2>
-          {accounts.length > 1 && acct && <span className="small muted">{label(acct)}</span>}
-        </div>
         <section className="mb-card list">
-          {answerRows.map((r) => (
-            <button key={r.id} type="button" className="mb-lrow au-basicrow" onClick={() => setEditing(r.id)} disabled={viewer && r.id !== "knows" && r.id !== "sources"} data-testid={`ai.edit.${r.id}`}>
+          {navRows.map((r) => (
+            <button key={r.id} type="button" className="mb-lrow au-basicrow" onClick={r.run} data-testid={`ai.row.${r.id}`}>
               <span className="au-lic">
                 <I name={r.icon} />
               </span>
@@ -400,161 +482,194 @@ export default function AiReplies({ client, onOpenThread }: { client: ClientSumm
                 <b>{r.b}</b>
                 <small>{r.s}</small>
               </span>
+              {!!r.badge && <span className="au-pill warn nodot">{r.badge}</span>}
               <I name="i-chev-r" />
             </button>
           ))}
         </section>
+
+        <div className="wa-st4 wa-st1">
+          <div className="stat">{keyMeter}</div>
+        </div>
         {!viewer && (
           <button type="button" className="mb-btn block" onClick={() => setEditing("test")} data-testid="ai.test">
             <I name="i-beaker" />
             Try a test message
           </button>
         )}
-        {!viewer && anyAuto && (
+        {!viewer && (anyOn || data.killedAt) && (
           <button type="button" className="fl-stop" onClick={() => void kill(!data.killedAt)} data-testid="ai.kill">
             <I name={data.killedAt ? "i-refresh" : "i-pause"} />
             {data.killedAt ? "Start AI sending again" : "Stop all AI sending"}
           </button>
         )}
-
-        {acctSheet && (
-          <AccountsDialog phone accounts={accounts} viewer={viewer} killedAt={data.killedAt} onToggle={toggle} onKill={kill} onPick={(id) => (setAcctId(id), setAcctSheet(false))} onClose={() => setAcctSheet(false)} />
-        )}
-        {menu}
-        {editor}
+        {dialog}
       </div>
     );
   }
 
   // ---------------------------------------------------------------------------
-  // Desktop and web (mockup 03-ai-replies-desktop)
+  // Desktop and web (mockup Home)
   // ---------------------------------------------------------------------------
   return (
     <div className={wrap} data-testid="ai-replies" data-state="ready" data-ai={band.state}>
       {notices}
       <section className="wa-band">
-        <span className={`bi ${band.state === "on" ? "ok" : band.state === "drafts" ? "info" : band.state === "stopped" ? "bad" : ""}`}>
+        <span className={`bi ${band.state === "on" ? "ok" : band.state === "stopped" ? "bad" : ""}`}>
           <I name="i-spark" />
         </span>
         <div className="bt">
           <b>
-            {band.title} <span className={`au-pill${band.pill.cls ? ` ${band.pill.cls}` : ""}`}>{band.pill.label}</span>
+            AI Responder <span className={`au-pill ${band.pill.cls}`}>{band.pill.label}</span>
           </b>
           <small>{band.line}</small>
-          {!viewer && anyAuto && (
-            <span className="wa-kill">
-              <button type="button" className="au-lnk" onClick={() => void kill(!data.killedAt)} data-testid="ai.kill">
-                {data.killedAt ? "Start AI sending again" : "Stop all AI sending"}
-              </button>
-              {data.killedAt ? `Stopped ${new Date(data.killedAt).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}` : "Stops every account at once"}
-            </span>
+          {data.killedAt ? (
+            <span className="wa-kill">Stopped {new Date(data.killedAt).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</span>
+          ) : (
+            !anyOn &&
+            !viewer && (
+              <span className="wa-kill">
+                <a className="au-lnk" {...pathLinkProps(aiSetupPath())} data-testid="ai.setup">
+                  Open setup
+                </a>
+                Three steps, then it answers on its own
+              </span>
+            )
           )}
         </div>
-        {powerBtn}
-        <div className="wa-accts">
-          {accounts.map((a) => (
-            <span key={a.accountId} className={`wa-atog${a.settings.enabled ? "" : " off"}`} title={a.settings.enabled ? (a.settings.mode === "autopilot" ? "Sends on its own" : "Drafts only") : "Off"}>
-              <Pf p={PF_ID[a.platform]} size="sm" />
-              {label(a)}
-              <Switch on={a.settings.enabled} label={`AI replies for ${label(a)}`} disabled={viewer || powerBusy} onChange={(v) => toggle(a, v)} />
-            </span>
+        <div className="wa-accts">{switches}</div>
+      </section>
+
+      <section className="wa-band wa-rfacts" aria-label="Today">
+        <div className="facts">
+          {tiles.map((t) => (
+            <div key={t.k} className="fact">
+              <div className="k">{t.k}</div>
+              <div className="v">
+                {t.v} <small>today</small>
+              </div>
+            </div>
           ))}
+          <div className="fact">{keyMeter}</div>
         </div>
       </section>
 
       <div className="wa-aigrid">
-        <section className="au-card p0" aria-label="Needs you">
-          <div className="wa-qhead">
-            <div className="sect-t">
-              <h3>Needs you</h3>
-              <small>The AI stepped back from these chats</small>
+        <div className="wa-col">
+          <section className="au-card p0" aria-label="Needs you">
+            <div className="wa-qhead">
+              <div className="sect-t">
+                <h3>Needs you</h3>
+                {data.counts.all > 0 && <span className="au-pill warn nodot">{data.counts.all}</span>}
+                <a className="au-lnk" {...linkProps("workflows", "inbox")}>
+                  Open inbox
+                </a>
+              </div>
+              <div className="ibx-seg" role="tablist" aria-label="Show">
+                {(
+                  [
+                    ["all", "All", data.counts.all],
+                    ["waiting", "Waiting", data.counts.waiting],
+                    ["handoff", "Handed off", data.counts.handoff],
+                  ] as const
+                ).map(([id, l, c]) => (
+                  <button key={id} type="button" role="tab" aria-selected={filter === id} className={filter === id ? "on" : undefined} onClick={() => setFilter(id)}>
+                    {l} {c}
+                  </button>
+                ))}
+              </div>
             </div>
-            <div className="ibx-seg" role="tablist" aria-label="Show">
-              {(
-                [
-                  ["all", "All", data.counts.all],
-                  ["waiting", "Waiting", data.counts.waiting],
-                  ["handoff", "Handed off", data.counts.handoff],
-                ] as const
-              ).map(([id, l, c]) => (
-                <button key={id} type="button" role="tab" aria-selected={filter === id} className={filter === id ? "on" : undefined} onClick={() => setFilter(id)}>
-                  {l} {c}
-                </button>
-              ))}
-            </div>
-          </div>
-          {!queue.length && <p className="wa-qempty">Nobody is waiting on you. Chats show up here after 30 minutes with no answer, or when the AI hands one over.</p>}
-          {queue.map((r) => (
-            <div key={`${r.why}:${r.threadId}`} className="wa-qrow" data-testid="ai.queue.row">
-              <Avatar contact={r.contact} size={32} />
-              <span className="who">
-                <b>
-                  <span>{who(r.contact)}</span>
-                  <Channel platform={r.platform} label={r.platform === "facebook" ? "Messenger" : r.platform === "tiktok" ? "TikTok" : "IG"} />
-                  {r.paused && <span className="ibx-sc paused">Paused</span>}
-                </b>
-                <small>{queueNote(r, accounts)}</small>
-              </span>
-              <span className={`wa-why${r.why === "waiting" ? " wait" : ""}`}>
-                <I name={r.why === "waiting" ? "i-clock" : "i-hand"} />
-                {r.why === "waiting" ? waitText(r.since, now) : r.reason}
-              </span>
-              <span className="row">
-                <button type="button" className="ibx-btn" onClick={() => onOpenThread(r.threadId)}>
-                  Open
-                </button>
-              </span>
-            </div>
-          ))}
-          <p className="wa-qfoot">Waiting: nobody has answered for 30 minutes or more. Handed off: the AI passed it to you and stays out of that chat until you let it answer again.</p>
-        </section>
-
-        <aside className="wa-side">
-          <section className="au-card">
-            <div className="sect-t">
-              <h3>{periodLabel}</h3>
-              <small>{periodSub}</small>
-            </div>
-            <div className="wa-wk">
-              {statsRow.map((x) => (
-                <div key={x.k}>
-                  <div className="v">{x.v}</div>
-                  <div className="k">{x.k}</div>
-                </div>
-              ))}
-            </div>
-            <div className="wa-sbar" aria-label="Where people are now">
-              {stageTotal > 0 && DM_STAGES.map((k) => data.stages[k] > 0 && <i key={k} style={{ flex: data.stages[k], ["--c" as string]: STAGE_COLOR[k] }} />)}
-            </div>
-            <div className="wa-slegend">
-              {DM_STAGES.map((k) => (
-                <span key={k}>
-                  <i style={{ ["--c" as string]: STAGE_COLOR[k] }} />
-                  {DM_STAGE_LABEL[k]} {data.stages[k]}
+            {!queue.length && <p className="wa-qempty">{EMPTY_QUEUE}</p>}
+            {queue.map((r) => (
+              <div key={`${r.why}:${r.threadId}`} className="wa-qrow" data-testid="ai.queue.row">
+                <Avatar contact={r.contact} size={32} />
+                <span className="who">
+                  <b>
+                    <span>{who(r.contact)}</span>
+                    {r.label && <Label label={r.label} />}
+                    {r.paused && <span className="ibx-sc paused">Paused</span>}
+                  </b>
+                  <small>{queueNote(r, data.accounts)}</small>
+                  {meta(r)}
                 </span>
-              ))}
-            </div>
+                <span className={`wa-why${r.why === "waiting" ? " wait" : ""}`}>
+                  <I name={r.why === "waiting" ? "i-clock" : "i-hand"} />
+                  {r.why === "waiting" ? waitText(r.since, now) : r.reason}
+                </span>
+                <span className="row">
+                  <button type="button" className="ibx-btn" onClick={() => onOpenThread(r.threadId)}>
+                    Open
+                  </button>
+                </span>
+              </div>
+            ))}
+            <p className="wa-qfoot">Handed off: the AI passed it to you and stays out of that chat until you let it answer again. Waiting: nobody has answered for 30 minutes or more.</p>
           </section>
-          <section className="au-card p0">
-            <div className="sect-t au-rowsb" style={{ paddingRight: 18 }}>
-              <h3>How it answers</h3>
-              {accounts.length > 1 && acct && (
-                <label className="au-hsel" style={{ height: 30 }}>
-                  <Pf p={PF_ID[acct.platform]} size="xs" />
-                  <select aria-label="Account" value={acct.accountId} onChange={(e) => setAcctId(e.target.value)}>
-                    {accounts.map((a) => (
-                      <option key={a.accountId} value={a.accountId}>
-                        {selectLabel(a)}
-                      </option>
-                    ))}
-                  </select>
-                  <svg className="chev" viewBox="0 0 24 24" aria-hidden="true">
-                    <use href="#i-chev" />
-                  </svg>
-                </label>
-              )}
+
+          <section className="au-card p0" aria-label="How it answers">
+            <div className="wa-qhead">
+              <div className="sect-t">
+                <h3>How it answers</h3>
+                <small>The same rules on every account</small>
+              </div>
+              <button type="button" className="ibx-btn" onClick={() => setEditing("answers")} data-testid="ai.edit.answers">
+                {viewer ? "View" : "Edit"}
+              </button>
             </div>
             {answerRows.map((r) => (
+              <div key={r.k} className="wa-disc">
+                <span className="ic">
+                  <I name={r.icon} />
+                </span>
+                <span className="lt">
+                  <b>{r.k}</b>
+                  <small title={r.s}>{r.s}</small>
+                </span>
+                <span className="wa-dv">
+                  {r.v}
+                  {r.pill && <span className="au-pill warn nodot">{r.pill}</span>}
+                </span>
+              </div>
+            ))}
+          </section>
+        </div>
+
+        <aside className="wa-side">
+          <section className="au-card" aria-label="Knowledge base">
+            <div className="au-rowsb">
+              <div className="sect-t">
+                <h3>Knowledge base</h3>
+                <small>What the AI knows</small>
+              </div>
+              <button type="button" className="ibx-btn" onClick={() => setQuery({ view: "knowledge" })} data-testid="ai.knowledge">
+                Manage
+              </button>
+            </div>
+            <p className="wa-cardp">
+              {kn && <b>{plural(kn.total, "source")}</b>}
+              Website read again daily.
+            </p>
+            {kn && kn.reading + kn.review > 0 && (
+              <p className="wa-cardp">
+                {kn.reading > 0 && <span className="au-pill info">{kn.reading} reading</span>}
+                {kn.review > 0 && <span className="au-pill warn">{plural(kn.review, "needs a look", "need a look")}</span>}
+              </p>
+            )}
+          </section>
+          <section className="au-card" aria-label="Sent by AI">
+            <div className="au-rowsb">
+              <div className="sect-t">
+                <h3>Sent by AI</h3>
+                <small>{sentLine}</small>
+              </div>
+              <button type="button" className="ibx-btn" onClick={() => setQuery({ view: "sent" })} data-testid="ai.sent">
+                Open
+              </button>
+            </div>
+            <p className="wa-cardp">A thumbs-down teaches it the right answer.</p>
+          </section>
+          <section className="au-card p0" aria-label="Keys and the never reply list">
+            {setRows.map((r) => (
               <div key={r.id} className="wa-disc">
                 <span className="ic">
                   <I name={r.icon} />
@@ -572,60 +687,8 @@ export default function AiReplies({ client, onOpenThread }: { client: ClientSumm
         </aside>
       </div>
       {menu}
-      {editor}
+      {dialog}
     </div>
-  );
-}
-
-// -----------------------------------------------------------------------------
-// The account switches (phone "Answers on" sheet)
-// -----------------------------------------------------------------------------
-
-function AccountsDialog({
-  phone,
-  accounts,
-  viewer,
-  killedAt,
-  onToggle,
-  onKill,
-  onPick,
-  onClose,
-}: {
-  phone: boolean;
-  accounts: DmAiAccountView[];
-  viewer: boolean;
-  killedAt: string | null;
-  onToggle(a: DmAiAccountView, on: boolean): void;
-  onKill(stopped: boolean): void;
-  onPick(id: string): void;
-  onClose(): void;
-}) {
-  return (
-    <Dialog phone={phone} title="Answers on" sub="AI replies for each account. Off until you turn one on." onClose={onClose} foot={<button type="button" className="mb-btn block" onClick={onClose}>Done</button>} testId="ai.accounts-sheet">
-      <div className="mb-card list au-optlist">
-        {accounts.map((a) => (
-          <div key={a.accountId} className="au-optrow">
-            <Pf p={PF_ID[a.platform]} size="sm" />
-            <button type="button" className="lt" onClick={() => onPick(a.accountId)}>
-              <b>{a.platform === "facebook" ? "Messenger" : `@${a.handle}`}</b>
-              <small>{!a.settings.enabled ? "Off" : a.settings.mode === "autopilot" ? "Sends on its own" : "Drafts only"}{a.canAutopilot ? "" : a.platform === "facebook" ? ", reply only" : ", drafts until connected"}</small>
-            </button>
-            <Switch on={a.settings.enabled} label={`AI replies for ${a.handle}`} disabled={viewer} onChange={(v) => onToggle(a, v)} />
-          </div>
-        ))}
-      </div>
-      {!viewer && accounts.some((a) => a.settings.enabled && a.settings.mode === "autopilot") && (
-        <div className="au-am">
-          <button type="button" className={killedAt ? undefined : "bad"} onClick={() => onKill(!killedAt)}>
-            <I name={killedAt ? "i-refresh" : "i-pause"} />
-            <span className="grow">
-              {killedAt ? "Start AI sending again" : "Stop all AI sending"}
-              <small>{killedAt ? "Autopilot accounts answer on their own again" : "Every account at once. Drafts still come"}</small>
-            </span>
-          </button>
-        </div>
-      )}
-    </Dialog>
   );
 }
 
@@ -679,10 +742,9 @@ function QueueMenu({ row, phone, viewer, onClose, onOpen, onAction }: { row: DmA
 }
 
 // -----------------------------------------------------------------------------
-// The editors: timing, knowledge, never-reply, handoff rules, Try a test message
+// How it answers: the Edit sheet (each account's voice, and the assistant line)
 // -----------------------------------------------------------------------------
 
-const HOURS = Array.from({ length: 24 }, (_, h) => h);
 const fieldOf = (phone: boolean) => (labelText: string, body: ReactNode, help?: string) => (
   <div className={phone ? "mb-field" : "au-field"}>
     <span className={phone ? "mb-flab" : "flab"}>{labelText}</span>
@@ -690,272 +752,107 @@ const fieldOf = (phone: boolean) => (labelText: string, body: ReactNode, help?: 
     {help && <span className="au-help">{help}</span>}
   </div>
 );
-const hourText = (h: number) => new Date(Date.UTC(2026, 0, 1, h)).toLocaleTimeString("en-US", { hour: "numeric", timeZone: "UTC" });
 
-function EditorDialog({
-  kind,
+function AnswersDialog({
   phone,
   clientId,
   account,
   accounts,
-  overview,
+  brand,
+  viewer,
   onPick,
+  onSaved,
   onClose,
-  onSave,
-  onChanged,
 }: {
-  kind: Exclude<Editor, null | "sources">;
   phone: boolean;
   clientId: string;
-  account: DmAiAccountView;
-  accounts: DmAiAccountView[];
-  overview: DmAiOverview;
+  account: ResponderAccount;
+  accounts: ResponderAccount[];
+  brand: DmAiBrandView | null;
+  viewer: boolean;
   onPick(id: string): void;
+  onSaved(): void;
   onClose(): void;
-  onSave(patch: DmAiSettingsPatch, done?: string): Promise<boolean>;
-  onChanged(): void;
 }) {
   const toast = useToast();
-  const { user } = useAppState();
-  const viewer = user?.role === "viewer";
-  const [f, setF] = useState<DmAiSettings>(account.settings);
-  useEffect(() => setF(account.settings), [account]);
+  const [voice, setVoice] = useState(account.settings.instructions);
+  // Another account picked: its own voice. Not on every refresh, which would wipe what is being typed.
+  useEffect(() => setVoice(account.settings.instructions), [account.accountId]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [disclose, setDisclose] = useState(brand?.disclose ?? false);
   const [busy, setBusy] = useState(false);
-  const set = <K extends keyof DmAiSettings>(k: K, v: DmAiSettings[K]) => setF((x) => ({ ...x, [k]: v }));
-  const name = account.platform === "facebook" ? "Messenger" : `@${account.handle}`;
   const field = fieldOf(phone);
-  const pickAccount =
-    accounts.length > 1 && kind !== "never" ? (
-      field(
-        "Account",
-        <label className="au-select">
-          <Pf p={PF_ID[account.platform]} size="xs" />
-          <select value={account.accountId} onChange={(e) => onPick(e.target.value)} aria-label="Account">
-            {accounts.map((a) => (
-              <option key={a.accountId} value={a.accountId}>
-                {selectLabel(a)}
-              </option>
-            ))}
-          </select>
-          <I name="i-chev" className="chev" />
-        </label>,
-      )
-    ) : null;
-  const commit = async (patch: DmAiSettingsPatch, done: string) => {
+  const name = acctLabel(account);
+  const commit = async () => {
     setBusy(true);
-    const ok = await onSave(patch, done);
-    setBusy(false);
-    if (ok) onClose();
+    try {
+      if (voice !== account.settings.instructions) await api.put(`/clients/${clientId}/dm/ai/${account.accountId}`, { instructions: voice } satisfies DmAiSettingsPatch);
+      if (brand && disclose !== brand.disclose) await api.put(`/clients/${clientId}/dm/ai/brand`, { disclose } satisfies DmAiBrandPatch);
+      toast.success("Saved. The next reply uses it.");
+      onSaved();
+      onClose();
+    } catch (e) {
+      toast.fail("Could not save", e);
+    } finally {
+      setBusy(false);
+    }
   };
-  const foot = (patch: DmAiSettingsPatch, done: string) =>
-    viewer ? (
-      <button type="button" className={phone ? "mb-btn block" : "au-hbtn"} onClick={onClose}>
-        Close
-      </button>
-    ) : (
-      <>
-        <button type="button" className={phone ? "mb-btn ghost" : "au-hbtn"} onClick={onClose}>
-          Cancel
-        </button>
-        <button type="button" className={phone ? "mb-btn pri" : "au-hbtn pri"} disabled={busy} onClick={() => void commit(patch, done)} data-testid="ai.save">
-          {busy ? "Saving..." : "Save"}
-        </button>
-      </>
-    );
-
-  if (kind === "timing") {
-    const preset = delayPreset(f);
-    return (
-      <Dialog phone={phone} title="Reply timing" sub={name} onClose={onClose} foot={foot(
-        { mode: f.mode, replyDelayMinSec: f.replyDelayMinSec, replyDelayMaxSec: f.replyDelayMaxSec, typing: f.typing, pauseOnTeamReply: f.pauseOnTeamReply, resumeAfterHours: f.resumeAfterHours, quietStartHour: f.quietStartHour, quietEndHour: f.quietEndHour, dailyCap: f.dailyCap },
-        "Reply timing saved.",
-      )} testId="ai.timing">
-        <div className="au-sheetform">
-          {pickAccount}
-          {field(
-            "When a reply is ready",
-            <div className={`ibx-seg full${phone ? " ph" : ""}`} role="radiogroup" aria-label="When a reply is ready">
-              <button type="button" role="radio" aria-checked={f.mode === "drafts"} className={f.mode === "drafts" ? "on" : undefined} onClick={() => set("mode", "drafts")} disabled={viewer}>
-                Leave a draft
-              </button>
-              <button type="button" role="radio" aria-checked={f.mode === "autopilot"} className={f.mode === "autopilot" ? "on" : undefined} onClick={() => set("mode", "autopilot")} disabled={viewer || !account.canAutopilot} data-testid="ai.autopilot">
-                Send it on its own
-              </button>
-            </div>,
-            account.canAutopilot
-              ? account.platform === "tiktok"
-                ? "Drafts wait in the Inbox for a person to send. On its own, it answers new TikTok messages inside the 48 hour window and TikTok's 10 replies, never in paused or handed-off chats."
-                : "Drafts wait in the Inbox for a person to send. On its own, it answers inside the 24 hour window, never in paused or handed-off chats."
-              : account.platform === "facebook"
-                ? "Messenger is reply only, so the AI only writes drafts there."
-                : "Sending on its own needs this account connected through Torerone's Meta app. Until then it writes drafts.",
-          )}
-          {field(
-            "Wait before replying",
-            <div className={`ibx-seg full${phone ? " ph" : ""}`} role="radiogroup" aria-label="Wait before replying">
-              {DM_AI_DELAYS.map((d) => (
-                <button key={d.id} type="button" role="radio" aria-checked={preset === d.id} className={preset === d.id ? "on" : undefined} disabled={viewer} onClick={() => setF((x) => ({ ...x, replyDelayMinSec: d.min, replyDelayMaxSec: d.max }))}>
-                  {d.label}
-                </button>
-              ))}
-            </div>,
-            preset ? "A random wait, so replies do not land instantly." : `Now ${delayChip(f)}. A random wait, so replies do not land instantly.`,
-          )}
-          <div className={phone ? "mb-card list au-optlist" : "au-optlist"}>
-            <div className="au-optrow">
-              <span className="lt">
-                <b>Show typing while it writes</b>
-                <small>The typing dots in their chat</small>
-              </span>
-              <Switch on={f.typing} label="Show typing while it writes" disabled={viewer} onChange={(v) => set("typing", v)} />
-            </div>
-            <div className="au-optrow">
-              <span className="lt">
-                <b>Pause when your team replies</b>
-                <small>So you do not talk over each other</small>
-              </span>
-              <Switch on={f.pauseOnTeamReply} label="Pause when your team replies" disabled={viewer} onChange={(v) => set("pauseOnTeamReply", v)} />
-            </div>
-          </div>
-          {field(
-            "Turn back on after a pause",
+  return (
+    <Dialog
+      phone={phone}
+      title="How it answers"
+      sub="The voice of each account, and how a chat opens. The rest is the same everywhere."
+      onClose={onClose}
+      foot={
+        viewer ? (
+          <button type="button" className={phone ? "mb-btn block" : "au-hbtn"} onClick={onClose}>
+            Close
+          </button>
+        ) : (
+          <>
+            <button type="button" className={phone ? "mb-btn ghost" : "au-hbtn"} onClick={onClose}>
+              Cancel
+            </button>
+            <button type="button" className={phone ? "mb-btn pri" : "au-hbtn pri"} disabled={busy} onClick={() => void commit()} data-testid="ai.save">
+              {busy ? "Saving..." : "Save"}
+            </button>
+          </>
+        )
+      }
+      testId="ai.answers"
+    >
+      <div className="au-sheetform">
+        {accounts.length > 1 &&
+          field(
+            "Account",
             <label className="au-select">
-              <select value={f.resumeAfterHours} onChange={(e) => set("resumeAfterHours", Number(e.target.value))} disabled={viewer || !f.pauseOnTeamReply} aria-label="Turn back on after a pause">
-                {[...new Set([...DM_AI_RESUME, f.resumeAfterHours])].map((h) => (
-                  <option key={h} value={h}>
-                    {resumeLabel(h)}
+              <Pf p={PF_ID[account.platform]} size="xs" />
+              <select value={account.accountId} onChange={(e) => onPick(e.target.value)} aria-label="Account">
+                {accounts.map((a) => (
+                  <option key={a.accountId} value={a.accountId}>
+                    {selectLabel(a)}
                   </option>
                 ))}
               </select>
               <I name="i-chev" className="chev" />
             </label>,
           )}
-          {field(
-            "Quiet hours",
-            <div className="wa-hours">
-              <label className="au-select">
-                <select value={f.quietStartHour ?? ""} onChange={(e) => set("quietStartHour", e.target.value === "" ? null : Number(e.target.value))} disabled={viewer} aria-label="Quiet from">
-                  <option value="">None</option>
-                  {HOURS.map((h) => (
-                    <option key={h} value={h}>
-                      {hourText(h)}
-                    </option>
-                  ))}
-                </select>
-                <I name="i-chev" className="chev" />
-              </label>
-              to
-              <label className="au-select">
-                <select value={f.quietEndHour ?? ""} onChange={(e) => set("quietEndHour", e.target.value === "" ? null : Number(e.target.value))} disabled={viewer || f.quietStartHour === null} aria-label="Quiet until">
-                  <option value="">None</option>
-                  {HOURS.map((h) => (
-                    <option key={h} value={h}>
-                      {hourText(h)}
-                    </option>
-                  ))}
-                </select>
-                <I name="i-chev" className="chev" />
-              </label>
-            </div>,
-            `Nothing goes out on its own in these hours (${overview.timezone}). Replies wait as drafts.`,
-          )}
-          {field(
-            "Most replies a day",
-            <input className={phone ? "mb-input" : "au-input"} type="number" inputMode="numeric" min={1} max={500} value={f.dailyCap} disabled={viewer} onChange={(e) => e.target.valueAsNumber > 0 && set("dailyCap", Math.min(500, Math.round(e.target.valueAsNumber)))} aria-label="Most replies a day" />,
-            `Past this many on ${name} in a day, replies stay drafts. ${account.sentToday} sent in the last 24 hours.`,
-          )}
-        </div>
-      </Dialog>
-    );
-  }
-
-  if (kind === "knows") {
-    const links = f.links.length ? f.links : [];
-    return (
-      <Dialog phone={phone} title="What the AI knows" sub={`${name}. Used in every reply.`} onClose={onClose} foot={foot({ instructions: f.instructions, links: f.links.filter((l) => l.label.trim() && l.url.trim()), lessons: f.lessons }, "Saved. The next reply uses it.")} testId="ai.knows">
-        <div className="au-sheetform">
-          {pickAccount}
-          {field(
-            "About the business and how to answer",
-            <textarea className={phone ? "mb-input au-text" : "au-text"} rows={phone ? 6 : 7} maxLength={4000} value={f.instructions} disabled={viewer} onChange={(e) => set("instructions", e.target.value)} placeholder="Hours, prices it may quote, the tone (friendly and short), and what to hand to the team." aria-label="About the business and how to answer" />,
-            `${f.instructions.length} / 4000`,
-          )}
-          {field(
-            "Links it can send",
-            <div className="au-optlist">
-              {links.map((l, i) => (
-                <div key={i} className="wa-lnkrow">
-                  <input className={phone ? "mb-input" : "au-input"} value={l.label} maxLength={40} placeholder="Booking page" disabled={viewer} aria-label="Link name" onChange={(e) => set("links", f.links.map((x, k) => (k === i ? { ...x, label: e.target.value } : x)))} />
-                  <input className={phone ? "mb-input mono" : "au-input mono"} value={l.url} maxLength={500} placeholder="https://" inputMode="url" disabled={viewer} aria-label="Link address" onChange={(e) => set("links", f.links.map((x, k) => (k === i ? { ...x, url: e.target.value } : x)))} />
-                  {!viewer && (
-                    <button type="button" className="ibx-btn icon ghost" aria-label="Remove link" onClick={() => set("links", f.links.filter((_, k) => k !== i))}>
-                      <I name="i-x" />
-                    </button>
-                  )}
-                </div>
-              ))}
-              {!viewer && f.links.length < 5 && (
-                <button type="button" className="au-lnk" onClick={() => set("links", [...f.links, { label: "", url: "https://" }])}>
-                  <I name="i-plus" />
-                  Add a link
-                </button>
-              )}
-            </div>,
-            "It sends only these links, exactly as written.",
-          )}
-          {field(
-            "What it learned from handoffs",
-            <div className="au-optlist">
-              {!f.lessons.length && <p className="au-help">Nothing yet. Add what your team answered when the AI handed a chat over.</p>}
-              {f.lessons.map((l, i) => (
-                <div key={l.id} className="wa-lesson">
-                  <input className={phone ? "mb-input grow" : "au-input grow"} value={l.text} maxLength={300} disabled={viewer} aria-label="Lesson" onChange={(e) => set("lessons", f.lessons.map((x, k) => (k === i ? { ...x, text: e.target.value } : x)))} />
-                  {!viewer && (
-                    <button type="button" className="ibx-btn icon ghost" aria-label="Remove" onClick={() => set("lessons", f.lessons.filter((_, k) => k !== i))}>
-                      <I name="i-trash" />
-                    </button>
-                  )}
-                </div>
-              ))}
-              {!viewer && f.lessons.length < 30 && (
-                <button type="button" className="au-lnk" onClick={() => set("lessons", [...f.lessons, { id: `l${Date.now().toString(36)}`, text: "", from: "team", at: new Date().toISOString() }])}>
-                  <I name="i-plus" />
-                  Add a lesson
-                </button>
-              )}
-            </div>,
-          )}
-        </div>
-      </Dialog>
-    );
-  }
-
-  if (kind === "handoff") {
-    return (
-      <Dialog phone={phone} title="When it hands off" sub={`${name}. A match hands the chat to your team before the AI writes anything.`} onClose={onClose} foot={foot({ handoffTopics: f.handoffTopics, handoffWords: f.handoffWords }, "Handoff rules saved.")} testId="ai.handoff">
-        <div className="au-sheetform">
-          {pickAccount}
-          <div className={phone ? "mb-card list au-optlist" : "au-optlist"}>
-            {DM_AI_TOPICS.map((t) => (
-              <div key={t} className="au-optrow">
-                <span className="lt">
-                  <b>{DM_AI_TOPIC_INFO[t].label}</b>
-                  <small>Shows as "{DM_AI_TOPIC_INFO[t].why}"</small>
-                </span>
-                <Switch on={f.handoffTopics.includes(t)} label={DM_AI_TOPIC_INFO[t].label} disabled={viewer} onChange={(v) => set("handoffTopics", v ? [...f.handoffTopics, t] : f.handoffTopics.filter((x) => x !== t))} />
-              </div>
-            ))}
+        {field(
+          `How ${name} talks`,
+          <textarea className={phone ? "mb-input au-text" : "au-text"} rows={phone ? 6 : 7} maxLength={4000} value={voice} disabled={viewer} onChange={(e) => setVoice(e.target.value)} placeholder="Short and friendly, the way this account writes. Facts come from the knowledge base and the website." aria-label={`How ${name} talks`} />,
+          `${voice.length} / 4000. Each account keeps its own style.`,
+        )}
+        <div className={phone ? "mb-card list au-optlist" : "au-optlist"}>
+          <div className="au-optrow">
+            <span className="lt">
+              <b>Open a chat with the assistant line</b>
+              <small>Either way, it says so if someone asks whether it is a bot</small>
+            </span>
+            <Switch on={disclose} label="Open a chat with the assistant line" disabled={viewer || !brand} onChange={setDisclose} />
           </div>
-          {field("Your own words", <KwBox value={f.handoffWords} onChange={(v) => set("handoffWords", v)} placeholder="For example: wholesale, collab" label="Handoff words" disabled={viewer} phone={phone} />, "Any of these in their message hands it to your team.")}
-          <p className="au-help">It also hands off anything it is not sure of, health, legal and safety questions, and anyone upset.</p>
         </div>
-      </Dialog>
-    );
-  }
-
-  if (kind === "never") return <NeverDialog phone={phone} clientId={clientId} overview={overview} viewer={viewer} onClose={onClose} onChanged={onChanged} />;
-
-  return <TestDialog phone={phone} clientId={clientId} account={account} accounts={accounts} onPick={onPick} onClose={onClose} toast={toast} />;
+      </div>
+    </Dialog>
+  );
 }
 
 function NeverDialog({ phone, clientId, overview, viewer, onClose, onChanged }: { phone: boolean; clientId: string; overview: DmAiOverview; viewer: boolean; onClose(): void; onChanged(): void }) {
@@ -1104,7 +1001,7 @@ const FIELD_NAMES: Record<string, string> = {
   anthropicKey: "Claude API key",
 };
 
-function SourcesDialog({ phone, clientId, brandName, brand, viewer, onSaved, onClose }: { phone: boolean; clientId: string; brandName: string; brand: DmAiBrandView; viewer: boolean; onSaved(b: DmAiBrandView): void; onClose(): void }) {
+export function SourcesDialog({ phone, clientId, brandName, brand, viewer, onSaved, onClose }: { phone: boolean; clientId: string; brandName: string; brand: DmAiBrandView; viewer: boolean; onSaved(b: DmAiBrandView): void; onClose(): void }) {
   const toast = useToast();
   const [sources, setSources] = useState<DmAiSource[]>(brand.sources);
   const [header, setHeader] = useState(brand.sourceHeader);
@@ -1275,27 +1172,31 @@ function SourcesDialog({ phone, clientId, brandName, brand, viewer, onSaved, onC
   );
 }
 
-function TestDialog({ phone, clientId, account, accounts, onPick, onClose, toast }: { phone: boolean; clientId: string; account: DmAiAccountView; accounts: DmAiAccountView[]; onPick(id: string): void; onClose(): void; toast: ReturnType<typeof useToast> }) {
+/** What the AI would do with a message, in words. */
+const ACTION_TEXT: Record<string, string> = { reply: "Reply", handoff: "Hand off to your team", thanks: "A short thanks", ignore: "No reply", stop: "No reply needed" };
+
+function TestDialog({ phone, clientId, account, accounts, onPick, onClose, toast }: { phone: boolean; clientId: string; account: ResponderAccount; accounts: ResponderAccount[]; onPick(id: string): void; onClose(): void; toast: ReturnType<typeof useToast> }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
-  const [out, setOut] = useState<{ action: string; bubbles: string[]; reason: string; rule?: boolean; optOut?: boolean; sources?: Array<{ kind: string; label: string; ok: boolean }> } | null>(null);
+  const [out, setOut] = useState<TestResult | null>(null);
   const ask = async () => {
     if (!text.trim()) return;
     setBusy(true);
     setOut(null);
     try {
-      setOut(await api.post(`/clients/${clientId}/dm/ai/test`, { accountId: account.accountId, text: text.trim() }));
+      setOut(await aiResponder.test(clientId, { accountId: account.accountId, text: text.trim() }));
     } catch (e) {
       toast.fail("The AI could not answer", e);
     } finally {
       setBusy(false);
     }
   };
+  const bubbles = out?.bubbles ?? [];
   return (
     <Dialog
       phone={phone}
       title="Try a test message"
-      sub="What the AI would answer, from this account's settings. Nothing is sent."
+      sub="What the AI would answer on this account, its label, and what it read. Nothing is sent."
       onClose={onClose}
       foot={
         <>
@@ -1323,23 +1224,47 @@ function TestDialog({ phone, clientId, account, accounts, onPick, onClose, toast
             <I name="i-chev" className="chev" />
           </label>
         )}
-        <textarea className={phone ? "mb-input au-text" : "au-text"} rows={3} maxLength={1000} value={text} onChange={(e) => setText(e.target.value)} placeholder="Hi! Are you open on Sundays?" aria-label="Their message" />
-        {out &&
-          (out.action === "reply" ? (
-            out.bubbles.map((b, i) => (
+        <textarea className={phone ? "mb-input au-text" : "au-text"} rows={3} maxLength={1000} value={text} onChange={(e) => setText(e.target.value)} placeholder="Hi! Is anything free this weekend?" aria-label="Their message" />
+        {out && (
+          <>
+            {bubbles.map((b, i) => (
               <div key={i} className="au-dmcard">
                 <p>{b}</p>
               </div>
-            ))
-          ) : (
-            <p className="au-help warn">
-              {out.optOut ? "Opted out: the AI stays quiet in this chat" : out.action === "stop" ? "No reply needed" : out.rule ? `A handoff rule matched: ${out.reason}` : `It would hand this to your team: ${out.reason}`}
-            </p>
-          ))}
-        {out?.sources && (
-          <p className="au-help">
-            Live sources: {out.sources.filter((x) => x.ok).length} of {out.sources.length} read
-          </p>
+            ))}
+            {out.action !== "reply" && out.action !== "thanks" && (
+              <p className="au-help warn">
+                {out.optOut ? "Opted out: the AI stays quiet in this chat" : out.action === "handoff" ? (out.rule ? `A handoff rule matched: ${out.reason}` : `It would hand this to your team: ${out.reason}`) : out.reason || "No reply needed"}
+              </p>
+            )}
+            <div className="wa-tres" data-testid="ai.test.result">
+              <div className="wa-kvr">
+                <span className="k">Label</span>
+                <span className="v">{out.label ? <Label label={out.label} /> : "No label"}</span>
+              </div>
+              <div className="wa-kvr">
+                <span className="k">Action</span>
+                <span className="v">
+                  {out.optOut ? "Stays quiet" : (ACTION_TEXT[out.action] ?? out.action)}
+                  {out.asked ? ". It asked something, so follow-ups would go out" : ""}
+                </span>
+              </div>
+              <div className="wa-kvr">
+                <span className="k">What it read</span>
+                <span className="v">
+                  {out.used?.length
+                    ? out.used.map((u, i) => (
+                        <span key={i} className="wa-tag">
+                          {u.kind === "live" ? "Live" : "Stored"}: {u.name}
+                        </span>
+                      ))
+                    : out.sources
+                      ? `Live sources: ${out.sources.filter((x) => x.ok).length} of ${out.sources.length} read`
+                      : "Nothing"}
+                </span>
+              </div>
+            </div>
+          </>
         )}
       </div>
     </Dialog>

@@ -12,14 +12,21 @@ import { existsSync, readFileSync } from "node:fs";
 import { dmAiSettingsOf, type DmAiAccountView, type DmAiOverview, type DmAiQueueRow, type DmMetricsView } from "@toreroflow/core";
 import {
   aiBand,
+  askLines,
   chartGeo,
   delayChip,
   delayPreset,
   delaySummary,
+  deployHint,
+  deployRefusal,
   driveBand,
   durText,
+  FOLLOW_TEXT,
   fmtPct,
+  groupSources,
   handoffSummary,
+  kindTag,
+  knowledgeLink,
   kpiText,
   knowsSummary,
   metricsCsv,
@@ -27,7 +34,11 @@ import {
   neverSummary,
   niceMax,
   queueNote,
+  REPLY_WAIT_TEXT,
+  responderBand,
   resumeLabel,
+  setupChecks,
+  sourcePill,
   sourcesSummary,
   VIDEO_PILL,
   waitText,
@@ -99,6 +110,67 @@ const row = (p: Partial<DmAiQueueRow>): DmAiQueueRow => ({
 eq(queueNote(row({}), [acct({ accountId: "fb", platform: "facebook" })]), '"Hi! Are you open on Sundays?" AI is off on Messenger', "mockup Needs you line");
 eq(queueNote(row({ why: "handoff", preview: null, reason: "Asked about price" }), []), "Asked about price", "handoff line");
 
+// ---- AI Responder: the Home band, the setup checklist, a refused deploy (mockups Home, Main, PhoneSetup) ----
+eq([REPLY_WAIT_TEXT, FOLLOW_TEXT], ["47.5 seconds", "5 min, 10 min, 23 hours"], "the wait and the follow-ups the screens name");
+// Off by default, in red, for accounts nobody deployed. On is green with the word written out.
+const two = [acct({ handle: "one" }), acct({ accountId: "b", handle: "two" })];
+eq(responderBand(two, null), { state: "off", pill: { cls: "bad", label: "Off" }, line: "Off on both accounts. No replies or follow-ups go out.", short: "Off on both. Chats wait for a person" }, "nothing deployed: Off");
+const oneOn = responderBand([acct({ handle: "one" }, { enabled: true, mode: "autopilot" }), two[1]!], null);
+eq([oneOn.state, oneOn.pill, oneOn.line, oneOn.short], ["on", { cls: "ok", label: "On" }, "Answering DMs and story replies on @one only.", "Answering on 1 of 2 accounts"], "one of two on");
+eq(responderBand(two.map((a) => ({ ...a, settings: { ...a.settings, enabled: true } })), null).line, "Answering DMs and story replies on both accounts.", "both on");
+eq(responderBand([acct({}, { enabled: true })], "2026-12-20T10:00:00Z").state, "stopped", "the kill switch wins over on");
+// Every reason the deploy route can refuse with has its own plain words, needs_alert included.
+for (const r of ["needs_key", "needs_source_key", "needs_alert", "autopilot_needs_native", "no_knowledge", "tests_not_passed", "bot_still_on"]) {
+  if (deployRefusal(r) === deployRefusal(null) || /[_]/.test(deployRefusal(r))) throw new Error(`a refused deploy (${r}) has no plain words`);
+}
+if (!/text/.test(deployRefusal("needs_alert"))) throw new Error("needs_alert must name the text alert");
+eq(deployRefusal("something_new"), deployRefusal(null), "an unknown reason reads as a plain failure");
+// The checklist mirrors the server's checks: nothing saved is all red, and the alert row is its own row (C7).
+const srcOf = (kind: string) => ({ kind, url: "https://example.com/x" }) as unknown as DmAiOverview["brand"]["sources"][number];
+const none = setupChecks({ brand: null, accounts: [], picked: [], knowledge: null, tests: null });
+eq(none.map((c) => [c.id, c.ok]), [["key", false], ["source", false], ["alert", false], ["accounts", false], ["knowledge", false], ["tests", false]], "nothing saved: nothing green");
+const at = Date.parse("2026-12-20T12:00:00Z");
+const full = {
+  brand: { hasAnthropicKey: true, anthropicKeyLast4: "9f2c", hasSourceKey: true, sources: [srcOf("fleet"), srcOf("promos"), srcOf("alert")] },
+  accounts: [
+    { accountId: "a", handle: "one", native: true },
+    { accountId: "b", handle: "two", native: false },
+  ],
+  picked: ["a"],
+  knowledge: { total: 4, ready: 4, reading: 0, review: 0 },
+  tests: { at: "2026-12-20T09:00:00Z", passed: 24, total: 24 },
+  now: at,
+};
+eq(setupChecks(full).map((c) => c.note), ["Saved, ends in 9f2c", "Saved. 2 live sources", "Set. A handoff sends a text", "1 of 2 switched on", "4 sources ready", "24 of 24 passed"], "a ready checklist (mockup Main)");
+if (!setupChecks(full).every((c) => c.ok)) throw new Error("a ready checklist must be all green");
+const okOf = (patch: object, id: string) => setupChecks({ ...full, ...patch }).find((c) => c.id === id)!.ok;
+eq(okOf({ brand: { ...full.brand, sources: [srcOf("fleet")] } }, "alert"), false, "no alert source: the text alert row is red");
+eq(okOf({ picked: ["a", "b"] }, "accounts"), false, "an account not connected through Instagram cannot deploy");
+eq(okOf({ tests: { ...full.tests, passed: 23 } }, "tests"), false, "one failed test blocks");
+eq(okOf({ tests: { ...full.tests, at: "2026-12-19T09:00:00Z" } }, "tests"), false, "a test run over a day old blocks");
+eq(okOf({ knowledge: { total: 2, ready: 0, reading: 2, review: 0 } }, "knowledge"), false, "sources still reading are not ready");
+// The line beside Deploy (mockup PhoneSetup).
+const green = setupChecks(full);
+eq(deployHint(green, 0, false, false), "Turn on an account and tick the box", "nothing picked, box empty");
+eq(deployHint(green, 0, true, false), "Turn on at least one account", "nothing picked");
+eq(deployHint(green, 1, false, false), "Tick the box once the old bot is off", "box empty");
+eq(deployHint(green, 1, true, false), "Ready. Also answers DMs from the last 24 hours", "ready");
+eq(deployHint(setupChecks({ ...full, tests: null }), 1, true, false), "Still needed: Test messages", "a red row is named");
+eq(deployHint(green, 1, true, true), "AI Responder is on", "live");
+
+// ---- The knowledge base (mockups Knowledge and PhoneKnowledge) ----
+eq(["ready", "reading", "processing", "review", "failed"].map((st) => sourcePill(st).label), ["Ready", "Reading", "Reading", "Needs a look", "Could not read"], "status pills");
+eq([sourcePill("ready").cls, sourcePill("reading").cls, sourcePill("review").cls], ["ok", "info", "warn"], "pill tones: green, blue, amber");
+eq([kindTag("pdf", "Policies.pdf"), kindTag("text", "Areas.csv"), kindTag("image", "Checklist.PNG"), kindTag("other", "notes"), kindTag("site", "example.com"), kindTag("transcript", "A video"), kindTag("correction", "x")], ["PDF", "CSV", "PNG", "File", "Site", "Video", "Fix"], "kind tags");
+const srcs = [{ group: "Files" }, { group: "Corrections" }, { group: "Website" }, { group: "Somewhere new" }];
+eq(groupSources(srcs, ["Website", "DM study", "Videos", "Files", "Corrections"]).map((x) => [x.group, x.rows.length]), [["Website", 1], ["Files", 2], ["Corrections", 1]], "groups keep the mockup's order, empty ones are left out, an unknown one lands in Files");
+eq(knowledgeLink(" example.com/faq "), "https://example.com/faq", "a bare host gets https");
+eq(knowledgeLink("http://example.com"), "https://example.com/", "http is upgraded");
+eq(["", "not a link", "ftp://example.com", "javascript:alert(1)", "https://localhost", "https://user:pw@example.com"].map(knowledgeLink), [null, null, null, null, null, null], "only a public https link goes to the server");
+eq(askLines([{ q: " How much is it? ", bubbles: ["It depends on the days", ""] }]), [{ direction: "in", text: "How much is it?" }, { direction: "out", text: "It depends on the days" }], "the chat so far, as the test route's lines");
+const longChat = askLines(Array.from({ length: 40 }, (_, i) => ({ q: `q${i}`, bubbles: ["x".repeat(1200)] })));
+eq([longChat.length, longChat[longChat.length - 1]!.text.length, longChat[longChat.length - 2]!.text], [30, 1000, "q39"], "30 lines of 1000 characters at most, the newest kept");
+
 // ---- Metrics ----
 eq(fmtPct(0.386), "38.6%", "CTR");
 eq(fmtPct(0.64), "64%", "reply rate");
@@ -147,19 +219,48 @@ if ((ap.match(/<VideoThumb url=\{v\.thumbUrl\}/g) ?? []).length !== 2) throw new
 if (/<span className=\{`wa-thumb g\$\{\(i % 6\) \+ 1\}`\} \/>/.test(ap)) throw new Error("a bare gradient tile is left in Recent videos");
 if (!/onError=\{\(\) => setBad\(url\)\}/.test(ap) || !/fileUrl\(url\)/.test(ap)) throw new Error("VideoThumb must sign through fileUrl and fall back to the gradient on error");
 const ai = read("src/components/ai/AiReplies.tsx");
-for (const t of ["Never pretends to be a person", "Needs you", "Reply timing", "Never auto-reply to", "What the AI knows", "Try a test message", "Let the AI answer again", "Tag as friend", "Stop all AI sending", "ai.power", "AI replies ON", "AI replies OFF", "Live sources", "ai.sources", "ai.sources.check", "Opted out: the AI stays quiet in this chat"]) {
-  if (!ai.includes(t)) throw new Error(`AI replies lost "${t}"`);
+for (const t of ["Says so if someone asks whether it is a bot", "Needs you", "Reply wait", "Never auto-reply to", "What the AI knows", "Try a test message", "Let the AI answer again", "Tag as friend", "Stop all AI sending", "ai.power", "AI Responder", '? "On" : "Off"', "Live sources", "ai.sources", "ai.sources.check", "Opted out: the AI stays quiet in this chat"]) {
+  if (!ai.includes(t)) throw new Error(`AI Responder lost "${t}"`);
 }
-// The page never turns anything on by itself: the only enabled: true it sends is a person's switch.
-if (/enabled:\s*true/.test(ai)) throw new Error("AiReplies sends enabled: true outside a person's switch");
+// The page never turns anything on by itself: on goes through the deploy route, which checks everything again.
+if (/enabled:\s*true/.test(ai)) throw new Error("AiReplies sends enabled: true: turning on goes through the deploy route only");
+if (!ai.includes("aiResponder.deploy(")) throw new Error("the account switch must turn on through the deploy route");
+const setup = read("src/components/ai/AiResponderSetup.tsx");
+if (/enabled:\s*true/.test(setup)) throw new Error("the setup sends enabled: true: turning on goes through the deploy route only");
+for (const t of ["aiResponder.deploy(", "The old keyword bot is switched off", "Deployed", "ai.setup.deploy", "What should it know?", "Where should it answer?", "Ready to deploy"]) {
+  if (!setup.includes(t)) throw new Error(`the AI Responder setup lost "${t}"`);
+}
+// The knowledge base and Sent by AI are real screens: Home mounts both, and setup step 1 mounts the knowledge base.
+for (const t of ["<AiKnowledge ", "<AiSent "]) if (!ai.includes(t)) throw new Error(`AiReplies does not mount ${t.trim()}`);
+if (!setup.includes("<AiKnowledge ") || !setup.includes("embedded")) throw new Error("setup step 1 does not mount the knowledge base");
+const kb = read("src/components/ai/AiKnowledge.tsx");
+for (const t of ["Drop files here", "Choose files", "Add files", "Read the whole site", "Add link", "Read now", "Use it", "Remove this source?", "Ask the knowledge base", "Live from the website, never stored:", "Never read:", "aiResponder.addFiles(", "aiResponder.addLink(", "aiResponder.readNow", "aiResponder.accept", "aiResponder.removeSource(", "aiResponder.test(", "onDrop=", 'type="file"']) {
+  if (!kb.includes(t)) throw new Error(`the knowledge base lost "${t}"`);
+}
+const sent = read("src/components/ai/AiSent.tsx");
+for (const t of ["When", "They asked", "It replied", "Right?", "What should it have said?", "Teach it", "Taught. Now it says", "No replies match these filters", "Show all replies", "Needs you: ", "get no reply", "onOpenThread(r.threadId", "contactName", "aiResponder.sent(", "aiResponder.rate(", "maxLength={500}"]) {
+  if (!sent.includes(t)) throw new Error(`Sent by AI lost "${t}"`);
+}
+// Neither screen can switch the AI on, and neither names a person or a brand.
+for (const [f, src] of [["AiKnowledge", kb], ["AiSent", sent]] as const) {
+  if (/enabled:\s*true/.test(src) || src.includes(".deploy(")) throw new Error(`${f} must not turn the AI on`);
+  if (/Tyrone|Madison|Dudley|dudrents/i.test(src)) throw new Error(`${f} names a person or a brand in its copy`);
+}
+// One client module holds every AI Responder route.
+const client = read("src/lib/aiResponder.ts");
+for (const t of ["/dm/ai/tests/run", "/dm/ai/deploy", "/dm/ai/sent", "/rate", "/dm/ai/knowledge", "/knowledge/files", "/knowledge/links", "/read", "/accept", "needs_alert", "aiLabel"]) {
+  if (!client.includes(t)) throw new Error(`the AI Responder client lost ${t}`);
+}
 const inbox = read("src/components/inbox/Inbox.tsx");
 for (const t of ["dm-ai-draft", "dm-ai-send", "dm-ai-ask", "dm-ai-toggle", "draftId"]) if (!inbox.includes(t)) throw new Error(`the Inbox lost the AI draft piece ${t}`);
 const met = read("src/components/ai/Metrics.tsx");
 for (const t of ["Where people drop off", "What started", "Top automations", "not delivered", "Export CSV", "Compare with the period before"]) if (!met.includes(t)) throw new Error(`Metrics lost "${t}"`);
 // No em dashes in anything these screens say.
-for (const f of ["src/components/ai/AiReplies.tsx", "src/components/ai/Metrics.tsx", "src/components/ai/AutoPost.tsx", "src/lib/aiMetrics.ts", "src/screens/WorkflowsScreen.tsx"]) {
+for (const f of ["src/components/ai/AiReplies.tsx", "src/components/ai/AiResponderSetup.tsx", "src/components/ai/AiKnowledge.tsx", "src/components/ai/AiSent.tsx", "src/components/ai/Metrics.tsx", "src/components/ai/AutoPost.tsx", "src/lib/aiMetrics.ts", "src/lib/aiResponder.ts", "src/screens/WorkflowsScreen.tsx"]) {
   if (read(f).includes("\u2014")) throw new Error(`${f} has an em dash`);
 }
+// The AI Responder's files hold no en dash either.
+for (const f of ["src/components/ai/AiReplies.tsx", "src/components/ai/AiResponderSetup.tsx", "src/components/ai/AiKnowledge.tsx", "src/components/ai/AiSent.tsx", "src/lib/aiResponder.ts"]) if (read(f).includes("\u2013")) throw new Error(`${f} has an en dash`);
 // Phone: sized to the screen, 16px inputs, and coral only for the one primary button.
 const phoneCss = read("src/styles/mobile/areas.css").replace(/\/\*[\s\S]*?\*\//g, "");
 for (const [, px] of phoneCss.matchAll(/(?:^|[;{])\s*(?:min-)?width:(\d+)px/g)) if (Number(px) > 360) throw new Error(`a phone rule is ${px}px wide`);
@@ -168,5 +269,10 @@ if (!inputRule || !/font-size:16px/.test(inputRule[1]!)) throw new Error("the ph
 const css = read("src/components/ai/areas.css");
 if (/#FA614B|var\(--accent\)/.test(css + phoneCss)) throw new Error("coral is only for the one primary button (round 2)");
 if (!/prefers-reduced-motion:reduce/.test(css)) throw new Error("areas.css lacks the reduced motion fallback");
+// A class means one thing: the Ask panel's source chip is not the Metrics list's .wa-src, and Show more does not restyle Auto-post's More button.
+if ((css.match(/(?:^|\})\s*\.wa-src\{/g) ?? []).length !== 1) throw new Error("areas.css must style .wa-src once, for the Metrics list (the Ask chip is .wa-asrc)");
+if (/(?:^|\})\s*\.wa-more\{/.test(css)) throw new Error("a bare .wa-more rule in areas.css also restyles Auto-post's More button");
+// A typed correction is not lost: a saved Teach it closes its own row's form only, and what was typed is kept per row.
+for (const t of ["f?.id === row.id ? null : f", "typed.current[r.id] ?? r.taught"]) if (!sent.includes(t)) throw new Error(`Sent by AI can lose a typed correction: "${t}" is gone`);
 
 console.log("aiMetrics: all checks passed");

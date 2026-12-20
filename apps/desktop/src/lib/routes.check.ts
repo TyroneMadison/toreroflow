@@ -4,7 +4,7 @@
  * deep link.
  */
 import { SECTIONS } from "./nav";
-import { canonicalUrl, clientPath, parseUrl, pathFor, PATHS, SETTINGS_SECTIONS, scrubToken, WORKFLOW_AREAS } from "./routes";
+import { AI_SETUP, aiSetupPath, canonicalUrl, clientPath, parseUrl, pathFor, PATHS, SETTINGS_SECTIONS, scrubToken, WORKFLOW_AREAS } from "./routes";
 
 function eq(actual: unknown, expected: unknown, message: string) {
   const a = JSON.stringify(actual);
@@ -25,6 +25,13 @@ for (const { id } of WORKFLOW_AREAS) {
   eq([r.screen, r.section], ["workflows", id], `/create/workflows/${id} round-trips`);
 }
 eq(pathFor("workflows", "ai-replies"), "/create/workflows/ai-replies", "a Workflows area has its own address");
+// The AI Responder kept that address under its new name, and its setup is a page of Automations.
+eq(WORKFLOW_AREAS.find((a) => a.id === "ai-replies")?.label, "AI Responder", "the rail names the AI Responder");
+eq(aiSetupPath(), "/create/workflows/automations/ai-responder?step=1", "the setup opens on step 1");
+const setup = parseUrl(aiSetupPath(3));
+eq([setup.screen, setup.section, setup.item, setup.step], ["workflows", "automations", AI_SETUP, "3"], "the setup address parses to its step");
+eq(parseUrl("/create/workflows/ai-replies?view=sent").view, "sent", "a page inside an area is ?view");
+eq(parseUrl("/create/workflows/ai-replies").view, null, "no ?view is the area itself");
 eq(canonicalUrl("/create/workflows/nope?client=c_1"), "/create/workflows?client=c_1", "an unknown Workflows area opens Workflows");
 eq(parseUrl("/create/workflows").section, null, "Workflows itself is the Overview area");
 // The Measure tab merged into Reports: its old address still opens Analytics.
