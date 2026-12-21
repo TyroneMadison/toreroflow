@@ -284,11 +284,11 @@ export default function AiSent({
       <div className="cts-scroll">
         <table className="cts-table wa-sent">
           <colgroup>
-            <col style={{ width: 124 }} />
-            <col style={{ width: 150 }} />
-            <col style={{ width: "24%" }} />
+            <col className="c-when" />
+            <col className="c-lbl" />
+            <col className="c-q" />
             <col />
-            <col style={{ width: 92 }} />
+            <col className="c-ok" />
           </colgroup>
           <thead>
             <tr>

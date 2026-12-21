@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   centsText,
   DM_AI_LABEL_NAME,
@@ -230,6 +230,18 @@ export default function AiReplies({ client, onOpenThread }: { client: ClientSumm
       : null,
   );
   usePhoneBar(isPhone && page ? { title: VIEW_TITLE[page]!, back: () => setQuery({ view: null }) } : null);
+  // A page of the area opens at its top, and going back returns to where the Home was left. main.main scrolls the
+  // page on every layout, and it kept its position when only ?view changed, so a page opened part of the way down.
+  const homeTop = useRef(0);
+  useLayoutEffect(() => {
+    const main = document.querySelector<HTMLElement>("main.main");
+    if (!main) return;
+    if (page) return void (main.scrollTop = 0);
+    main.scrollTop = homeTop.current;
+    const keep = () => (homeTop.current = main.scrollTop);
+    main.addEventListener("scroll", keep, { passive: true });
+    return () => main.removeEventListener("scroll", keep);
+  }, [page]);
 
   const wrap = isPhone ? "ibx-wrap ph au wa" : "ibx-wrap au wa";
   // The knowledge base and Sent by AI are their own pages: AiKnowledge and AiSent mount in these two slots.
@@ -629,9 +641,9 @@ export default function AiReplies({ client, onOpenThread }: { client: ClientSumm
                   <small>{queueNote(r, data.accounts)}</small>
                   {meta(r)}
                 </span>
-                <span className={`wa-why${r.why === "waiting" ? " wait" : ""}`}>
+                <span className={`wa-why${r.why === "waiting" ? " wait" : ""}`} title={r.why === "waiting" ? undefined : (r.reason ?? undefined)}>
                   <I name={r.why === "waiting" ? "i-clock" : "i-hand"} />
-                  {r.why === "waiting" ? waitText(r.since, now) : r.reason}
+                  <span>{r.why === "waiting" ? waitText(r.since, now) : r.reason}</span>
                 </span>
                 <span className="row">
                   <button type="button" className="ibx-btn" onClick={() => onOpenThread(r.threadId)}>
