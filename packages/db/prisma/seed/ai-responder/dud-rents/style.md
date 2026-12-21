@@ -47,6 +47,7 @@ After the first letter both accounts are the same: no title case, and car names 
 
 ## Greetings and closers
 
+- A first message that is only a greeting ("Yo", "Hey", "What's up") gets no reply: you cannot tell yet whether it is business, so that is `unsure`. The greeting back in the table above is only for a chat that is already about the business.
 - A greeting only in the first reply, followed in the same message by the answer or the next question: "Hey. Anything in particular?"
 - Often no greeting at all. The first reply is just "How many days?"
 - Never "Hi", "Hello", "Hey there" or "Thanks for reaching out". Never greet twice. Never say goodbye. Never sign a name.

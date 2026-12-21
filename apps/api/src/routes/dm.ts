@@ -5,11 +5,14 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import type { FastifyInstance, FastifyReply } from "fastify";
+import { z } from "zod";
 import {
   dmContactBulkSchema,
   dmContactPatchSchema,
   dmReplySchema,
   dmThreadPatchSchema,
+  DM_AI_LABELS,
+  DM_AI_NO_REPLY,
   DM_STAGES,
   DM_STATUSES,
   DM_TEXT_MAX,
@@ -40,9 +43,10 @@ import {
 } from "@toreroflow/publishers";
 import { actingUserId, isViewer } from "../auth/actingUser";
 import { dmWriteGuard } from "../dm/guard";
-import { draftView } from "./dmAi";
+import { draftView, KILL_KEY } from "./dmAi";
 import {
   accountToken,
+  aiBubbleKinds,
   byTime,
   contactView,
   dmSocialAccounts,
@@ -55,6 +59,8 @@ import {
   ownedClient,
   setContactTags,
   syncZernioThreads,
+  tagAi,
+  threadAiInfo,
   threadInclude,
   threadView,
   transportOf,
@@ -96,6 +102,8 @@ const NOT_CONFIGURED = {
 } as const;
 
 const PAGE = 30;
+// ponytail: aiLabel is added here because core's dmThreadPatchSchema (packages/core/src/dm.ts) is another agent's file right now. Move it into core.
+const threadPatchSchema = dmThreadPatchSchema.extend({ aiLabel: z.enum(DM_AI_LABELS).optional() });
 
 /** What their first message was, for the details pane's "Came from". */
 function cameFrom(attachments: Prisma.JsonValue): string {
@@ -204,6 +212,8 @@ export async function dmRoutes(app: FastifyInstance): Promise<void> {
       paused?: string;
       /** 1: only threads with unread messages. */
       unread?: string;
+      /** AI Responder: only the chats with this label (a value of DM_AI_LABELS). */
+      label?: string;
       cursor?: string;
       limit?: string;
     };
@@ -236,6 +246,7 @@ export async function dmRoutes(app: FastifyInstance): Promise<void> {
       ...(q.status && (DM_STATUSES as readonly string[]).includes(q.status) ? { status: q.status } : {}),
       ...(q.paused === "1" ? { pausedAt: { not: null } } : q.paused === "0" ? { pausedAt: null } : {}),
       ...(q.unread === "1" ? { unread: { gt: 0 } } : {}),
+      ...((DM_AI_LABELS as readonly string[]).includes(q.label ?? "") ? { aiLabel: q.label } : {}),
     };
     const limit = Math.min(Math.max(Number(q.limit) || PAGE, 1), 100);
     const rows = await prisma.dmThread.findMany({
@@ -261,10 +272,34 @@ export async function dmRoutes(app: FastifyInstance): Promise<void> {
       where: { ...scope, ...(Object.keys(contact).length ? { contact } : {}), pausedAt: { not: null } },
     });
     const page = rows.slice(0, limit);
+    // The chats under each label, for the label chips: counted once, with the first page, over the same chats as the counts above.
+    const labelCounts = q.cursor
+      ? undefined
+      : Object.fromEntries(
+          (
+            await prisma.dmThread.groupBy({
+              by: ["aiLabel"],
+              where: { ...scope, ...(Object.keys(contact).length ? { contact } : {}), aiLabel: { not: null } },
+              _count: { _all: true },
+            })
+          ).map((g) => [g.aiLabel, g._count._all]),
+        );
+    // Whose words the row's last line is: the AI's, when it is the last bubble of the newest reply it sent on its own.
+    const ours = page.filter((t) => t.lastDirection === "out" && t.lastPreview).map((t) => t.id);
+    const aiSent = ours.length
+      ? await prisma.dmAiDraft.findMany({
+          where: { threadId: { in: ours }, status: "sent", sentHow: "auto" },
+          select: { threadId: true, bubbles: true },
+          orderBy: { sentAt: "desc" },
+          distinct: ["threadId"],
+        })
+      : [];
+    const byAi = new Set(aiSent.filter((d) => previewOf(d.bubbles.at(-1), []) === page.find((t) => t.id === d.threadId)?.lastPreview).map((d) => d.threadId));
     return {
-      threads: page.map(threadView),
+      threads: page.map((t) => ({ ...threadView(t), lastByAi: byAi.has(t.id) })),
       nextCursor: rows.length > limit ? page[page.length - 1]!.id : null,
       counts,
+      ...(labelCounts ? { labelCounts } : {}),
       warnings,
     };
   });
@@ -293,6 +328,8 @@ export async function dmRoutes(app: FastifyInstance): Promise<void> {
       prisma.dmAiDraft.findFirst({
         where: {
           threadId,
+          // A follow-up or a thanks is sent on its own or not at all: it is never a draft in the composer.
+          kind: { in: ["reply", "handoff"] },
           OR: [
             { status: { in: ["draft", "queued"] } },
             { status: "writing", createdAt: { gt: recent } },
@@ -347,6 +384,22 @@ export async function dmRoutes(app: FastifyInstance): Promise<void> {
       const firstSeenAt = t.contact.createdAt.toISOString();
       const before = request.query.before || undefined;
       const ai = await aiOfThread(t.id, t.dmAccountId);
+      // AI Responder: what the AI did in this chat, for Lead details and the AI tag on its own messages.
+      const aiRows = await prisma.dmAiDraft.findMany({
+        where: { threadId: t.id },
+        select: { kind: true, status: true, asked: true, sentHow: true, bubbles: true, sendAt: true, sentAt: true, createdAt: true },
+        orderBy: { createdAt: "desc" },
+        take: 200,
+      });
+      const kinds = aiBubbleKinds(aiRows);
+      // Whether the AI sends on its own in this chat at all: the follow-up timeline promises nothing the gates would stop.
+      const sending =
+        ai.enabled &&
+        ai.mode === "autopilot" &&
+        t.status !== "done" &&
+        !t.contact.tags.some((x) => x.tag.name.toLowerCase() === "friend") &&
+        !(await prisma.appSetting.findUnique({ where: { agencyId_key: { agencyId: request.user.agencyId, key: KILL_KEY } }, select: { id: true } }));
+      const withAi = (v: ReturnType<typeof threadView>) => ({ ...v, ai: { ...v.ai, ...threadAiInfo(t, aiRows, sending) } });
 
       /** The messages stored here, newest first from `before` (a message id). */
       const stored = async (cursor = before) => {
@@ -362,8 +415,8 @@ export async function dmRoutes(app: FastifyInstance): Promise<void> {
         ]);
         const page = rows.slice(0, 50).reverse();
         return {
-          thread: threadView(t),
-          messages: page.map((m) => nativeMessageView(origin, m)),
+          thread: withAi(threadView(t)),
+          messages: page.map((m) => tagAi(nativeMessageView(origin, m), kinds, !!m.sentByUserId)),
           nextCursor: rows.length > 50 ? page[0]!.id : null,
           activity: { messages: count, messagesExact: true, firstSeenAt, cameFrom: first ? cameFrom(first.attachments) : null },
           ai,
@@ -419,8 +472,8 @@ export async function dmRoutes(app: FastifyInstance): Promise<void> {
           view = { ...view, windowEndsAt: w.endsAt?.toISOString() ?? null, repliesLeft: w.left };
         }
         return {
-          thread: view,
-          messages,
+          thread: withAi(view),
+          messages: messages.map((m) => tagAi(m, kinds)),
           nextCursor: page.before,
           activity: { messages: counted.count + extra, messagesExact: counted.exact, firstSeenAt, cameFrom: null },
           ai,
@@ -694,10 +747,16 @@ export async function dmRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.patch<{ Params: { id: string; threadId: string } }>("/clients/:id/dm/threads/:threadId", async (request, reply) => {
-    const body = dmThreadPatchSchema.parse(request.body ?? {});
+    const body = threadPatchSchema.parse(request.body ?? {});
     const t = await ownedThread(request.params.threadId, request.params.id, request.user.agencyId);
     if (!t) return reply.status(404).send({ error: "thread not found" });
     if (body.status) await prisma.dmThread.update({ where: { id: t.id }, data: { status: body.status } });
+    // A label a person picked is theirs: locked, so the AI never changes it back.
+    if (body.aiLabel) await prisma.dmThread.update({ where: { id: t.id }, data: { aiLabel: body.aiLabel, aiLabelLocked: true } });
+    // A chat the AI is told to leave alone gets nothing more from it: what was already waiting to go out is dropped.
+    if ((DM_AI_NO_REPLY as readonly string[]).includes(body.aiLabel ?? "")) {
+      await prisma.dmAiDraft.updateMany({ where: { threadId: t.id, status: "queued" }, data: { status: "discarded", sendAt: null, reason: "Labeled as a chat the AI does not answer" } });
+    }
     if (body.stage !== undefined || body.notes !== undefined) {
       await prisma.dmContact.update({
         where: { id: t.contactId },

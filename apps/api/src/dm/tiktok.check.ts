@@ -5,8 +5,9 @@
 // thread's newest messages, and every send rule checked before Zernio is
 // asked: viewers 403, text or one JPG/PNG never both, 6,000 characters, 3 MB,
 // the window, 10 replies, Zernio's refusals in plain English. AI replies list
-// TikTok OFF by default and stamp when they are turned on. Instagram and
-// Messenger through Zernio answer exactly as before.
+// TikTok OFF by default, and its settings route never turns it on (only
+// Deploy turns an account on). Instagram and Messenger through Zernio answer
+// exactly as before.
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -159,6 +160,7 @@ fake("dmAiSettings", {
 fake("dmAiDraft", { findFirst: async () => null, findMany: async () => [], updateMany: async () => ({ count: 0 }), groupBy: async () => [], aggregate: async () => ({ _sum: { costCents: 0 } }) });
 fake("appSetting", { findUnique: async () => null });
 fake("dmAiBrand", { findUnique: async () => null });
+fake("knowledgeFile", { groupBy: async () => [] });
 
 // ---------------------------------------------------------------------------
 // Zernio, faked: reads answer from these maps, sends are recorded, never made
@@ -348,7 +350,7 @@ res = await call("POST", `/clients/c1/dm/threads/${igRow.id}/reply`, OWNER, { te
 assert.equal(res.statusCode, 400);
 assert.equal(res.json().reason, "text_too_long");
 
-// 9. AI replies: TikTok listed beside Instagram and Messenger, OFF by default, autopilot allowed, turning on stamps the time.
+// 9. AI replies: TikTok listed beside Instagram and Messenger, OFF by default. Its settings are saved here, yet nothing but Deploy turns an account on.
 res = await call("GET", "/clients/c1/dm/ai");
 assert.equal(res.statusCode, 200);
 const ai = res.json();
@@ -360,13 +362,12 @@ assert.equal((ai.accounts as Row[]).find((a) => a.platform === "facebook")!.canA
 res = await call("PUT", "/clients/c1/dm/ai/sa-tt", VIEWER, { enabled: true });
 assert.equal(res.statusCode, 403, "a viewer cannot turn AI replies on");
 res = await call("PUT", "/clients/c1/dm/ai/sa-tt", OWNER, { enabled: true, mode: "autopilot" });
-assert.equal(res.statusCode, 200);
-assert.ok(db.settingsWrites.at(-1)!.enabledAt instanceof Date, "turning on stamps enabledAt");
-const stamped = db.settings.find((s) => s.dmAccountId === "dm-sa-tt")!.enabledAt;
-res = await call("PUT", "/clients/c1/dm/ai/sa-tt", OWNER, { enabled: true, dailyCap: 20 });
-assert.equal(res.statusCode, 200);
-assert.equal(db.settingsWrites.at(-1)!.enabledAt, undefined, "saving while on keeps the first time");
-assert.equal(db.settings.find((s) => s.dmAccountId === "dm-sa-tt")!.enabledAt, stamped);
+assert.deepEqual([res.statusCode, res.json().reason], [400, "use_deploy"], "the settings route does not turn the AI on");
+assert.equal(db.settingsWrites.length, 0, "and nothing was saved");
+res = await call("PUT", "/clients/c1/dm/ai/sa-tt", OWNER, { mode: "autopilot", dailyCap: 20 });
+assert.equal(res.statusCode, 200, "its settings are saved");
+assert.deepEqual([res.json().account.settings.enabled, res.json().account.settings.dailyCap], [false, 20]);
+assert.ok(db.settingsWrites.every((w) => w.enabled === undefined && w.enabledAt === undefined), "still off, and never stamped as turned on");
 res = await call("PUT", "/clients/c1/dm/ai/sa-fb", OWNER, { mode: "autopilot" });
 assert.equal(res.statusCode, 400, "Messenger autopilot is refused as before");
 assert.equal(res.json().reason, "autopilot_needs_native");

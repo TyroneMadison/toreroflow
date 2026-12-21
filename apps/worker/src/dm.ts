@@ -1,13 +1,13 @@
 import { decryptSecret, encryptSecret, getPrisma, Prisma, publishDmEvent, pullZernioThreads, type DmAccount, type ZernioDmReader } from "@toreroflow/db";
-import { DM_WINDOW_MS } from "@toreroflow/core";
+import { DM_WINDOW_MS, dmAiSettingsOf } from "@toreroflow/core";
 import {
+  igApiEvents,
   igConversations,
   igProfile,
   igRefreshToken,
   InstagramError,
   parseComments,
   parseWebhook,
-  partsFromApi,
   previewOf,
   type IgEvent,
 } from "@toreroflow/publishers";
@@ -21,6 +21,12 @@ import { handleMessage, onTokenRefused, pruneRuns, runCommentAutomations, type I
  * sync found and our own send recorded are the same row (unique per thread
  * and platform message id) however many of them see it, in whatever order.
  * Ported from fewchat (MIT, Copyright (c) 2026 Jason Cooperson).
+ *
+ * AI Responder (A1): a new outgoing message that is not one of our own sends
+ * was typed by the owner in the Instagram app. On an account with AI replies
+ * on, the AI then stays out of that chat for the hours set (12), and what it
+ * had waiting is dropped. The webhook echo, the 5 minute sync and the look
+ * before each AI send all come through here.
  */
 
 const prisma = getPrisma();
@@ -40,6 +46,80 @@ function tokenOf(account: Pick<DmAccount, "accessTokenEnc" | "status">): string 
   }
 }
 
+/**
+ * C30: a person first mirrored through Zernio is stored under Zernio's id, so
+ * their first native message would make a second row without their tags,
+ * their opt-out or a pause. Their one mirrored row (same handle, or the handle
+ * as the name Zernio gave) takes the IGSID, and everything on it carries over.
+ * None, or two it could be: null, and a new row is made.
+ */
+async function adoptMirrored(account: DmAccount, igsid: string, username: string) {
+  const found = await prisma.dmContact.findMany({
+    where: {
+      dmAccountId: account.id,
+      threads: { some: { source: "zernio" }, none: { source: "native" } },
+      OR: [{ handle: { equals: username, mode: "insensitive" } }, { handle: null, displayName: username }],
+    },
+    take: 2,
+  });
+  if (found.length !== 1) return null;
+  try {
+    return await prisma.dmContact.update({ where: { id: found[0]!.id }, data: { externalId: igsid, handle: username } });
+  } catch (e) {
+    if (isUniqueViolation(e)) return null;
+    throw e;
+  }
+}
+
+/**
+ * Whether a new outgoing message is one of our own sends coming back, not the
+ * owner on his phone: the AI's (a draft whose send has started within 2
+ * minutes of it, C18, or whose bubble it is within 5), or an automation's: a
+ * run that is sending or did send within 2 minutes of it. A run that sent
+ * nothing (a comment no automation matched) is never the sender.
+ * Times count from the message's own time, so a late sync reads it the same.
+ */
+async function isOwnSend(account: DmAccount, threadId: string, ev: MessageEvent): Promise<boolean> {
+  const near = (ms: number) => ({ gt: new Date(ev.at.getTime() - ms), lt: new Date(ev.at.getTime() + ms) });
+  const draft = await prisma.dmAiDraft.findFirst({
+    where: {
+      threadId,
+      OR: [
+        { status: "sending", sentAt: near(2 * 60_000) },
+        ...(ev.text ? [{ status: { in: ["sending", "sent"] }, updatedAt: near(5 * 60_000), bubbles: { has: ev.text } }] : []),
+      ],
+    },
+    select: { id: true },
+  });
+  if (draft) return true;
+  const run = await prisma.dmAutomationRun.findFirst({
+    where: { dmAccountId: account.id, contactExternalId: ev.contactId, OR: [{ messageId: ev.mid }, { status: "queued", updatedAt: near(2 * 60_000) }, { sentAt: near(2 * 60_000) }] },
+    select: { id: true },
+  });
+  return !!run;
+}
+
+/**
+ * The owner answered a chat himself (A1). What the AI had waiting from before
+ * his message is dropped, and with "Pause when your team replies" on the AI
+ * stays out for the hours set. An old message the sync brings in pauses
+ * nothing: only a pause that ends in the future, and later than the one
+ * already there, is written (C17).
+ */
+async function ownerReplied(account: DmAccount, thread: { id: string; aiPausedUntil: Date | null }, ev: MessageEvent): Promise<void> {
+  const s = dmAiSettingsOf((await prisma.dmAiSettings.findUnique({ where: { dmAccountId: account.id } })) as unknown as Record<string, unknown> | null);
+  if (!s.enabled || (await isOwnSend(account, thread.id, ev))) return;
+  await prisma.dmAiDraft.updateMany({
+    where: { threadId: thread.id, status: "queued", createdAt: { lt: ev.at } },
+    data: { status: "discarded", reason: "The owner replied from his phone", sendAt: null },
+  });
+  if (!s.pauseOnTeamReply) return;
+  // 0 hours: until someone presses "Let the AI answer again", as when the team replies from the Inbox.
+  const until = s.resumeAfterHours ? new Date(ev.at.getTime() + s.resumeAfterHours * 3600_000) : new Date(Date.UTC(9999, 0, 1));
+  if (until.getTime() <= Date.now() || (thread.aiPausedUntil && thread.aiPausedUntil >= until)) return;
+  await prisma.dmThread.update({ where: { id: thread.id }, data: { aiPausedUntil: until } });
+}
+
 /** One message into its contact, thread and row. The new inbound message, for the automations, or null. */
 async function ingestMessage(account: DmAccount, ev: MessageEvent, token: string | null, conversationId?: string): Promise<InboundMessage | false | null> {
   let contact = await prisma.dmContact.findUnique({
@@ -48,8 +128,9 @@ async function ingestMessage(account: DmAccount, ev: MessageEvent, token: string
   if (!contact) {
     // Name and picture once, on first sight. A failed lookup leaves the IGSID showing, never the message lost.
     const profile = token ? await igProfile(token, ev.contactId) : { username: null, name: null, pic: null };
+    contact = profile.username ? await adoptMirrored(account, ev.contactId, profile.username) : null;
     try {
-      contact = await prisma.dmContact.create({
+      contact ??= await prisma.dmContact.create({
         data: {
           dmAccountId: account.id,
           externalId: ev.contactId,
@@ -66,10 +147,11 @@ async function ingestMessage(account: DmAccount, ev: MessageEvent, token: string
     }
   }
 
+  // A chat first mirrored through Zernio becomes a native chat when a native message lands on it.
   const thread = await prisma.dmThread.upsert({
     where: { dmAccountId_contactId: { dmAccountId: account.id, contactId: contact.id } },
     create: { dmAccountId: account.id, contactId: contact.id, source: "native", externalId: conversationId ?? null },
-    update: conversationId ? { externalId: conversationId } : {},
+    update: { source: "native", ...(conversationId ? { externalId: conversationId } : {}) },
   });
 
   const known = await prisma.dmMessage.findUnique({
@@ -119,6 +201,7 @@ async function ingestMessage(account: DmAccount, ev: MessageEvent, token: string
     await prisma.dmContact.update({ where: { id: contact.id }, data: { lastSeenAt: ev.at } });
   }
   await publishDmEvent({ clientId: account.clientId, threadId: thread.id, messageId: row.id, kind: ev.direction });
+  if (!inbound) await ownerReplied(account, thread, ev);
   return inbound
     ? { mid: ev.mid, contactId: ev.contactId, username: contact.handle, text: ev.text, parts: ev.parts, firstMessage, at: ev.at }
     : null;
@@ -243,18 +326,7 @@ export async function syncAccount(account: DmAccount, now = new Date()): Promise
       const others = (c.participants?.data ?? []).filter((p) => p.id !== me);
       if (others.length !== 1) continue;
       const other = others[0]!;
-      const events: IgEvent[] = (c.messages?.data ?? []).map((m) => ({
-        kind: "message",
-        accountId: me,
-        contactId: other.id,
-        direction: m.from?.id === me ? "out" : "in",
-        mid: m.id,
-        text: m.message?.trim() ? m.message : null,
-        parts: partsFromApi(m),
-        replyTo: null,
-        at: new Date(m.created_time ?? now),
-      }));
-      added += (await ingest(events.filter((e) => e.kind === "message" && (e.text || e.parts.length)), { conversationId: c.id })).added;
+      added += (await ingest(igApiEvents(me, other.id, c.messages?.data ?? [], now), { conversationId: c.id })).added;
     }
     // First run: one page of recent history is the backfill; older is history.
     if (reachedOld || !res.next || !watermark) break;

@@ -350,7 +350,8 @@ export async function ideasRoutes(app: FastifyInstance): Promise<void> {
       const client = await ownedClient(request.params.clientId, request.user.agencyId);
       if (!client) return reply.status(404).send({ error: "brand not found" });
       return prisma.knowledgeFile.findMany({
-        where: { clientId: client.id },
+        // Ideas' own files only: the AI Responder's knowledge base (scope "responder") has its own screen and routes.
+        where: { clientId: client.id, scope: "studio" },
         // The extracted text is prompt fodder for the workers, not something
         // the list screen renders, and a dropped PDF's worth of it per row
         // would bloat every refresh.
@@ -417,7 +418,7 @@ export async function ideasRoutes(app: FastifyInstance): Promise<void> {
       const client = await ownedClient(request.params.clientId, request.user.agencyId);
       if (!client) return reply.status(404).send({ error: "brand not found" });
       const row = await prisma.knowledgeFile.findFirst({
-        where: { id: request.params.fileId, clientId: client.id },
+        where: { id: request.params.fileId, clientId: client.id, scope: "studio" },
       });
       if (!row) return reply.status(404).send({ error: "file not found" });
       await prisma.knowledgeFile.delete({ where: { id: row.id } });

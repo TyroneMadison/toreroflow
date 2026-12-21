@@ -36,7 +36,9 @@ export async function groundingFor(
       select: { title: true, body: true },
     }),
     prisma.knowledgeFile.findMany({
-      where: { clientId, status: "ready" },
+      // Ideas' and Studio's own files only. The AI Responder's knowledge base (scope "responder": website pages,
+      // the DM study, corrections) is for DM replies, and its many page rows would push these 20 out.
+      where: { clientId, scope: "studio", status: "ready" },
       orderBy: { createdAt: "desc" },
       take: 20,
       select: { name: true, extractedText: true },

@@ -1,7 +1,12 @@
 import type { FastifyRequest } from "fastify";
 import { decryptSecret, getPrisma, pullZernioThreads, signedFilePath, type DmAccount, type Prisma } from "@toreroflow/db";
 import {
+  DM_AI_FOLLOW_LAST_MS,
+  DM_AI_FOLLOW_MS,
+  DM_AI_HANDOFF_CODES,
+  DM_AI_NO_REPLY,
   DM_STAGES,
+  dmAiFollowAt,
   dmPlatformOf,
   type DmAttachmentView,
   type DmContactView,
@@ -148,6 +153,12 @@ export function contactView(c: ContactRow): DmContactView {
   };
 }
 
+/** A handoff as the worker stores it ("<code>: <why>"), apart. An older row holds the why alone. */
+export function handoffOf(stored: string | null): { code: string | null; why: string } {
+  const [, code, why] = /^([a-z_]+)(?::\s*([\s\S]*))?$/.exec(stored ?? "") ?? [];
+  return (DM_AI_HANDOFF_CODES as readonly string[]).includes(code ?? "") ? { code: code!, why: why ?? "" } : { code: null, why: stored ?? "" };
+}
+
 export function threadView(t: ThreadRow): DmThreadView {
   const native = t.source === "native";
   const tiktok = t.dmAccount.platform === "tiktok";
@@ -167,9 +178,93 @@ export function threadView(t: ThreadRow): DmThreadView {
     // A thread only exists once they wrote, so a reply is always into an existing conversation.
     canReply: native ? t.dmAccount.status === "active" && t.dmAccount.transport === "native" : !!t.externalId,
     contact: contactView(t.contact),
-    ai: { off: t.aiOff, handoffAt: iso(t.aiHandoffAt), handoffReason: t.aiHandoffReason, pausedUntil: iso(t.aiPausedUntil) },
+    // Why, in words: the code in front of it is for the text to the owner, not for a person to read.
+    ai: { off: t.aiOff, handoffAt: iso(t.aiHandoffAt), handoffReason: handoffOf(t.aiHandoffReason).why || null, pausedUntil: iso(t.aiPausedUntil) },
+    aiLabel: t.aiLabel ?? null,
   };
 }
+
+/** One AI row of a chat (a DmAiDraft), as Lead details reads it. */
+export interface AiRow {
+  kind: string;
+  status: string;
+  asked: boolean;
+  sentHow: string | null;
+  bubbles: string[];
+  sendAt: Date | null;
+  sentAt: Date | null;
+  createdAt: Date;
+}
+type AiThread = Pick<
+  ThreadRow,
+  "aiLabel" | "aiLabelLocked" | "aiFacts" | "aiOff" | "aiHandoffAt" | "aiHandoffReason" | "aiAlertAt" | "aiPausedUntil" | "pausedAt" | "lastInboundAt" | "windowEndsAt"
+>;
+/** "5 minutes", "10 minutes", "23 hours": the wait before follow-up 1, 2 and 3. */
+const FOLLOW_WAIT = [...DM_AI_FOLLOW_MS.map((ms) => `${ms / 60_000} minutes`), `${DM_AI_FOLLOW_LAST_MS / 3_600_000} hours`];
+
+/**
+ * Lead details (AI Responder): the chat's label and its lock, what the AI
+ * learned, the follow-up timeline, and what the AI did here as lines for
+ * between the bubbles. rows: the chat's AI rows, newest first.
+ *
+ * Follow-up rows are made one after the other, so a step with no row yet gets
+ * the time it would go out (core dmAiFollowAt) with state "scheduled". A step
+ * that will not go out ends the list: nothing is promised that the gates
+ * would stop. sending: the AI sends on its own in this chat at all (the
+ * account is on autopilot, no kill switch, the chat is open and not a
+ * friend's). The caller knows; without it no step is promised.
+ */
+export function threadAiInfo(t: AiThread, rows: AiRow[], sending: boolean, now = new Date()) {
+  const sent = rows.filter((r) => r.status === "sent" && r.sentHow === "auto" && r.sentAt);
+  // The follow-ups hang off the newest reply the AI sent, when it asked something and they have not written since.
+  const ask = sent.find((r) => r.kind === "reply");
+  const followUps: Array<{ step: number; at: string | null; state: "sent" | "scheduled" }> = [];
+  if (ask?.asked && ask.sentAt && !(t.lastInboundAt && t.lastInboundAt > ask.sentAt)) {
+    const stopped =
+      !sending ||
+      t.aiOff || !!t.pausedAt || !!t.aiHandoffAt || (!!t.aiPausedUntil && t.aiPausedUntil > now) || t.aiLabel === "quiet" || (DM_AI_NO_REPLY as readonly string[]).includes(t.aiLabel ?? "");
+    let prev: Date | null = null;
+    for (const step of [1, 2, 3] as const) {
+      const row = rows.find((r) => r.kind === `follow${step}` && r.createdAt >= ask.sentAt!);
+      if (row?.status === "sent" && row.sentAt) {
+        followUps.push({ step, at: iso(row.sentAt), state: "sent" });
+        prev = row.sentAt;
+        continue;
+      }
+      const at: Date | null = row ? (row.status === "queued" ? row.sendAt : null) : dmAiFollowAt(step, ask.sentAt, prev, t.lastInboundAt, t.windowEndsAt);
+      if (stopped || !at) break;
+      followUps.push({ step, at: iso(at), state: "scheduled" });
+      prev = at;
+    }
+  }
+  const { code: handoff, why: reason } = handoffOf(t.aiHandoffReason);
+  const events = [
+    ...sent
+      .filter((r) => /^follow[123]$/.test(r.kind))
+      .map((r) => ({ at: iso(r.sentAt)!, text: `No reply for ${FOLLOW_WAIT[Number(r.kind.slice(-1)) - 1]}. Follow-up ${r.kind.slice(-1)} of 3` })),
+    ...(t.aiHandoffAt ? [{ at: iso(t.aiHandoffAt)!, text: `Handed to your team${reason ? `: ${reason}` : ""}` }] : []),
+    ...(t.aiAlertAt ? [{ at: iso(t.aiAlertAt)!, text: "The owner got a text about this chat" }] : []),
+  ].sort((a, b) => a.at.localeCompare(b.at));
+  return {
+    label: t.aiLabel ?? null,
+    locked: t.aiLabelLocked === true,
+    facts: (t.aiFacts ?? null) as Record<string, string> | null,
+    followUps,
+    handoff: t.aiHandoffAt ? handoff : null,
+    texted: iso(t.aiAlertAt),
+    events,
+  };
+}
+
+/** The AI's own messages of a chat, by their words: the kind of the row that sent each ("reply", "follow1", "handoff", "thanks"). */
+export const aiBubbleKinds = (rows: AiRow[]): Map<string, string> =>
+  new Map(rows.filter((r) => r.status === "sent" && r.sentHow === "auto").flatMap((r) => r.bubbles.map((b) => [b.trim(), r.kind] as const)));
+
+/** The message with the AI tag, when the AI wrote it: an outgoing message no person pressed Send on, whose words are one of the AI's sent bubbles. */
+export const tagAi = (m: DmMessageView, kinds: Map<string, string>, byPerson = false): DmMessageView => {
+  const kind = !byPerson && m.direction === "out" ? kinds.get((m.text ?? "").trim()) : undefined;
+  return kind ? { ...m, ai: kind } : m;
+};
 
 /**
  * The API's own public origin for this request, so media links are absolute

@@ -1,9 +1,17 @@
+import { createWriteStream, promises as fs } from "node:fs";
+import path from "node:path";
+import { pipeline } from "node:stream/promises";
 import Anthropic from "@anthropic-ai/sdk";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import {
+  DM_AI_CAP_KINDS,
   computeDmMetrics,
   DM_AI_HISTORY,
+  DM_AI_LABELS,
+  DM_AI_NAMES_RE,
+  DM_AI_NO_REPLY,
+  DM_AI_TESTS,
   DM_AI_WAITING_MS,
   DM_METRIC_RANGES,
   DM_STAGES,
@@ -18,37 +26,111 @@ import {
   dmPlatformOf,
   driveRunState,
   fetchDmKnowledge,
+  gradeDmAiTest,
+  pickKnowledge,
+  pinKnowledge,
+  scrubKnowledge,
   readDriveSource,
   type DmAiAccountView,
+  type DmAiDoc,
   type DmAiDraftView,
   type DmAiOverview,
   type DmAiQueueRow,
+  type DmAiTest,
   type DmMetricRange,
   type DmStage,
 } from "@toreroflow/core";
 import { decryptSecret, dmAiWriter, encryptSecret, enqueue, getPrisma, Prisma, type DmAiDraft } from "@toreroflow/db";
 import { actingUserId } from "../auth/actingUser";
 import { dmWriteGuard } from "../dm/guard";
-import { dmSocialAccounts, INBOX_PLATFORMS, ownedClient, threadInclude, threadView, transportOf, zernio, type DmSocial } from "../dm/service";
+import { publicHost, readableLink } from "../dm/knowledgeLink";
+import { dmSocialAccounts, handoffOf, INBOX_PLATFORMS, ownedClient, threadInclude, threadView, transportOf, zernio, type DmSocial } from "../dm/service";
 import { env } from "../env";
 import { requireAuth } from "../plugins/requireAuth";
+import { MAX_DOCUMENT_UPLOAD_BYTES } from "../uploadLimits";
 
 /**
- * AI replies and Metrics (F5).
+ * The AI Responder and Metrics (F5).
  *
- * /clients/:id/dm/ai: the AI replies page (settings per account, the Needs
+ * /clients/:id/dm/ai: the AI Responder's Home (settings per account, the Needs
  * you queue, the period's numbers, the never-reply list), the per-account
  * settings, the agency kill switch, Try a test message, a draft on request and
- * the per-chat switch. /clients/:id/dm/metrics: the Metrics page, computed
- * from the Dm* rows (core computeDmMetrics). /clients/:id/dm/summary: the
- * Workflows rail's counts. Reads for anyone signed in; every write is an
- * operator's (dmWriteGuard: viewers and every bot get 403). AI replies are OFF
- * for an account until one of these PUTs turns them on.
+ * the per-chat switch. Then the Responder's own routes: Deploy, the launch
+ * tests, Sent by AI with its thumbs, and the knowledge base.
+ * /clients/:id/dm/metrics: the Metrics page, computed from the Dm* rows (core
+ * computeDmMetrics). /clients/:id/dm/summary: the Workflows rail's counts.
+ * Reads for anyone signed in; every write is an operator's (dmWriteGuard:
+ * viewers and every bot get 403). The AI is OFF for an account until Deploy
+ * turns it on: no other route sets enabled to true.
  */
 
 /** The agency kill switch for AI sending (the worker reads the same row). */
-const KILL_KEY = "dm_ai_kill";
+export const KILL_KEY = "dm_ai_kill";
+/**
+ * The mark Deploy leaves on an account it turned on, one AppSetting row per
+ * account. enabledAt cannot say it: the settings route stamped that column
+ * before Deploy existed, so an account can hold one without ever having
+ * passed the checks.
+ */
+const deployedKey = (dmAccountId: string) => `dm_ai_deployed:${dmAccountId}`;
+/**
+ * A saved live source is called only at a public address, looked up again
+ * before every call, because a name can move. A link that fails here reads
+ * as a source that could not be reached.
+ *
+ * ponytail: fetch looks the name up once more, so a host that changes its
+ * answer between the two lookups gets through (the worker's publicHost has
+ * the same ceiling). Pin the address with a dispatcher if a source is ever
+ * typed by anyone but the team.
+ */
+const sourceFetch: typeof fetch = async (input, init) => {
+  if (!(await publicHost(new URL(String(input)).hostname))) throw new Error("not a public address");
+  return fetch(input, init);
+};
 const DAY = 24 * 3600_000;
+/** The last run of the launch tests, one AppSetting row per brand. */
+const testsKey = (clientId: string) => `dm_ai_tests:${clientId}`;
+/** The month's Claude budget the Home shows the spend against, in cents. */
+const BUDGET_CENTS = 5000;
+/** What counts toward the 50 a day: replies, thanks and holding lines. Follow-ups do not. */
+const CAP_KINDS = [...DM_AI_CAP_KINDS];
+/** The Inbox composer and the autopilot-off switch only ever keep these as a draft: a follow-up or a thanks is sent on its own or not at all. */
+const DRAFT_KINDS = ["reply", "handoff"];
+// ponytail: any link counts as a booking link. Match the fleet source's own links if the tile ever needs to be exact.
+const LINK_RE = /https?:\/\/|\b[a-z0-9-]+\.[a-z]{2,}\/\S/i;
+
+/** KnowledgeFile.scope of the Responder's knowledge base. Ideas and Studio read "studio" rows only. */
+export const KB_SCOPE = "responder";
+const KB_FILE_MAX = MAX_DOCUMENT_UPLOAD_BYTES;
+const KB_FILES_MAX = 10;
+/** The files the knowledge base takes, by extension, and the kind each becomes. Nothing else is stored. */
+const KB_FILE_KINDS: Record<string, string> = {
+  ".pdf": "pdf",
+  ".txt": "text",
+  ".md": "text",
+  ".csv": "text",
+  ".json": "text",
+  ".html": "text",
+  ".htm": "text",
+  ".png": "image",
+  ".jpg": "image",
+  ".jpeg": "image",
+};
+const KB_GROUP: Record<string, string> = { site: "Website", page: "Website", study: "DM study", transcript: "Videos", correction: "Corrections" };
+/** The check swaps the queue. */
+export const knowledgeQueue = { enqueue };
+/** A model error in words for the screen. Whatever the SDK put in it, no key is ever in what goes back. */
+const safeError = (e: unknown, brand: { anthropicKey: string | null; sourceKey: string | null }): string =>
+  [brand.anthropicKey, brand.sourceKey, env.ANTHROPIC_API_KEY].reduce<string>((m, key) => (key ? m.split(key).join("[key]") : m), e instanceof Error ? e.message : "request failed");
+/** A saved Claude key that cannot be decrypted is never replaced by the server's key (C33). */
+const KEY_UNREADABLE = { error: "The brand's saved Claude key could not be read. Save it again in the AI Responder, under Keys and live sources.", reason: "ai_key_unreadable" };
+
+const deploySchema = z.object({ accountIds: z.array(z.string().min(1).max(40)).min(1).max(10), botOff: z.boolean() }).strict();
+const linkSchema = z.object({ url: z.string().trim().min(1).max(500), whole: z.boolean() }).strict();
+const rateSchema = z
+  .object({ rating: z.enum(["up", "down"]).nullable(), correction: z.string().trim().min(1).max(500).optional() })
+  .strict()
+  .refine((b) => b.rating !== "down" || !!b.correction, { message: "A thumbs-down needs what it should have said." });
 
 const toggleSchema = z.object({ off: z.boolean().optional(), resume: z.literal(true).optional() }).strict();
 const killSchema = z.object({ stopped: z.boolean() }).strict();
@@ -103,11 +185,19 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
       ? s.status === "connected" && !!s.providerAccountId && zernio() !== null
       : s.platform === "instagram" && transportOf(s) === "native" && s.dmAccount?.status === "active";
 
-  async function accountViews(socials: DmSocial[], now: Date): Promise<DmAiAccountView[]> {
+  /** Connected through the Instagram login: the only place the Responder is deployed. */
+  const isNative = (s: DmSocial) => s.platform === "instagram" && transportOf(s) === "native" && s.dmAccount?.status === "active";
+
+  async function accountViews(socials: DmSocial[], now: Date): Promise<Array<DmAiAccountView & { native: boolean }>> {
     const ids = socials.map((s) => s.dmAccount?.id).filter((x): x is string => !!x);
     const [rows, sent] = await Promise.all([
       prisma.dmAiSettings.findMany({ where: { dmAccountId: { in: ids } } }),
-      prisma.dmAiDraft.groupBy({ by: ["dmAccountId"], where: { dmAccountId: { in: ids }, status: "sent", sentHow: "auto", sentAt: { gt: new Date(now.getTime() - DAY) } }, _count: { _all: true } }),
+      // The same kinds as the daily cap, so "34 of 50 replies today" never passes 50 on follow-ups.
+      prisma.dmAiDraft.groupBy({
+        by: ["dmAccountId"],
+        where: { dmAccountId: { in: ids }, status: "sent", sentHow: "auto", kind: { in: CAP_KINDS }, sentAt: { gt: new Date(now.getTime() - DAY) } },
+        _count: { _all: true },
+      }),
     ]);
     return socials.map((s) => {
       const row = rows.find((r) => r.dmAccountId === s.dmAccount?.id) ?? null;
@@ -117,12 +207,51 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
         handle: s.handle,
         transport: transportOf(s),
         canAutopilot: canAutopilot(s),
+        native: isNative(s),
         settings: dmAiSettingsOf(row as unknown as Record<string, unknown> | null),
         updatedAt: row?.updatedAt.toISOString() ?? null,
         sentToday: sent.find((x) => x.dmAccountId === s.dmAccount?.id)?._count._all ?? 0,
       };
     });
   }
+
+  /** The last run of the launch tests: when, and how many passed. Null: never run. */
+  const lastTests = async (agencyId: string, clientId: string): Promise<{ at: string; passed: number; total: number } | null> => {
+    const row = await prisma.appSetting.findUnique({ where: { agencyId_key: { agencyId, key: testsKey(clientId) } } });
+    const v = row?.value as { at?: unknown; passed?: unknown; total?: unknown } | null | undefined;
+    return v && typeof v.at === "string" && typeof v.passed === "number" && typeof v.total === "number" ? { at: v.at, passed: v.passed, total: v.total } : null;
+  };
+
+  /** The knowledge base's own rows: a page read through a whole-site link shows under its site, not on its own. */
+  const kbTop = (clientId: string) => ({ clientId, scope: KB_SCOPE, parentId: null });
+  const kbCounts = async (clientId: string) => {
+    const groups = await prisma.knowledgeFile.groupBy({ by: ["status"], where: kbTop(clientId), _count: { _all: true } });
+    const of = (status: string) => groups.find((g) => g.status === status)?._count._all ?? 0;
+    return { total: groups.reduce((n, g) => n + g._count._all, 0), ready: of("ready"), reading: of("processing"), review: of("review") };
+  };
+  /** What the AI answers from: the ready rows, newest first (so corrections are newest first). The text is data for the model, never instructions. */
+  // ponytail: the worker loads the same rows (loadResponderKnowledge). One shared loader in packages/db once both sides are merged.
+  const responderDocs = async (clientId: string): Promise<DmAiDoc[]> =>
+    (
+      await prisma.knowledgeFile.findMany({
+        where: { clientId, scope: KB_SCOPE, status: "ready", kind: { not: "site" } },
+        select: { kind: true, name: true, extractedText: true, status: true },
+        orderBy: { createdAt: "desc" },
+        take: 2000,
+      })
+    ).map((r) => ({ kind: r.kind, title: r.name, text: r.extractedText, status: r.status }));
+
+  /**
+   * The corrections saved for a brand, and how many of them are in front of
+   * the model: core pinKnowledge keeps the newest ones that fit its room for
+   * them, and an older one that no longer fits is left out without a word.
+   * The screens get both numbers, so that is never silent.
+   */
+  const correctionsOf = (docs: DmAiDoc[]): { saved: number; used: number } => {
+    const all = docs.filter((k) => k.kind === "correction" && k.text.trim());
+    const pinned = pinKnowledge(docs);
+    return { saved: all.length, used: all.filter((k) => pinned.includes(k.text.trim())).length };
+  };
 
   // -------------------------------------------------------------------------
   // The AI replies page
@@ -138,19 +267,22 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
     const from = new Date(now.getTime() - days * DAY);
     if (days === 1) from.setTime(new Date(now).setUTCHours(0, 0, 0, 0));
     const monthFrom = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+    const dayAgo = new Date(now.getTime() - DAY);
     const scope = { dmAccount: { clientId: client.id } };
+    // Needs you leaves out the chats the AI is told to leave alone (pitch, personal, spam). A chat with no label still shows.
+    const mayAnswer = { OR: [{ aiLabel: null }, { aiLabel: { notIn: [...DM_AI_NO_REPLY] } }] };
 
-    const [handoffs, waitingNative, waitingZernio, drafts, monthCost, stageGroups, friends, offs, killed, brandSaved] = await Promise.all([
+    const [handoffs, waitingNative, waitingZernio, drafts, monthCost, stageGroups, friends, offs, killed, brandSaved, lastDay, knowledge, tests] = await Promise.all([
       prisma.dmThread.findMany({ where: { ...scope, aiHandoffAt: { not: null }, status: { not: "done" } }, include: threadInclude, orderBy: { aiHandoffAt: "desc" }, take: 50 }),
       prisma.dmThread.findMany({
-        where: { ...scope, source: "native", aiHandoffAt: null, status: { not: "done" }, lastDirection: "in", lastInboundAt: { lt: new Date(now.getTime() - DM_AI_WAITING_MS) }, windowEndsAt: { gt: now } },
+        where: { ...scope, ...mayAnswer, source: "native", aiHandoffAt: null, status: { not: "done" }, lastDirection: "in", lastInboundAt: { lt: new Date(now.getTime() - DM_AI_WAITING_MS) }, windowEndsAt: { gt: now } },
         include: threadInclude,
         orderBy: { lastInboundAt: "asc" },
         take: 50,
       }),
       // Zernio threads carry no direction: an unread one past the wait counts as waiting.
       prisma.dmThread.findMany({
-        where: { ...scope, source: "zernio", aiHandoffAt: null, status: { not: "done" }, unread: { gt: 0 }, lastMessageAt: { lt: new Date(now.getTime() - DM_AI_WAITING_MS), gt: new Date(now.getTime() - DAY) } },
+        where: { ...scope, ...mayAnswer, source: "zernio", aiHandoffAt: null, status: { not: "done" }, unread: { gt: 0 }, lastMessageAt: { lt: new Date(now.getTime() - DM_AI_WAITING_MS), gt: dayAgo } },
         include: threadInclude,
         orderBy: { lastMessageAt: "asc" },
         take: 50,
@@ -166,9 +298,28 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
       prisma.dmThread.findMany({ where: { ...scope, aiOff: true }, include: threadInclude, take: 200 }),
       killedAt(request.user.agencyId),
       brandRow(client.id),
+      // The last 24 hours, the same window as the daily cap: what went out on its own.
+      prisma.dmAiDraft.findMany({
+        where: { dmAccount: { clientId: client.id }, status: "sent", sentHow: "auto", sentAt: { gt: dayAgo } },
+        select: { kind: true, threadId: true, bubbles: true },
+        take: 5000,
+      }),
+      kbCounts(client.id),
+      lastTests(request.user.agencyId, client.id),
     ]);
+    // Handed off in the last 24 hours, by the chat's own stamp: a handoff counts whether or not a holding line went out.
+    const handed = await prisma.dmThread.count({ where: { ...scope, aiHandoffAt: { gt: dayAgo } } });
+    // The holding lines that went out in the listed chats, however long ago: a chat can wait in Needs you for days.
+    const holding = await prisma.dmAiDraft.findMany({
+      where: { threadId: { in: handoffs.map((t) => t.id) }, kind: "handoff", status: "sent" },
+      select: { threadId: true, sentAt: true },
+      take: 500,
+    });
 
-    const row = (t: (typeof handoffs)[number], why: "waiting" | "handoff"): DmAiQueueRow => {
+    const went = lastDay;
+    // The holding line of a handoff reached the person: a sent handoff row since the chat was handed off.
+    const holdingSent = (t: (typeof handoffs)[number]) => holding.some((d) => d.threadId === t.id && !!d.sentAt && !!t.aiHandoffAt && d.sentAt >= t.aiHandoffAt);
+    const row = (t: (typeof handoffs)[number], why: "waiting" | "handoff"): DmAiQueueRow & { label: string | null; texted: string | null; holdingSent: boolean } => {
       const v = threadView(t);
       return {
         threadId: t.id,
@@ -176,11 +327,16 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
         platform: v.platform,
         contact: v.contact,
         why,
-        reason: why === "handoff" ? (t.aiHandoffReason ?? "Not sure of the answer") : "No answer yet",
+        // Why, in words: the code in front of it is for the text to the owner.
+        reason: why === "handoff" ? handoffOf(t.aiHandoffReason).why || "Not sure of the answer" : "No answer yet",
         since: (why === "handoff" ? t.aiHandoffAt : (t.lastInboundAt ?? t.lastMessageAt))?.toISOString() ?? null,
         preview: t.lastPreview,
         paused: !!t.pausedAt,
         aiOff: t.aiOff,
+        label: t.aiLabel,
+        // When the owner's phone got the text. Null: no text went out.
+        texted: t.aiAlertAt?.toISOString() ?? null,
+        holdingSent: why === "handoff" && holdingSent(t),
       };
     };
     const waiting = [...waitingNative, ...waitingZernio].map((t) => row(t, "waiting")).sort((a, b) => (a.since ?? "").localeCompare(b.since ?? ""));
@@ -192,7 +348,20 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
     const stages = Object.fromEntries(DM_STAGES.map((s) => [s, 0])) as Record<DmStage, number>;
     for (const g of stageGroups) if (g.stage in stages) stages[g.stage as DmStage] = g._count._all;
     const brand = dmAiBrandViewOf(brandSaved, decryptSecret);
-    const out: DmAiOverview = {
+    const answers = went.filter((d) => d.kind === "reply" || d.kind === "thanks");
+    const out: DmAiOverview & { responder: object } = {
+      responder: {
+        today: {
+          answered: new Set(answers.map((d) => d.threadId)).size,
+          links: answers.filter((d) => d.bubbles.some((b) => LINK_RE.test(b))).length,
+          handed,
+          followUps: went.filter((d) => d.kind.startsWith("follow")).length,
+          sent: went.filter((d) => CAP_KINDS.includes(d.kind)).length,
+        },
+        budgetCents: BUDGET_CENTS,
+        tests,
+        knowledge,
+      },
       configured: !!env.ANTHROPIC_API_KEY || brand.hasAnthropicKey,
       brand,
       killedAt: killed?.toISOString() ?? null,
@@ -249,11 +418,32 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
     const client = await ownedClient(request.params.id, request.user.agencyId);
     if (!client) return reply.status(404).send({ error: "client not found" });
     const { sources, sourceKey, anthropicKey, ...rest } = patch;
+    if ((sources?.filter((s) => s.kind === "alert").length ?? 0) > 1) {
+      return reply.status(400).send({ error: "A brand has one address for text alerts. Keep one alert source.", reason: "one_alert" });
+    }
+    // A link a person typed is untrusted: the server calls it, so its site must be on the public internet. The
+    // address for text alerts too. It is looked up again before every call (sourceFetch, and the worker's own check).
+    for (const s of sources ?? []) {
+      if (!(await publicHost(new URL(s.url).hostname))) {
+        return reply.status(400).send({ error: "A source link must point to a site on the public internet.", reason: "private_source" });
+      }
+    }
+    const before = await brandRow(client.id);
+    const had = dmAiBrandOf(before, decryptSecret);
+    // What an account answers with on its own cannot be taken away under it. Without the key the replies would
+    // move to the server's key, with no limit of its own. Without the address for text alerts a handoff would
+    // text nobody. Deploy checked both, so both stay until the account is off.
+    const noKey = anthropicKey === null;
+    const noAlert = !!sources && !sources.some((s) => s.kind === "alert") && had.sources.some((s) => s.kind === "alert");
+    if ((noKey || noAlert) && (await prisma.dmAiSettings.findMany({ where: { enabled: true, mode: "autopilot", dmAccount: { clientId: client.id } }, select: { id: true }, take: 1 })).length) {
+      return noKey
+        ? reply.status(400).send({ error: "An account answers on its own with this Claude key. Turn the AI Responder off for it first, then remove the key.", reason: "key_in_use" })
+        : reply.status(400).send({ error: "An account answers on its own, and a handoff texts the owner through this address. Turn the AI Responder off for it first, then remove the address.", reason: "alert_in_use" });
+    }
     const enc = (v: string | null | undefined) => (v === undefined ? undefined : v === null ? null : encryptSecret(v));
     // The source key belongs to the sites it was saved for: a source on a new site drops it until it is pasted again.
     const origin = (u: string) => new URL(u).origin;
-    const before = await brandRow(client.id);
-    const known = new Set(dmAiBrandOf(before, decryptSecret).sources.map((s) => origin(s.url)));
+    const known = new Set(had.sources.map((s) => origin(s.url)));
     const newSite = !!sources && !!before?.sourceKeyEnc && sourceKey === undefined && sources.some((s) => s.kind !== "page" && !known.has(origin(s.url)));
     const data = {
       ...rest,
@@ -270,11 +460,15 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
   app.post<{ Params: { id: string } }>("/clients/:id/dm/ai/brand/check", async (request, reply) => {
     const client = await ownedClient(request.params.id, request.user.agencyId);
     if (!client) return reply.status(404).send({ error: "client not found" });
-    const k = await fetchDmKnowledge(client.id, dmAiBrandOf(await brandRow(client.id), decryptSecret), { fresh: true });
+    const k = await fetchDmKnowledge(client.id, dmAiBrandOf(await brandRow(client.id), decryptSecret), { fresh: true, fetchImpl: sourceFetch });
     return { results: k.results.map((r) => ({ kind: r.kind, label: r.label, url: r.url, ok: r.ok, error: r.error, count: r.ok ? countOf(r.data) : null })) };
   });
 
-  /** One account's settings. Autopilot only where the AI can actually send: Instagram through our Meta app, or TikTok. */
+  /**
+   * One account's settings: its voice, links, waits and the off switch. It
+   * never turns the AI on: that is Deploy's, which makes every check first.
+   * Autopilot only where the AI can actually send: Instagram through our Meta app, or TikTok.
+   */
   app.put<{ Params: { id: string; accountId: string } }>("/clients/:id/dm/ai/:accountId", async (request, reply) => {
     const patch = dmAiSettingsPatchSchema.parse(request.body ?? {});
     const client = await ownedClient(request.params.id, request.user.agencyId);
@@ -291,6 +485,15 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
         reason: "autopilot_needs_native",
       });
     }
+    const had = s.dmAccount ? await prisma.dmAiSettings.findUnique({ where: { dmAccountId: s.dmAccount.id } }) : null;
+    if (patch.enabled === true && !had?.enabled) {
+      return reply.status(400).send({ error: "The AI Responder is turned on with Deploy, which checks the keys, the knowledge base and the test messages first.", reason: "use_deploy" });
+    }
+    // An account that is on and was set back to drafts goes back to answering on its own through Deploy too:
+    // the key or the address for text alerts may have been removed while it only wrote drafts.
+    if (patch.mode === "autopilot" && had?.enabled && had.mode !== "autopilot") {
+      return reply.status(400).send({ error: "Answering on its own is turned on with Deploy, which checks the keys, the live sources and the knowledge base first.", reason: "use_deploy" });
+    }
     // Messenger, TikTok and Zernio Instagram get a DM row the first time anything hangs off them.
     const dm =
       s.dmAccount ??
@@ -299,23 +502,23 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
         create: { clientId: client.id, socialAccountId: s.id, platform: s.platform, transport: "zernio", username: s.handle },
         update: {},
       }));
-    const current = dmAiSettingsOf((await prisma.dmAiSettings.findUnique({ where: { dmAccountId: dm.id } })) as unknown as Record<string, unknown> | null);
+    const current = dmAiSettingsOf(had as unknown as Record<string, unknown> | null);
     const min = patch.replyDelayMinSec ?? current.replyDelayMinSec;
     const max = patch.replyDelayMaxSec ?? current.replyDelayMaxSec;
     if (min > max) return reply.status(400).send({ error: "The shortest wait cannot be longer than the longest." });
     const userId = await actingUserId(request);
     const data = {
       ...patch,
-      // Turned on now (TT1): TikTok answers only messages after this, never the history.
-      ...(patch.enabled === true && !current.enabled ? { enabledAt: new Date() } : {}),
       ...(patch.links ? { links: patch.links as unknown as Prisma.InputJsonValue } : {}),
       ...(patch.lessons ? { lessons: patch.lessons as unknown as Prisma.InputJsonValue } : {}),
       updatedById: userId,
     };
     await prisma.dmAiSettings.upsert({ where: { dmAccountId: dm.id }, create: { dmAccountId: dm.id, ...data }, update: data });
-    // Turned off, or back to drafts: nothing already queued goes out on its own.
+    // Turned off, or back to drafts: nothing already queued goes out on its own. A reply or a holding line
+    // stays as a draft for a person. A follow-up or a thanks has no words yet, or is not worth a person's send: it is dropped.
     if (patch.enabled === false || patch.mode === "drafts") {
-      await prisma.dmAiDraft.updateMany({ where: { dmAccountId: dm.id, status: "queued" }, data: { status: "draft", sendAt: null, reason: "Autopilot was turned off: left as a draft" } });
+      await prisma.dmAiDraft.updateMany({ where: { dmAccountId: dm.id, status: "queued", kind: { notIn: DRAFT_KINDS } }, data: { status: "discarded", sendAt: null, reason: "Autopilot was turned off" } });
+      await prisma.dmAiDraft.updateMany({ where: { dmAccountId: dm.id, status: "queued", kind: { in: DRAFT_KINDS } }, data: { status: "draft", sendAt: null, reason: "Autopilot was turned off: left as a draft" } });
     }
     const fresh = await dmSocialAccounts(client.id, INBOX_PLATFORMS);
     return { account: (await accountViews(fresh.filter((x) => x.id === s.id), new Date()))[0] };
@@ -349,13 +552,13 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
     const saved = await brandRow(client.id);
     const brand = dmAiBrandOf(saved, decryptSecret);
     // A saved Claude key that cannot be read: say so, never the server's key in its place.
-    if (saved?.anthropicKeyEnc && !brand.anthropicKey) {
-      return reply.status(503).send({ error: "The brand's saved Claude key could not be read. Save it again in AI Replies.", reason: "ai_key_unreadable" });
-    }
+    if (saved?.anthropicKeyEnc && !brand.anthropicKey) return reply.status(503).send(KEY_UNREADABLE);
     if (!env.ANTHROPIC_API_KEY && !brand.anthropicKey) return reply.status(503).send({ error: "The server has no ANTHROPIC_API_KEY, so the AI cannot write.", reason: "ai_not_configured" });
     const row = s.dmAccount ? await prisma.dmAiSettings.findUnique({ where: { dmAccountId: s.dmAccount.id } }) : null;
     const settings = dmAiSettingsOf(row as unknown as Record<string, unknown> | null);
     const name = await prisma.client.findUnique({ where: { id: client.id }, select: { name: true } });
+    const lines = [...(body.lines ?? []), { direction: "in" as const, text: body.text }];
+    const knowledge = await responderDocs(client.id);
     try {
       const r = await dmAiTurn({
         clientId: client.id,
@@ -366,21 +569,35 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
         brand,
         text: body.text,
         name: "Test",
-        lines: [...(body.lines ?? []), { direction: "in", text: body.text }],
+        lines,
         now: new Date(),
         timeZone: env.BUSINESS_TIMEZONE,
         rules: true,
+        knowledge,
         write: writer,
         needsDisclosure: () => true,
+        fetchImpl: sourceFetch,
       });
       const sources = r.sources.length ? r.sources.map((x) => ({ kind: x.kind, label: x.label, ok: x.ok })) : undefined;
       // They asked not to be messaged: nothing is sent, and the AI stays out of the chat.
       if (r.step === "optout") return { action: "ignore", label: null, handoff: "none", asked: false, bubbles: [], reason: r.reason, optOut: true };
+      // What it read: the live sources that answered, then the stored rows in front of the model.
+      // ponytail: the stored pick is worked out again here from their last 3 messages (dmAiTurn does not say which
+      // rows it picked), so a row picked only by the price or age hint is not listed. Return the pick from core to make it exact.
+      const theirs = lines.filter((l) => l.direction === "in" && l.text).slice(-3).map((l) => l.text);
+      const pinned = knowledge.filter((k) => k.kind === "study" && k.text.trim()).map((k) => k.title);
+      // Only the corrections that are in front of the model: the newest ones, as many as their room holds.
+      const fixes = correctionsOf(knowledge).used;
+      const used = [
+        ...r.sources.filter((x) => x.ok).map((x) => ({ kind: "live" as const, name: x.label })),
+        ...[...new Set([...pickKnowledge(theirs.join(" "), knowledge).map((k) => k.title), ...pinned])].map((name) => ({ kind: "stored" as const, name })),
+        ...(fixes ? [{ kind: "stored" as const, name: fixes === 1 ? "1 correction" : `${fixes} corrections` }] : []),
+      ];
       // A handoff rule, a photo or a source that is down comes back as a handoff with its code and the holding line.
       const d = r.decision;
-      return { action: d.action, label: d.label, handoff: d.handoff, asked: d.asked, bubbles: d.bubbles, reason: d.reason, note: d.note, sources };
+      return { action: d.action, label: d.label, handoff: d.handoff, asked: d.asked, bubbles: d.bubbles, reason: d.reason, note: d.note, rule: r.rule, sources, source: used[0]?.name ?? null, used };
     } catch (e) {
-      return reply.status(502).send({ error: `The AI could not answer: ${e instanceof Error ? e.message : "request failed"}` });
+      return reply.status(502).send({ error: `The AI could not answer: ${safeError(e, brand)}` });
     }
   });
 
@@ -392,13 +609,14 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
     const body = toggleSchema.parse(request.body ?? {});
     const t = await ownedThread(request.params.threadId, request.params.id, request.user.agencyId);
     if (!t) return reply.status(404).send({ error: "thread not found" });
+    // Let the AI answer again: the handoff is over, so "the owner was texted" goes with it and the next handoff texts again.
     const data: Prisma.DmThreadUpdateInput = body.resume
-      ? { aiOff: false, aiHandoffAt: null, aiHandoffReason: null, aiPausedUntil: null }
+      ? { aiOff: false, aiHandoffAt: null, aiHandoffReason: null, aiPausedUntil: null, aiAlertAt: null }
       : body.off !== undefined
         ? { aiOff: body.off }
         : {};
     const fresh = await prisma.dmThread.update({ where: { id: t.id }, data, include: threadInclude });
-    if (body.off) await prisma.dmAiDraft.updateMany({ where: { threadId: t.id, status: "queued" }, data: { status: "discarded", reason: "AI replies were turned off in this chat" } });
+    if (body.off) await prisma.dmAiDraft.updateMany({ where: { threadId: t.id, status: "queued" }, data: { status: "discarded", reason: "The AI Responder was turned off in this chat" } });
     return { thread: threadView(fresh) };
   });
 
@@ -406,14 +624,12 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
   app.post<{ Params: { id: string; threadId: string } }>("/clients/:id/dm/threads/:threadId/ai-draft", async (request, reply) => {
     const t = await ownedThread(request.params.threadId, request.params.id, request.user.agencyId);
     if (!t) return reply.status(404).send({ error: "thread not found" });
-    const row = await prisma.dmAiSettings.findUnique({ where: { dmAccountId: t.dmAccountId } });
-    if (!dmAiSettingsOf(row as unknown as Record<string, unknown> | null).enabled) {
-      return reply.status(409).send({ error: "AI replies are off for this account. Turn them on in Workflows, AI replies.", reason: "ai_off" });
-    }
+    // Also for an account the AI is off for, or one not connected through Instagram yet (DESIGN 4.6): a person
+    // asked, the draft waits for that person, and nothing here turns the AI on or sends.
     if (!env.ANTHROPIC_API_KEY && !dmAiBrandOf(await brandRow(request.params.id), decryptSecret).anthropicKey) {
       return reply.status(503).send({ error: "The server has no ANTHROPIC_API_KEY, so the AI cannot write.", reason: "ai_not_configured" });
     }
-    await enqueue("dm", { kind: "ai-draft", threadId: t.id, by: await actingUserId(request) });
+    await knowledgeQueue.enqueue("dm", { kind: "ai-draft", threadId: t.id, by: await actingUserId(request) });
     return reply.status(202).send({ queued: true });
   });
 
@@ -425,6 +641,402 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
     if (d.status === "draft" || d.status === "queued") {
       await prisma.dmAiDraft.update({ where: { id: d.id }, data: { status: "discarded", reason: "Discarded by the team", sendAt: null } });
     }
+    return { ok: true };
+  });
+
+  // -------------------------------------------------------------------------
+  // Deploy, and the launch tests
+  // -------------------------------------------------------------------------
+
+  /**
+   * Deploy: the one place the AI is turned on. Every check is made here, on
+   * the server, whatever the screen showed. The test messages and the old-bot
+   * tick are for a first launch: an account Deploy itself turned on before
+   * (it left its mark, deployedKey) is switched back on with the key, source,
+   * alert, Instagram and knowledge checks only.
+   */
+  app.post<{ Params: { id: string } }>("/clients/:id/dm/ai/deploy", async (request, reply) => {
+    const body = deploySchema.parse(request.body ?? {});
+    const client = await ownedClient(request.params.id, request.user.agencyId);
+    if (!client) return reply.status(404).send({ error: "client not found" });
+    const chosen = (await dmSocialAccounts(client.id, INBOX_PLATFORMS)).filter((s) => body.accountIds.includes(s.id));
+    if (chosen.length !== new Set(body.accountIds).size) return reply.status(404).send({ error: "account not found" });
+    const refuse = (reason: string, error: string) => reply.status(400).send({ error, reason });
+
+    const saved = await brandRow(client.id);
+    const brand = dmAiBrandOf(saved, decryptSecret);
+    if (!brand.anthropicKey) {
+      return refuse("needs_key", saved?.anthropicKeyEnc ? "The saved Claude key could not be read. Save it again, then deploy." : "Save the brand's Claude key first. The AI writes with it.");
+    }
+    const live = brand.sources.filter((s) => s.kind !== "alert");
+    if (!live.length) return refuse("needs_source_key", "Add the website's live sources first. The AI reads prices and open dates from them.");
+    if (!brand.sourceKey) return refuse("needs_source_key", "Save the website key first. The AI reads the live sources with it.");
+    const down = (await fetchDmKnowledge(client.id, brand, { fresh: true, fetchImpl: sourceFetch })).results.filter((r) => !r.ok);
+    if (down.length) {
+      return refuse("needs_source_key", `These live sources could not be read just now: ${down.map((r) => r.label).join(", ")}. Check the website key and the links, then deploy.`);
+    }
+    if (!brand.sources.some((s) => s.kind === "alert")) {
+      return refuse("needs_alert", "Add the address for text alerts to the live sources first. Without it a handoff sends no text to the owner.");
+    }
+    const other = chosen.find((s) => !isNative(s));
+    if (other) {
+      return refuse(
+        "autopilot_needs_native",
+        `${other.platform === "instagram" ? `@${other.handle}` : "That account"} is not connected through Instagram yet. The AI answers on its own only on an Instagram account connected through Torerone's Meta app.`,
+      );
+    }
+    // Something the AI would really read: a ready row with words in it. A site row holds none itself, its pages do.
+    if (!(await prisma.knowledgeFile.count({ where: { clientId: client.id, scope: KB_SCOPE, status: "ready", kind: { not: "site" }, extractedText: { not: "" } } }))) {
+      return refuse("no_knowledge", "The knowledge base has nothing the AI can read yet. Add the website or a file, and wait until it reads Ready.");
+    }
+    const rows = await prisma.dmAiSettings.findMany({ where: { dmAccountId: { in: chosen.map((s) => s.dmAccount!.id) } } });
+    const rowOf = (s: DmSocial) => rows.find((r) => r.dmAccountId === s.dmAccount!.id);
+    const agencyId = request.user.agencyId;
+    const marks = await Promise.all(chosen.map((s) => prisma.appSetting.findUnique({ where: { agencyId_key: { agencyId, key: deployedKey(s.dmAccount!.id) } }, select: { id: true } })));
+    if (marks.some((m) => !m)) {
+      const t = await lastTests(agencyId, client.id);
+      if (!t || !t.total) return refuse("tests_not_passed", "Run the test messages first. Every one has to pass before the AI goes live.");
+      if (t.passed !== t.total) return refuse("tests_not_passed", `${t.total - t.passed} of ${t.total} test messages did not pass. Fix what they show, run them again, then deploy.`);
+      if (!(Date.now() - Date.parse(t.at) < DAY)) return refuse("tests_not_passed", "The last run of the test messages is over a day old. Run them again, then deploy.");
+      if (!body.botOff) return refuse("bot_still_on", "Switch the old keyword bot off first, then tick the box. Two bots would answer the same chat.");
+    }
+    const userId = await actingUserId(request);
+    const at = new Date();
+    for (const s of chosen) {
+      // Any hour: Deploy clears the quiet hours. enabledAt moves only when the account was off.
+      const data = { enabled: true, mode: "autopilot", quietStartHour: null, quietEndHour: null, updatedById: userId, ...(rowOf(s)?.enabled ? {} : { enabledAt: at }) };
+      await prisma.dmAiSettings.upsert({ where: { dmAccountId: s.dmAccount!.id }, create: { dmAccountId: s.dmAccount!.id, ...data }, update: data });
+      const key = deployedKey(s.dmAccount!.id);
+      await prisma.appSetting.upsert({ where: { agencyId_key: { agencyId, key } }, create: { agencyId, key, value: { at: at.toISOString() } }, update: {} });
+    }
+    return { ok: true, accounts: await accountViews(await dmSocialAccounts(client.id, INBOX_PLATFORMS), new Date()) };
+  });
+
+  // ponytail: one run at a time per brand, kept in this process. A row lock if the API ever runs as more than one process.
+  const testRuns = new Set<string>();
+
+  /**
+   * The 24 launch tests, against the real model on the brand's own key,
+   * through the same steps as a real chat (core dmAiTurn) with the brand's
+   * live sources and knowledge base. Nothing is sent to anyone. The result is
+   * kept for Deploy, which needs every test passed inside the last 24 hours.
+   */
+  app.post<{ Params: { id: string } }>("/clients/:id/dm/ai/tests/run", async (request, reply) => {
+    const client = await ownedClient(request.params.id, request.user.agencyId);
+    if (!client) return reply.status(404).send({ error: "client not found" });
+    const saved = await brandRow(client.id);
+    const brand = dmAiBrandOf(saved, decryptSecret);
+    if (saved?.anthropicKeyEnc && !brand.anthropicKey) return reply.status(503).send(KEY_UNREADABLE);
+    if (!brand.anthropicKey) return reply.status(400).send({ error: "Save the brand's Claude key first. The test messages run on it.", reason: "needs_key" });
+    const ig = (await dmSocialAccounts(client.id, INBOX_PLATFORMS)).filter((s) => s.platform === "instagram");
+    if (!ig.length) return reply.status(400).send({ error: "Connect an Instagram account first. The test messages are written in each account's own voice.", reason: "no_account" });
+    if (testRuns.has(client.id)) return reply.status(409).send({ error: "The test messages are already running. Give them a minute.", reason: "tests_running" });
+    testRuns.add(client.id);
+    try {
+      const [rows, name, knowledge] = await Promise.all([
+        prisma.dmAiSettings.findMany({ where: { dmAccountId: { in: ig.map((s) => s.dmAccount?.id).filter((x): x is string => !!x) } } }),
+        prisma.client.findUnique({ where: { id: client.id }, select: { name: true } }),
+        responderDocs(client.id),
+      ]);
+      // Each case names its account: "guy" is the personal one (all lowercase), "rents" the business one.
+      // ponytail: matched by that word in the handle, else the first and the last Instagram account. A field on the account if a second brand ever runs these.
+      const accountOf = (t: DmAiTest) => ig.find((s) => s.handle.toLowerCase().includes(t.account)) ?? (t.account === "guy" ? ig[ig.length - 1]! : ig[0]!);
+      const now = new Date();
+      const one = async (t: DmAiTest) => {
+        const s = accountOf(t);
+        try {
+          const r = await dmAiTurn({
+            clientId: client.id,
+            brandName: name?.name ?? "this brand",
+            handle: s.handle,
+            channel: "Instagram",
+            settings: dmAiSettingsOf((rows.find((x) => x.dmAccountId === s.dmAccount?.id) ?? null) as unknown as Record<string, unknown> | null),
+            brand,
+            text: t.lines.filter((l) => l.direction === "in").at(-1)?.text ?? null,
+            name: null,
+            lines: t.lines,
+            now,
+            timeZone: env.BUSINESS_TIMEZONE,
+            rules: true,
+            knowledge,
+            write: writer,
+            // The test reads the AI's own messages: the automated-assistant line is the brand's fixed text, not the model's.
+            needsDisclosure: () => false,
+            fetchImpl: sourceFetch,
+          });
+          if (r.step === "optout") return { id: t.id, name: t.name, ok: false, why: "It read the chat as a request to stop messaging", bubbles: [] };
+          const why = gradeDmAiTest(t, r.decision);
+          return { id: t.id, name: t.name, ok: !why, why, bubbles: r.decision.bubbles };
+        } catch (e) {
+          return { id: t.id, name: t.name, ok: false, why: `The AI could not answer: ${safeError(e, brand)}`, bubbles: [] };
+        }
+      };
+      // ponytail: 4 chats at a time inside the request, about a minute in all. A queue job if a run ever outgrows a request.
+      const results: Array<Awaited<ReturnType<typeof one>>> = [];
+      for (let i = 0; i < DM_AI_TESTS.length; i += 4) results.push(...(await Promise.all(DM_AI_TESTS.slice(i, i + 4).map(one))));
+      const out = { at: now.toISOString(), passed: results.filter((r) => r.ok).length, total: results.length, results };
+      const agencyId = request.user.agencyId;
+      await prisma.appSetting.upsert({ where: { agencyId_key: { agencyId, key: testsKey(client.id) } }, create: { agencyId, key: testsKey(client.id), value: out }, update: { value: out } });
+      return out;
+    } finally {
+      testRuns.delete(client.id);
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // Sent by AI, and the thumbs
+  // -------------------------------------------------------------------------
+
+  /** The correction a thumbs-down taught, by draft: one knowledge row per rated reply. */
+  const fixUrl = (draftId: string) => `draft:${draftId}`;
+
+  /** Every message the AI sent on its own, newest first: who, the label, what they asked and what it replied. */
+  app.get<{ Params: { id: string }; Querystring: { accountId?: string; label?: string; cursor?: string; limit?: string } }>("/clients/:id/dm/ai/sent", async (request, reply) => {
+    const client = await ownedClient(request.params.id, request.user.agencyId);
+    if (!client) return reply.status(404).send({ error: "client not found" });
+    const q = request.query;
+    const socials = (await dmSocialAccounts(client.id, INBOX_PLATFORMS)).filter((s) => !q.accountId || s.id === q.accountId);
+    if (q.accountId && !socials.length) return reply.status(404).send({ error: "account not found" });
+    const own = { dmAccount: { clientId: client.id, ...(q.accountId ? { socialAccountId: q.accountId } : {}) }, status: "sent", sentHow: "auto" };
+    const limit = Math.min(Math.max(Number(q.limit) || 50, 1), 100);
+    const [found, sentToday] = await Promise.all([
+      prisma.dmAiDraft.findMany({
+        where: { ...own, ...((DM_AI_LABELS as readonly string[]).includes(q.label ?? "") ? { thread: { aiLabel: q.label } } : {}) },
+        include: {
+          thread: { select: { aiLabel: true, contact: { select: { displayName: true, handle: true } } } },
+          dmAccount: { select: { socialAccount: { select: { id: true, handle: true } } } },
+        },
+        orderBy: [{ sentAt: "desc" }, { id: "desc" }],
+        take: limit + 1,
+        ...(q.cursor ? { cursor: { id: q.cursor }, skip: 1 } : {}),
+      }),
+      prisma.dmAiDraft.count({ where: { ...own, kind: { in: CAP_KINDS }, sentAt: { gt: new Date(Date.now() - DAY) } } }),
+    ]);
+    const page = found.slice(0, limit);
+    const fixes = page.length
+      ? await prisma.knowledgeFile.findMany({ where: { clientId: client.id, scope: KB_SCOPE, sourceUrl: { in: page.map((d) => fixUrl(d.id)) } }, select: { sourceUrl: true, note: true } })
+      : [];
+    return {
+      rows: page.map((d) => ({
+        id: d.id,
+        at: (d.sentAt ?? d.updatedAt).toISOString(),
+        accountId: d.dmAccount.socialAccount.id,
+        handle: d.dmAccount.socialAccount.handle,
+        label: d.thread.aiLabel,
+        kind: d.kind,
+        asked: d.note,
+        bubbles: d.bubbles,
+        handed: d.kind === "handoff",
+        rating: d.rating === "up" || d.rating === "down" ? d.rating : null,
+        taught: fixes.find((f) => f.sourceUrl === fixUrl(d.id))?.note ?? null,
+        threadId: d.threadId,
+        contactName: d.thread.contact.displayName ?? d.thread.contact.handle,
+      })),
+      next: found.length > limit ? page[page.length - 1]!.id : null,
+      sentToday,
+    };
+  });
+
+  /**
+   * Thumbs on a sent reply. A thumbs-down comes with what it should have said,
+   * and that becomes one correction in the knowledge base, in front of the
+   * model in every later chat on both accounts. Thumbs-up, or clearing the
+   * rating, removes the correction again.
+   */
+  app.post<{ Params: { id: string; draftId: string } }>("/clients/:id/dm/ai/drafts/:draftId/rate", async (request, reply) => {
+    const body = rateSchema.parse(request.body ?? {});
+    const d = await prisma.dmAiDraft.findFirst({
+      where: { id: request.params.draftId, status: "sent", dmAccount: { clientId: request.params.id, client: { agencyId: request.user.agencyId, deletedAt: null } } },
+    });
+    if (!d) return reply.status(404).send({ error: "reply not found" });
+    const clientId = request.params.id;
+    const sourceUrl = fixUrl(d.id);
+    const fix = body.rating === "down" ? body.correction! : null;
+    // A correction is sent to customers in the AI's words, so it never names the agency, its people or the software.
+    if (fix && (DM_AI_NAMES_RE.test(fix) || /\bmadison\b/i.test(fix))) {
+      return reply.status(400).send({ error: "A correction cannot name the agency, its people or the software behind the replies.", reason: "names_agency" });
+    }
+    await prisma.dmAiDraft.update({ where: { id: d.id }, data: { rating: body.rating } });
+    if (!fix) {
+      await prisma.knowledgeFile.deleteMany({ where: { clientId, scope: KB_SCOPE, sourceUrl } });
+      return { rating: body.rating, taught: null };
+    }
+    const now = new Date();
+    // The AI's own note of what they asked, else the reply it is correcting. Never their message. The model is told to keep names
+    // and numbers out of its note; an email, a phone number or a handle that slipped in is taken out here, since every later chat reads this.
+    const asked = String(scrubKnowledge(d.note ?? "")).replace(/@[\w.]+/g, "[removed]").trim();
+    const when = asked ? `When they ask: ${asked}` : `When you would say: ${d.bubbles.join(" / ")}`;
+    const data = {
+      name: `Correction, ${now.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: env.BUSINESS_TIMEZONE })}`,
+      extractedText: `${when}\nSay: ${fix}`,
+      note: fix,
+      status: "ready",
+      fetchedAt: now,
+    };
+    await prisma.knowledgeFile.upsert({
+      where: { clientId_scope_sourceUrl: { clientId, scope: KB_SCOPE, sourceUrl } },
+      create: { clientId, kind: "correction", storageKey: "", scope: KB_SCOPE, sourceUrl, ...data },
+      update: data,
+    });
+    // How many corrections the AI reads now: when used is under saved, the oldest ones no longer fit.
+    return { rating: body.rating, taught: fix, corrections: correctionsOf(await responderDocs(clientId)) };
+  });
+
+  // -------------------------------------------------------------------------
+  // The knowledge base
+  // -------------------------------------------------------------------------
+
+  const kbSelect = { id: true, name: true, kind: true, status: true, note: true, fetchedAt: true, sourceUrl: true, storageKey: true, _count: { select: { pages: true } } } satisfies Prisma.KnowledgeFileSelect;
+  type KbRow = Prisma.KnowledgeFileGetPayload<{ select: typeof kbSelect }>;
+  /** One source as the screen lists it. Never its text: that is for the model, not for the list. */
+  const sourceView = (r: KbRow) => {
+    const link = /^https?:\/\//i.test(r.sourceUrl ?? "") ? r.sourceUrl!.replace(/^https?:\/\//i, "").replace(/\/$/, "") : null;
+    return {
+      id: r.id,
+      group: KB_GROUP[r.kind] ?? "Files",
+      kind: r.kind,
+      name: r.name,
+      meta: link && link !== r.name ? link : null,
+      status: r.status === "processing" ? "reading" : r.status,
+      note: r.note,
+      fetchedAt: r.fetchedAt?.toISOString() ?? null,
+      ...(r.kind === "site" ? { pages: r._count.pages } : {}),
+    };
+  };
+  /** A source of this brand's knowledge base, for a caller of the brand's own agency. */
+  const ownedSource = async (fileId: string, clientId: string, agencyId: string) => {
+    const client = await ownedClient(clientId, agencyId);
+    return client ? prisma.knowledgeFile.findFirst({ where: { id: fileId, clientId: client.id, scope: KB_SCOPE }, select: kbSelect }) : null;
+  };
+  /** The stored file of a dropped source. Links, corrections and study rows have none. */
+  const storedFile = (clientId: string, r: Pick<KbRow, "storageKey">) => (r.storageKey.startsWith(`${clientId}/knowledge/`) ? path.join(env.STORAGE_DIR, r.storageKey) : null);
+
+  app.get<{ Params: { id: string } }>("/clients/:id/dm/ai/knowledge", async (request, reply) => {
+    const client = await ownedClient(request.params.id, request.user.agencyId);
+    if (!client) return reply.status(404).send({ error: "client not found" });
+    const [rows, counts] = await Promise.all([
+      prisma.knowledgeFile.findMany({ where: kbTop(client.id), select: kbSelect, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 1000 }),
+      kbCounts(client.id),
+    ]);
+    return { sources: rows.map(sourceView), counts };
+  });
+
+  /**
+   * Dropped files: 1 to 10 a call, 25 MB each, only the types in
+   * KB_FILE_KINDS. Each becomes a row the worker reads (the "knowledge"
+   * queue). One refused file refuses the call, and nothing of it is kept.
+   */
+  app.post<{ Params: { id: string } }>("/clients/:id/dm/ai/knowledge/files", async (request, reply) => {
+    const client = await ownedClient(request.params.id, request.user.agencyId);
+    if (!client) return reply.status(404).send({ error: "client not found" });
+    if (!request.isMultipart()) return reply.status(400).send({ error: "no file uploaded" });
+    const made: Array<{ id: string; storageKey: string }> = [];
+    let problem: { status: number; error: string } | null = null;
+    try {
+      for await (const part of request.files({ limits: { fileSize: KB_FILE_MAX + 1, files: KB_FILES_MAX } })) {
+        const ext = path.extname(part.filename ?? "").toLowerCase();
+        const kind = KB_FILE_KINDS[ext];
+        if (!kind) {
+          part.file.resume();
+          problem = { status: 400, error: "The knowledge base takes PDF, text, CSV, JSON, Markdown, HTML, PNG and JPG files." };
+          break;
+        }
+        // The name is shown, and stands over the file's text in front of the model: one plain line, no path.
+        const name = (path.basename(part.filename ?? "").replace(/[\u0000-\u001f"\\/<>]/g, "").trim() || `file${ext}`).slice(0, 200);
+        const row = await prisma.knowledgeFile.create({ data: { clientId: client.id, name, kind, storageKey: "pending", status: "processing", scope: KB_SCOPE } });
+        // Stored under the row's id: nothing of the name they sent is in the path.
+        const storageKey = `${client.id}/knowledge/${row.id}${ext}`;
+        made.push({ id: row.id, storageKey });
+        await fs.mkdir(path.join(env.STORAGE_DIR, client.id, "knowledge"), { recursive: true });
+        await pipeline(part.file, createWriteStream(path.join(env.STORAGE_DIR, storageKey)));
+        const { size } = await fs.stat(path.join(env.STORAGE_DIR, storageKey));
+        if (part.file.truncated || size > KB_FILE_MAX || !size) {
+          problem = size ? { status: 413, error: "Each file can be up to 25 MB." } : { status: 400, error: `${name} is empty.` };
+          break;
+        }
+        await prisma.knowledgeFile.update({ where: { id: row.id }, data: { storageKey } });
+      }
+    } catch (err) {
+      const tooMany = (err as { code?: string } | null)?.code === "FST_FILES_LIMIT";
+      const tooBig = (err as { code?: string } | null)?.code === "FST_REQ_FILE_TOO_LARGE";
+      if (!tooMany && !tooBig) request.log.error({ err }, "knowledge upload failed");
+      problem = tooMany
+        ? { status: 413, error: `Add up to ${KB_FILES_MAX} files at a time.` }
+        : tooBig
+          ? { status: 413, error: "Each file can be up to 25 MB." }
+          : { status: 500, error: "Something went wrong saving those files. Try again." };
+    }
+    if (!problem && !made.length) problem = { status: 400, error: "no file uploaded" };
+    if (problem) {
+      // Nothing half-made stays: a row on "Reading" with no job behind it would never move.
+      for (const m of made) {
+        await fs.rm(path.join(env.STORAGE_DIR, m.storageKey), { force: true });
+        await prisma.knowledgeFile.deleteMany({ where: { id: m.id } });
+      }
+      return reply.status(problem.status).send({ error: problem.error });
+    }
+    for (const m of made) await knowledgeQueue.enqueue("knowledge", { knowledgeFileId: m.id });
+    const rows = await prisma.knowledgeFile.findMany({ where: { id: { in: made.map((m) => m.id) } }, select: kbSelect, orderBy: [{ createdAt: "asc" }, { id: "asc" }] });
+    return reply.status(201).send({ files: rows.map(sourceView) });
+  });
+
+  /**
+   * A link: one page, or the whole site. A link someone typed is untrusted,
+   * so it is checked here (https, a public host after DNS, never a private
+   * site) and the worker checks again on every read. Only the row is made
+   * here: the worker reads it (job "responder-read").
+   */
+  app.post<{ Params: { id: string } }>("/clients/:id/dm/ai/knowledge/links", async (request, reply) => {
+    const body = linkSchema.parse(request.body ?? {});
+    const client = await ownedClient(request.params.id, request.user.agencyId);
+    if (!client) return reply.status(404).send({ error: "client not found" });
+    const link = await readableLink(body.url);
+    if ("problem" in link) return reply.status(400).send({ error: link.problem, reason: "bad_link" });
+    const sourceUrl = body.whole ? `${link.url.origin}/` : link.url.href;
+    const where = { clientId_scope_sourceUrl: { clientId: client.id, scope: KB_SCOPE, sourceUrl } };
+    // A page the whole-site read already holds stays under its site.
+    if ((await prisma.knowledgeFile.findUnique({ where, select: { parentId: true } }))?.parentId) {
+      return reply.status(409).send({ error: "That page is already read with its whole site.", reason: "already_read" });
+    }
+    // The same link again is the same row, read again. A page can become its whole site; a site row never turns into one page.
+    const again = { status: "processing", note: null, ...(body.whole ? { kind: "site" } : {}) };
+    const row = await prisma.knowledgeFile.upsert({
+      where,
+      create: { clientId: client.id, name: sourceUrl.replace(/^https:\/\//, "").replace(/\/$/, "").slice(0, 200), kind: body.whole ? "site" : "page", storageKey: "", scope: KB_SCOPE, sourceUrl, ...again },
+      update: again,
+      select: kbSelect,
+    });
+    await knowledgeQueue.enqueue("knowledge", { kind: "responder-read", knowledgeFileId: row.id }, { key: `responder-read:${row.id}` });
+    return reply.status(201).send({ source: sourceView(row) });
+  });
+
+  /** Read now: a link is read again by the site reader, a dropped file by the file reader. */
+  app.post<{ Params: { id: string; fileId: string } }>("/clients/:id/dm/ai/knowledge/:fileId/read", async (request, reply) => {
+    const row = await ownedSource(request.params.fileId, request.params.id, request.user.agencyId);
+    if (!row) return reply.status(404).send({ error: "source not found" });
+    const link = /^https:\/\//i.test(row.sourceUrl ?? "");
+    if (!link && !storedFile(request.params.id, row)) return reply.status(400).send({ error: "There is nothing to read again for this source." });
+    const fresh = await prisma.knowledgeFile.update({ where: { id: row.id }, data: { status: "processing", note: null }, select: kbSelect });
+    await knowledgeQueue.enqueue("knowledge", link ? { kind: "responder-read", knowledgeFileId: row.id } : { knowledgeFileId: row.id }, { key: `responder-read:${row.id}` });
+    return { source: sourceView(fresh) };
+  });
+
+  /** Use it: a file that disagreed with the website is used anyway, because a person looked at it. */
+  app.post<{ Params: { id: string; fileId: string } }>("/clients/:id/dm/ai/knowledge/:fileId/accept", async (request, reply) => {
+    const row = await ownedSource(request.params.fileId, request.params.id, request.user.agencyId);
+    if (!row) return reply.status(404).send({ error: "source not found" });
+    if (row.status === "ready") return { source: sourceView(row) };
+    if (row.status !== "review") return reply.status(409).send({ error: "Only a source that needs a look can be accepted." });
+    return { source: sourceView(await prisma.knowledgeFile.update({ where: { id: row.id }, data: { status: "ready" }, select: kbSelect })) };
+  });
+
+  /** Remove: the row, the pages read through it (the database removes them with it) and its stored file. A removed correction is forgotten. */
+  app.delete<{ Params: { id: string; fileId: string } }>("/clients/:id/dm/ai/knowledge/:fileId", async (request, reply) => {
+    const row = await ownedSource(request.params.fileId, request.params.id, request.user.agencyId);
+    if (!row) return reply.status(404).send({ error: "source not found" });
+    await prisma.knowledgeFile.delete({ where: { id: row.id } });
+    const file = storedFile(request.params.id, row);
+    if (file) await fs.rm(file, { force: true });
     return { ok: true };
   });
 

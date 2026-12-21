@@ -3,7 +3,9 @@
 // route, the Instagram connect (token stored encrypted), the 24h window, the
 // Zernio fallback for the old inbox, the media proxy and its refresh, and the
 // DM campaign post-scope check. F3: the Inbox list filters, the Zernio poll
-// throttle, the reply photo upload and the contacts bulk edit.
+// throttle, the reply photo upload and the contacts bulk edit. The AI
+// Responder in the Inbox: the label filter and counts, the label a person
+// picks, Lead details with the follow-up timeline, and the AI tag.
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 
@@ -102,11 +104,17 @@ fake("dmThread", {
   update: async ({ data }: Row) => (threadUpdates.push(data), { ...thread, ...data }),
   updateMany: async (q: Row) => (readAlls.push(q), { count: 3 }),
   // The Zernio sync asks for its mirror rows by externalId; the list asks without.
-  findMany: async (q: Row) => (q.where.externalId ? (syncHave ? [syncHave] : []) : (threadQueries.push(q.where), [])),
-  groupBy: async () => [],
+  findMany: async (q: Row) => (q.where.externalId ? (syncHave ? [syncHave] : []) : (threadQueries.push(q.where), listRows)),
+  // By status for the tabs, by aiLabel for the label chips.
+  groupBy: async (q: Row) => (q.by[0] === "aiLabel" ? (labelQueries.push(q.where), labelGroups) : []),
   count: async () => 0,
   upsert: async (q: Row) => (threadUpserts.push(q), {}),
+  findUniqueOrThrow: async () => thread,
 });
+// What the list finds, and the chats under each label (the AI Responder's section sets both).
+let listRows: Row[] = [];
+let labelGroups: Row[] = [];
+const labelQueries: Row[] = [];
 const threadUpserts: Row[] = [];
 let syncHave: Row | null = null;
 fake("dmMessage", {
@@ -149,9 +157,20 @@ fake("dmContactTag", {
   createMany: async (q: Row) => (bulkWrites.push({ op: "add", ...q }), { count: q.data.length }),
   deleteMany: async (q: Row) => (bulkWrites.push({ op: "remove", ...q }), { count: 1 }),
 });
-// AI replies (F5): off for these accounts (no row), no drafts.
-fake("dmAiSettings", { findUnique: async () => null });
-fake("dmAiDraft", { findFirst: async () => null, updateMany: async () => ({ count: 0 }) });
+// AI replies (F5): off for these accounts (no row) unless a case sets aiRow, no draft waiting. aiDrafts: what the AI
+// did in a chat (the AI Responder's section). aiKilled: the agency's kill switch row.
+let aiRow: Row | null = null;
+let aiKilled: Row | null = null;
+fake("dmAiSettings", { findUnique: async () => aiRow });
+fake("appSetting", { findUnique: async ({ where }: Row) => (where.agencyId_key.key === "dm_ai_kill" ? aiKilled : null) });
+let aiDrafts: Row[] = [];
+const draftQueries: Row[] = [];
+const draftUpdates: Row[] = [];
+fake("dmAiDraft", {
+  findFirst: async ({ where }: Row) => (draftQueries.push(where), null),
+  findMany: async ({ where }: Row) => aiDrafts.filter((d) => (where.threadId?.in ? where.threadId.in.includes(d.threadId) : d.threadId === where.threadId) && (!where.status || d.status === where.status) && (!where.sentHow || d.sentHow === where.sentHow)),
+  updateMany: async (q: Row) => (draftUpdates.push(q), { count: 0 }),
+});
 const threadQueries: Row[] = [];
 
 type Call = { url: string; method: string; auth: string; body: string };
@@ -781,6 +800,174 @@ syncHave = { ...syncHave, lastPreview: "something we sent earlier" };
 await call("GET", "/clients/c1/dm/threads?accountId=sa-fb", VIEWER);
 assert.equal(threadUpdates.at(-1)?.lastDirection, "in", "new words with unread are theirs, never You:");
 syncHave = null;
+
+// ---------------------------------------------------------------------------
+// 13. The AI Responder in the Inbox: the label filter and its counts, the label
+// a person picks, Lead details, and the AI tag on its own messages
+// ---------------------------------------------------------------------------
+
+const { dmAiFollowAt } = await import("@toreroflow/core");
+const { threadAiInfo } = await import("./service");
+const minsAgo = (m: number) => new Date(Date.now() - m * 60_000);
+const aiThread = (over: Row): Row => ({
+  ...nativeThread(minsAgo(60)),
+  contact: contactRow,
+  windowEndsAt: new Date(Date.now() + 23 * 3600_000),
+  aiLabel: null,
+  aiLabelLocked: false,
+  aiFacts: null,
+  aiOff: false,
+  aiHandoffAt: null,
+  aiHandoffReason: null,
+  aiAlertAt: null,
+  aiPausedUntil: null,
+  ...over,
+});
+const sentByAi = (over: Row): Row => ({ status: "sent", sentHow: "auto", kind: "reply", asked: false, bubbles: ["ok"], sendAt: null, sentAt: minsAgo(30), createdAt: minsAgo(30), ...over });
+
+// The list: ?label= filters, the first page counts the chats under each label, and each row says if the AI wrote last.
+listRows = [
+  aiThread({ id: "ta", aiLabel: "booking", lastDirection: "out", lastPreview: "Pick up or delivery?" }),
+  aiThread({ id: "tb", lastDirection: "out", lastPreview: "Sent by a person" }),
+  aiThread({ id: "tc", aiLabel: "spam", lastDirection: "in", lastPreview: "Pick up or delivery?" }),
+];
+labelGroups = [{ aiLabel: "booking", _count: { _all: 2 } }, { aiLabel: "spam", _count: { _all: 1 } }];
+aiDrafts = [
+  sentByAi({ threadId: "ta", bubbles: ["Got you", " Pick up or delivery? "] }),
+  sentByAi({ threadId: "tb", bubbles: ["An earlier reply of the AI"] }),
+  sentByAi({ threadId: "tc", bubbles: ["Pick up or delivery?"] }),
+];
+res = await call("GET", "/clients/c1/dm/threads?accountId=sa-ig&label=booking", VIEWER);
+assert.equal(res.statusCode, 200, res.body);
+assert.equal(threadQueries.at(-1)!.aiLabel, "booking", "?label= picks the chats with that label");
+assert.deepEqual(res.json().labelCounts, { booking: 2, spam: 1 });
+assert.deepEqual([labelQueries.at(-1)!.aiLabel, labelQueries.at(-1)!.dmAccount.socialAccountId.in], [{ not: null }, ["sa-ig"]], "counted over the same accounts, whatever label is picked");
+assert.deepEqual(
+  res.json().threads.map((t: Row) => [t.id, t.aiLabel, t.lastByAi]),
+  [["ta", "booking", true], ["tb", null, false], ["tc", "spam", false]],
+  "the AI wrote last only where the last line is its own newest reply, and never when they wrote last",
+);
+res = await call("GET", "/clients/c1/dm/threads?accountId=sa-ig&label=vip&cursor=ta", VIEWER);
+assert.equal(threadQueries.at(-1)!.aiLabel, undefined, "an unknown label is no filter");
+assert.equal(res.json().labelCounts, undefined, "the counts come with the first page only");
+listRows = [];
+labelGroups = [];
+
+// A label a person picks is locked, so the AI never changes it back.
+thread = aiThread({ id: "ta", aiLabel: "booking" });
+threadUpdates.length = 0;
+draftUpdates.length = 0;
+res = await call("PATCH", "/clients/c1/dm/threads/ta", OWNER, { aiLabel: "investor" });
+assert.equal(res.statusCode, 200, res.body);
+assert.deepEqual(threadUpdates, [{ aiLabel: "investor", aiLabelLocked: true }]);
+assert.equal((await call("PATCH", "/clients/c1/dm/threads/ta", OWNER, { aiLabel: "vip" })).statusCode, 400, "one of the eight labels");
+assert.equal((await call("PATCH", "/clients/c1/dm/threads/ta", OWNER, { aiLabelLocked: false })).statusCode, 400, "the lock is not a field to send");
+assert.equal((await call("PATCH", "/clients/c1/dm/threads/ta", VIEWER, { aiLabel: "spam" })).statusCode, 403);
+assert.equal((await call("PATCH", "/clients/c1/dm/threads/nope", OWNER, { aiLabel: "spam" })).statusCode, 404);
+assert.equal(threadUpdates.length, 1, "nothing else was written");
+// A label the AI does not answer under: what it already had waiting to go out in that chat is dropped with it.
+assert.deepEqual(draftUpdates, [], "a label it does answer under drops nothing");
+for (const quiet of ["pitch", "personal", "spam"]) {
+  draftUpdates.length = 0;
+  assert.equal((await call("PATCH", "/clients/c1/dm/threads/ta", OWNER, { aiLabel: quiet })).statusCode, 200);
+  assert.deepEqual(draftUpdates, [{ where: { threadId: "ta", status: "queued" }, data: { status: "discarded", sendAt: null, reason: "Labeled as a chat the AI does not answer" } }], `${quiet}: the queued rows of the chat are dropped`);
+}
+draftUpdates.length = 0;
+
+// One chat: Lead details, the follow-up timeline, and the AI tag on the messages the AI sent.
+const askedAt = minsAgo(30);
+const follow1At = minsAgo(25);
+thread = aiThread({ id: "tA", aiLabel: "booking", aiLabelLocked: true, aiFacts: { car: "Urus", dates: "2 days", area: "", age: "", insurance: "" }, lastDirection: "out" });
+const said = (mid: string, direction: string, text: string, sentAt: Date, sentByUserId: string | null = null) =>
+  messages.push({ id: mid, threadId: "tA", externalId: `mid.${mid}`, direction, text, attachments: null, replyToExternalId: null, reactions: null, unsentAt: null, editedAt: null, transcript: null, status: "sent", error: null, sentAt, sentByUserId });
+said("a0", "in", "still need it", minsAgo(61));
+said("a1", "in", "need the urus for 2 days", minsAgo(60));
+said("a2", "out", "Pick up or delivery?", askedAt);
+said("a3", "out", "Pick up or delivery?", minsAgo(29), "u1");
+said("a4", "out", "still need it", follow1At);
+const askRow = sentByAi({ threadId: "tA", asked: true, bubbles: ["Pick up or delivery?"], sentAt: askedAt, createdAt: minsAgo(31) });
+const follow1Row = sentByAi({ threadId: "tA", kind: "follow1", bubbles: ["still need it"], sentAt: follow1At, createdAt: follow1At });
+aiDrafts = [follow1Row, askRow];
+draftQueries.length = 0;
+// The account answers on its own here: the steps still to come are promised.
+aiRow = { enabled: true, mode: "autopilot" };
+res = await call("GET", "/clients/c1/dm/threads/tA", VIEWER);
+assert.equal(res.statusCode, 200, res.body);
+assert.deepEqual(res.json().messages.map((m: Row) => m.ai ?? null), [null, null, "reply", null, "follow1"], "the AI's own messages carry its tag: not theirs, not one a person sent with the same words");
+const follow2At = dmAiFollowAt(2, askedAt, follow1At, thread.lastInboundAt, thread.windowEndsAt)!;
+const follow3At = dmAiFollowAt(3, askedAt, follow2At, thread.lastInboundAt, thread.windowEndsAt)!;
+const lead = res.json().thread.ai;
+assert.deepEqual(
+  { label: lead.label, locked: lead.locked, facts: lead.facts, followUps: lead.followUps, handoff: lead.handoff, texted: lead.texted, events: lead.events },
+  {
+    label: "booking",
+    locked: true,
+    facts: { car: "Urus", dates: "2 days", area: "", age: "", insurance: "" },
+    followUps: [
+      { step: 1, at: follow1At.toISOString(), state: "sent" },
+      { step: 2, at: follow2At.toISOString(), state: "scheduled" },
+      { step: 3, at: follow3At.toISOString(), state: "scheduled" },
+    ],
+    handoff: null,
+    texted: null,
+    events: [{ at: follow1At.toISOString(), text: "No reply for 5 minutes. Follow-up 1 of 3" }],
+  },
+);
+assert.equal(follow2At.getTime(), follow1At.getTime() + 10 * 60_000, "follow-up 2 is 10 minutes after follow-up 1");
+assert.equal(lead.off, false, "the chat's own switch is still there");
+// The composer only ever holds a reply or a holding line (C21): a follow-up or a thanks is never a draft there.
+assert.deepEqual(draftQueries.find((w) => w.OR)!.kind, { in: ["reply", "handoff"] });
+
+// Nothing is promised that the gates would stop: where the AI does not send on its own (the account is off or
+// on drafts, the kill switch is on, the chat is done, the person is a friend), only what went out is listed.
+const leadSteps = async () => (await call("GET", "/clients/c1/dm/threads/tA", VIEWER)).json().thread.ai.followUps.map((f: Row) => `${f.step} ${f.state}`);
+assert.deepEqual(await leadSteps(), ["1 sent", "2 scheduled", "3 scheduled"]);
+const notSending: Array<[string, () => void, () => void]> = [
+  ["the AI is off for the account", () => void (aiRow = { enabled: false, mode: "autopilot" }), () => void (aiRow = { enabled: true, mode: "autopilot" })],
+  ["the account writes drafts only", () => void (aiRow = { enabled: true, mode: "drafts" }), () => void (aiRow = { enabled: true, mode: "autopilot" })],
+  ["the kill switch is on", () => void (aiKilled = { id: "kill" }), () => void (aiKilled = null)],
+  ["the chat is done", () => void (thread.status = "done"), () => void (thread.status = "open")],
+  ["the person is a friend", () => void (thread.contact = { ...thread.contact, tags: [{ tag: { id: "tg-f", name: "Friend", color: null } }] }), () => void (thread.contact = contactRow)],
+];
+for (const [why, set, undo] of notSending) {
+  set();
+  assert.deepEqual(await leadSteps(), ["1 sent"], `${why}: no step is promised`);
+  undo();
+}
+// Why a chat was handed off reads in words: the code in front of it is for the text to the owner.
+Object.assign(thread, { aiHandoffAt: minsAgo(5), aiHandoffReason: "deal: Asked for a lower price" });
+assert.equal((await call("GET", "/clients/c1/dm/threads/tA", VIEWER)).json().thread.ai.handoffReason, "Asked for a lower price");
+Object.assign(thread, { aiHandoffAt: null, aiHandoffReason: null });
+aiRow = null;
+
+// The timeline, case by case (the pure function behind it).
+const base = aiThread({ id: "tA", aiLabel: "booking" });
+const steps = (t: Row, rows: Row[]) => threadAiInfo(t as never, rows as never, true).followUps.map((f) => `${f.step} ${f.state}`);
+assert.deepEqual(steps(base, [askRow]), ["1 scheduled", "2 scheduled", "3 scheduled"], "nothing sent yet: all three, worked out from the question");
+assert.deepEqual(steps(base, [sentByAi({ asked: false, sentAt: askedAt })]), [], "no question, no follow-ups");
+assert.deepEqual(steps({ ...base, lastInboundAt: minsAgo(5) }, [follow1Row, askRow]), [], "they wrote back: the follow-ups are over");
+assert.deepEqual(steps(base, [sentByAi({ kind: "follow1", status: "discarded", sentAt: null, createdAt: follow1At }), askRow]), [], "a follow-up that was dropped ends the chain");
+const queuedAt = new Date(Date.now() + 60_000);
+assert.deepEqual(threadAiInfo(base as never, [sentByAi({ kind: "follow1", status: "queued", sentAt: null, sendAt: queuedAt, createdAt: minsAgo(1) }), askRow] as never, true).followUps[0], { step: 1, at: queuedAt.toISOString(), state: "scheduled" }, "a queued one goes out at its own time");
+for (const [stopped, why] of [
+  [{ aiOff: true }, "the AI is off in this chat"],
+  [{ pausedAt: new Date() }, "the chat is paused"],
+  [{ aiHandoffAt: minsAgo(5) }, "a person took over"],
+  [{ aiPausedUntil: new Date(Date.now() + 3600_000) }, "the team just replied"],
+  [{ aiLabel: "spam" }, "a label the AI does not answer"],
+  [{ aiLabel: "quiet" }, "a chat that went quiet"],
+  [{ windowEndsAt: null }, "the reply window is not known"],
+] as Array<[Row, string]>) {
+  assert.deepEqual(steps({ ...base, ...stopped }, [follow1Row, askRow]), ["1 sent"], `${why}: what went out stays, nothing more is promised`);
+}
+// A handoff: its code, when the owner was texted, and both as lines for between the bubbles, oldest first.
+const handedOff = threadAiInfo({ ...base, aiHandoffAt: minsAgo(5), aiHandoffReason: "deal: Asked for a lower price", aiAlertAt: minsAgo(4) } as never, [follow1Row, askRow] as never, true);
+assert.equal(handedOff.handoff, "deal");
+assert.ok(handedOff.texted, "when the owner was texted");
+assert.deepEqual(handedOff.events.map((e) => e.text), ["No reply for 5 minutes. Follow-up 1 of 3", "Handed to your team: Asked for a lower price", "The owner got a text about this chat"]);
+assert.equal(threadAiInfo({ ...base, aiHandoffAt: minsAgo(5), aiHandoffReason: "Asked about price" } as never, [], true).handoff, null, "an older row with no code");
+assert.equal(threadAiInfo({ ...base, aiHandoffAt: minsAgo(5), aiHandoffReason: "Asked about price" } as never, [], true).events[0]!.text, "Handed to your team: Asked about price");
+aiDrafts = [];
 
 await app.close();
 console.log("dm.check: all checks passed");

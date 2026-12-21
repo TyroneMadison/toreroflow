@@ -4,14 +4,17 @@ import {
   DM_AI_FACTS,
   DM_AI_TOPIC_INFO,
   DM_AI_UNREADABLE,
+  dmAiDeniesBot,
   dmAiGuard,
   dmAiHandoffMatch,
   dmAiNoAnswer,
   dmAiOptOut,
+  dmAiOptOutIn,
   dmAiPrompt,
   dmAiTranscript,
   readDmAiDecision,
   readDmAiQuote,
+  type DmAiCar,
   type DmAiChannel,
   type DmAiDecision,
   type DmAiFacts,
@@ -327,6 +330,25 @@ export function knowledgeBlock(results: DmKnowledgeResult[]): string {
     .join("\n\n");
 }
 
+/** The live fleet as the price check reads it: each car's own daily rate and deposit (dmAiGuard's cars). */
+export const knowledgeCars = (results: DmKnowledgeResult[]): DmAiCar[] =>
+  results
+    .flatMap((r) => (r.ok && Array.isArray(obj(r.data).cars) ? (obj(r.data).cars as unknown[]) : []))
+    .map(obj)
+    .filter((c) => typeof c.name === "string" && typeof c.slug === "string" && typeof c.dailyRate === "number")
+    .map((c) => ({ name: c.name as string, slug: c.slug as string, rate: c.dailyRate as number, deposit: typeof c.deposit === "number" ? c.deposit : null }));
+
+/** Every promo code the live sources hold: the values under a key named code. */
+function promoCodes(results: DmKnowledgeResult[]): string[] {
+  const found = new Set<string>();
+  const walk = (v: unknown): void => {
+    if (Array.isArray(v)) v.forEach(walk);
+    else if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) typeof x === "string" && /^code$/i.test(k) && x.trim().length >= 4 ? found.add(x.trim()) : walk(x);
+  };
+  for (const r of results) if (r.ok && r.kind === "promos") walk(r.data);
+  return [...found];
+}
+
 const norm = (u: string) => u.replace(/[.,!?]+$/, "").replace(/\/+$/, "").toLowerCase();
 
 /** Every https link inside the read sources: the only links a reply may carry besides the account's own. Never the source API URLs. */
@@ -482,13 +504,53 @@ export async function fetchDmQuote(
 // ---------------------------------------------------------------------------
 
 export const DM_AI_OPT_OUT_WHY = "They asked not to be messaged";
-/** Names no message may hold: the agency and its people, and the software and the model behind the replies. */
-export const DM_AI_NAMES_RE = /\b(tyrone|torerone|toreroflow|claude|anthropic|sonnet|(?:chat ?)?gpt[\w-]*|open ?ai|zernio|manychat|system prompt)\b/i;
-/** A message names the agency, its people or the software, the brand's own contact email aside. */
-const namesAgency = (bubbles: string[], email: string | null): boolean => {
-  const text = bubbles.join("\n");
-  return DM_AI_NAMES_RE.test(email ? text.split(email).join(" ") : text);
+/**
+ * Names no message may hold: the agency and its people, and the software and
+ * the model behind the replies. The agency's own names count joined to other
+ * letters too (a handle, a possessive, an email), the surname only as a word.
+ */
+export const DM_AI_NAMES_RE =
+  /(?<![a-z])(?:tyrone|torerone|toreroflow|anthropic|zernio|manychat)|(?<![a-z])madison(?![a-z])|\b(?:claude|sonnet|(?:chat ?)?gpt[\w-]*|open ?ai|system prompt)\b/i;
+/**
+ * A message names the agency, its people or the software, the brand's own
+ * contact email aside. A customer whose own name holds the surname may be
+ * greeted by it.
+ */
+const namesAgency = (bubbles: string[], email: string | null, name?: string | null): boolean => {
+  let text = bubbles.join("\n");
+  if (email) text = text.split(email).join(" ");
+  if (/madison/i.test(name ?? "")) text = text.replace(/madison/gi, " ");
+  return DM_AI_NAMES_RE.test(text);
 };
+
+/** Words that send a reader to the guides: the articles source goes into the prompt only when one of them was written. */
+const ARTICLES_TOPIC = /\b(guides?|articles?|blog|tips?|recommend\w*|things to do|what to do|where (?:to|should|can)|itinerar\w+|restaurants?|beach(?:es)?|nightlife|events?|visit\w*|road ?trips?|routes?|scenic)\b/i;
+/** The sources that are read into the prompt only on their own topic. Every other kind goes into every prompt. */
+const ON_TOPIC: Partial<Record<DmAiSourceKind, RegExp | null>> = {
+  yachts: DM_AI_SOURCE_INFO.yachts.topic,
+  chauffeur: DM_AI_SOURCE_INFO.chauffeur.topic,
+  hotels: DM_AI_SOURCE_INFO.hotels.topic,
+  articles: ARTICLES_TOPIC,
+};
+// "742 Evergreen Terrace", a licence or a policy number: what a person types about themselves and no stored line needs.
+const STREET_RE = /\b\d{1,6}\s(?:[\p{L}.']+\s){1,3}(?:st|street|ave|avenue|rd|road|blvd|boulevard|dr|drive|ln|lane|ct|court|ter|terrace|cir|circle|hwy|highway|pkwy|parkway)\b\.?/giu;
+const DOC_NUMBER_RE = /\b[A-Z]{0,2}\d[\d-]{6,}\d\b/gi;
+/**
+ * A line the model wrote about the person, as it is stored: no email, phone
+ * number, handle, street address, document number or display name in it. The
+ * note, the reason and the facts are kept for the team, and the facts go back
+ * into the chat's later prompts (C14).
+ */
+// ponytail: patterns, so a name the person typed inside a message can stay. The prompt rule on these fields is the other half.
+function tidyStored(s: string, name: string | null): string {
+  let t = String(scrubKnowledge(s))
+    .replace(/@[\w.]+/g, "")
+    .replace(STREET_RE, (m) => (/^\d+\s\p{Lu}/u.test(m) ? "[removed]" : m))
+    .replace(DOC_NUMBER_RE, (m) => (/^\d{4}-\d{2}-\d{2}$/.test(m) ? m : "[removed]"));
+  const who = name?.trim() ?? "";
+  if (who.length >= 3) t = t.replace(new RegExp(`(?<![\\p{L}\\d])${who.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\d])`, "giu"), "");
+  return t.replace(/\s+/g, " ").trim();
+}
 
 /** What starts a turn: their message, or a follow-up to a question they did not answer. */
 export type DmAiEvent = "message" | "follow1" | "follow2" | "follow3";
@@ -530,15 +592,22 @@ export interface DmAiTurnInput<W extends { text: string; refused: boolean }> {
   write: (prompt: DmAiPrompt, apiKey?: string) => Promise<W>;
   /** Whether the chat still needs the automated-assistant line. Asked only for a reply. */
   needsDisclosure: () => boolean | Promise<boolean>;
+  /** False for a chat that is not a native Instagram chat: a no-reply label silences native chats only. Not said: silence. */
+  native?: boolean;
   fetchImpl?: typeof fetch;
 }
 
 export type DmAiTurn<W> =
-  | { step: "optout"; reason: string; sources: DmKnowledgeResult[] }
-  | { step: "model"; decision: DmAiDecision; written: W; sources: DmKnowledgeResult[] };
+  /** written: the model's call, when it was the model that read the request to stop (its usage is still spent). */
+  | { step: "optout"; reason: string; sources: DmKnowledgeResult[]; written?: W }
+  /** rule: one of the team's handoff rules decided the handoff, not the model. */
+  | { step: "model"; decision: DmAiDecision; written: W; sources: DmKnowledgeResult[]; rule: boolean };
 
 /**
- * One turn: an opt-out stops it before the model. Everything else goes
+ * One turn: an opt-out stops it before the model, read in everything they
+ * wrote since our last message, and the model's own "opt_out" code (a request
+ * to stop in other words or another language) stops it the same way after
+ * it. Everything else goes
  * through the model, so it picks the label and writes any holding line in the
  * account's style and their language: a handoff rule, a photo, a voice note
  * that could not be read and a live source that is down only force the
@@ -549,8 +618,10 @@ export type DmAiTurn<W> =
  */
 export async function dmAiTurn<W extends { text: string; refused: boolean }>(i: DmAiTurnInput<W>): Promise<DmAiTurn<W>> {
   // A follow-up answers no new message: their old one is not matched against the rules again.
-  const text = i.event && i.event !== "message" ? null : i.text;
-  if (i.rules && dmAiOptOut(text)) return { step: "optout", reason: DM_AI_OPT_OUT_WHY, sources: [] };
+  const follow = !!i.event && i.event !== "message";
+  const text = follow ? null : i.text;
+  // Not only their newest message: "STOP" followed by "seriously", a reason or a photo still stops.
+  if (i.rules && (dmAiOptOut(text) || (!follow && dmAiOptOutIn(i.lines)))) return { step: "optout", reason: DM_AI_OPT_OUT_WHY, sources: [] };
   const read = async () => (await fetchDmKnowledge(i.clientId, i.brand, { now: i.now, fetchImpl: i.fetchImpl })).results;
   let sources = await read();
   let gap = knowledgeGap(text, sources);
@@ -576,22 +647,33 @@ export async function dmAiTurn<W extends { text: string; refused: boolean }>(i: 
   const hint = force ? `${force.why}. A person takes over this chat: choose "handoff".` : i.event && i.event !== "message" ? FOLLOW_HINT[i.event] : "";
   const links = knowledgeLinks(sources);
   const docs = i.knowledge ?? [];
-  const theirs = i.lines.filter((l) => l.direction === "in" && l.text).slice(-3).map((l) => l.text);
+  const inbound = i.lines.filter((l) => l.direction === "in" && l.text).map((l) => l.text);
+  const theirs = inbound.slice(-3);
+  // The fleet, the promo codes, the tolls and the pages go into every prompt. Yachts, chauffeur, hotels and the
+  // guides only when their topic is in what they wrote lately or in what the chat already knows: most chats
+  // never touch them, and they are most of the uncached part of a call.
+  // ponytail: the topic words are English. A chat in another language about a yacht gets no yacht source and hands off: add the words when one shows up.
+  const lately = [...inbound.slice(-5), ...Object.values(i.facts ?? {})].join(" ");
+  const shown = sources.filter((r) => !(r.kind in ON_TOPIC) || !!ON_TOPIC[r.kind]?.test(lately));
   const priced = i.label === "booking" || DM_AI_TOPIC_INFO.price.re.test(theirs.join(" "));
   // An age is two digits, which the picker drops ("Im 19 can I rent"): name the topic, so the website's age rule is picked.
   const aged = /\b(?:1[6-9]|2[0-4])\b|\b(?:age|old)\b/i.test(theirs.join(" "));
   const picked = pickKnowledge([...theirs, ...Object.values(i.facts ?? {}), priced ? "discount days deposit miles delivery fee" : "", aged ? "age underage" : ""].join(" "), docs);
   const pinned = pinKnowledge(docs);
-  const block = knowledgeBlock(sources);
+  const block = knowledgeBlock(shown);
   const prompt = dmAiPrompt({
     brand: i.brandName,
     handle: i.handle,
     channel: i.channel,
     settings: i.settings,
     disclose: i.brand.disclose,
-    k: { now: i.now, timeZone: i.timeZone, block, failed: sources.filter((r) => !r.ok).map((r) => r.label), contactEmail: i.brand.contactEmail, links },
+    // The prompt lists the links of the sources it shows. The cleaner (below) still lets every source's link through.
+    k: { now: i.now, timeZone: i.timeZone, block, failed: shown.filter((r) => !r.ok).map((r) => r.label), contactEmail: i.brand.contactEmail, links: knowledgeLinks(shown) },
     pinned,
-    picked: picked.map((c) => `[${c.title}]\n${c.text}`).join("\n\n"),
+    // Every line under a chunk's title is indented: a page, a file or a video that writes "THIS CHAT" or
+    // "About this turn:" on a line of its own cannot end its section and pass for the lines this code writes.
+    // Those start at the margin, where a chunk only ever has its "[title".
+    picked: picked.map((c) => `[${c.title}]\n${c.text}`.replace(/\r\n?|[\n\u2028\u2029]/g, "\n  ")).join("\n\n"),
     label: i.label,
     labelLocked: i.labelLocked,
     facts: i.facts,
@@ -603,10 +685,18 @@ export async function dmAiTurn<W extends { text: string; refused: boolean }>(i: 
     throw force ? Object.assign(e instanceof Error ? e : new Error(String(e)), { forced: force }) : e;
   });
   let decision = written.refused ? dmAiNoAnswer("The AI declined to answer this chat", i.stage) : readDmAiDecision(written.text, i.settings, links);
+  // The model read a request to stop messaging, in words or a language the pattern does not hold: the same stop
+  // as a pattern match, so nothing is sent and nobody is alerted. A person's own request for a draft gets silence.
+  if (decision.handoff === "opt_out") {
+    if (i.rules) return { step: "optout", reason: DM_AI_OPT_OUT_WHY, sources, written };
+    decision = { ...decision, reason: DM_AI_OPT_OUT_WHY };
+  }
   const year = i.now.getUTCFullYear();
   decision = dmAiGuard(decision, {
     force,
     locked: i.labelLocked ? i.label : null,
+    native: i.native,
+    cars: knowledgeCars(sources),
     quote: decision.quote.slug ? await fetchDmQuote(i.brand, decision.quote, { now: i.now, fetchImpl: i.fetchImpl }) : null,
     // Never their own lines, never a video transcript: a number they typed or the owner said on camera is not a price.
     allowed: [
@@ -622,15 +712,33 @@ export async function dmAiTurn<W extends { text: string; refused: boolean }>(i: 
       ...i.lines.filter((l) => l.direction === "out").map((l) => l.text),
     ],
   });
-  if (decision.bubbles.length && namesAgency(decision.bubbles, i.brand.contactEmail)) {
-    decision = { ...dmAiNoAnswer("The reply named the agency or the software behind it", decision.stage), label: decision.label, facts: decision.facts, note: decision.note };
-  }
-  // What earlier turns learned stays unless this one learned better. The note is kept for the team and can
-  // become a correction in every later prompt, so no email, phone number or handle stays in it (C14).
-  const note = String(scrubKnowledge(decision.note)).replace(/@[\w.]+/g, "").replace(/\s+/g, " ").trim();
-  decision = { ...decision, note, facts: Object.fromEntries(DM_AI_FACTS.map((f) => [f, decision.facts[f] || i.facts?.[f] || ""])) as DmAiFacts };
+  // Whatever the model was told, these never go out: the whole reply is held back and a person takes the chat.
+  const stop = (why: string): void => {
+    decision = { ...dmAiNoAnswer(why, decision.stage), label: decision.label, facts: decision.facts, note: decision.note };
+  };
+  // A promo code goes out only when they asked about deals, or when we gave it to them before: its message is dropped.
+  const codes = promoCodes(sources).filter((c) => !i.lines.some((l) => l.direction === "out" && l.text?.includes(c)));
+  const said = decision.bubbles;
+  const unasked = DM_AI_SOURCE_INFO.promos.topic?.test(inbound.slice(-5).join(" ")) ? [] : said.filter((b) => codes.some((c) => b.includes(c)));
+  if (unasked.length === said.length && said.length) stop("The reply offered a promo code they did not ask for");
+  else if (unasked.length) decision = { ...decision, bubbles: said.filter((b) => !unasked.includes(b)), asked: decision.asked && !unasked.includes(said[said.length - 1]!) };
+  const mine = (i.brand.contactEmail ?? "").toLowerCase();
+  if (!decision.bubbles.length) {
+    // Nothing goes out, so there is nothing to stop.
+  } else if (namesAgency(decision.bubbles, i.brand.contactEmail, i.name)) stop("The reply named the agency or the software behind it");
+  else if (decision.bubbles.some((b) => (b.match(EMAIL_RE) ?? []).some((e) => e.toLowerCase() !== mine))) stop("The reply held an email address that is not the brand's own");
+  else if (dmAiDeniesBot(decision.bubbles, fresh.filter((l) => l.direction === "in").map((l) => l.text))) stop("The reply denied being automated");
+  // What earlier turns learned stays unless this one learned better. The note, the reason and the facts are kept
+  // for the team, the note can become a correction in every later prompt and the facts go back into this chat's
+  // prompts, so no email, phone number, handle, street address or document number stays in any of them (C14).
+  decision = {
+    ...decision,
+    note: tidyStored(decision.note, i.name),
+    reason: tidyStored(decision.reason, i.name),
+    facts: Object.fromEntries(DM_AI_FACTS.map((f) => [f, tidyStored(decision.facts[f], null) || i.facts?.[f] || ""])) as DmAiFacts,
+  };
   if (decision.action === "reply" && i.brand.disclose && (await i.needsDisclosure())) {
     decision = { ...decision, bubbles: [dmAiDisclosureText(i.brandName, i.brand.discloseText), ...decision.bubbles] };
   }
-  return { step: "model", decision, written, sources };
+  return { step: "model", decision, written, sources, rule: !!rule && force?.why === rule.why };
 }

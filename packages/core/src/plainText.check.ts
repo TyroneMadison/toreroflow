@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { hasMachineTells, toPlainText } from "./plainText";
+import { hasMachineTells, htmlToText, toPlainText } from "./plainText";
 
 /**
  * Runnable check: `pnpm --filter @toreroflow/core test`.
@@ -66,5 +66,33 @@ for (const s of clean) {
   assert.equal(hasMachineTells(s), false, `should not be flagged: ${s}`);
   assert.equal(toPlainText(s), s, `should be unchanged: ${s}`);
 }
+
+// htmlToText: a web page as the words a person reads on it.
+const page = [
+  "<!doctype html><html><head><title>Cars</title><style>.x{color:red}</style></head>",
+  "<body><!-- a comment --><script>var hidden = 1;</script>",
+  "<nav><a href='/fleet'>Fleet</a></nav>",
+  "<h1>Luxury &amp; exotic rentals</h1>",
+  "<p>Pick up in   West&nbsp;Palm Beach.<br>We deliver &#36;free&#x21;</p>",
+  "<ul><li>Daily rentals</li><li>21 &lt; age</li></ul>",
+  "<noscript>Turn on scripts</noscript></body></html>",
+].join("\r\n");
+assert.equal(
+  htmlToText(page),
+  "Fleet\n\nLuxury & exotic rentals\n\nPick up in West Palm Beach.\nWe deliver $free!\n\nDaily rentals\n21 < age",
+  "no script, style, head or comment, a blank line between blocks, one line for each list item, entities read once",
+);
+assert.equal(htmlToText("a &amp;lt; b"), "a &lt; b", "an entity is decoded once, never twice");
+assert.equal(htmlToText("x &bogus; y &#0; z"), "x &bogus; y z", "an unknown entity stays, a control code becomes a space");
+assert.equal(htmlToText("before <script>steal()"), "before", "a script that never closes is cut to the end");
+assert.equal(htmlToText("Rates <!-- never closed"), "Rates", "so is a comment that never closes");
+assert.equal(htmlToText("plain words, 2 < 3"), "plain words, 2 < 3", "text that is not HTML comes back as it is");
+// A hostile page cannot make it slow: a megabyte of unclosed tags is read in one pass.
+const started = Date.now();
+htmlToText("<".repeat(1_000_000));
+htmlToText("<!--".repeat(250_000));
+htmlToText("<svg ".repeat(200_000));
+htmlToText("<p <a ".repeat(150_000));
+assert.ok(Date.now() - started < 5000, `htmlToText is linear in the page (took ${Date.now() - started} ms)`);
 
 console.log("plainText: all checks passed");
