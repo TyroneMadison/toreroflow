@@ -2,15 +2,28 @@
 // delivery twice is one message, our own send and its echo are one row,
 // reactions, edits and unsends land on the message, the missed-DM sync only
 // adds what is missing, and token refresh re-encrypts or marks revoked.
+// AI Responder (A1): a message the owner typed in the Instagram app pauses the
+// AI in that chat and drops what it had waiting, our own sends coming back as
+// echoes never do (C18: known by the id of the message, never by its words),
+// an old message from the sync pauses nothing (C17), a contact first mirrored
+// through Zernio keeps its row (C30), and a message they took back takes the
+// reply that waited for it along and gives the message before it its turn back.
 import assert from "node:assert/strict";
 
 process.env.TOKEN_ENCRYPTION_KEY = Buffer.alloc(32, 9).toString("base64");
 
 const { decryptSecret, encryptSecret, getPrisma, Prisma, setDmNotify, DM_CHANNEL } = await import("@toreroflow/db");
-const { processWebhookEvent, refreshTokens, syncAccount } = await import("./dm");
+const { processWebhookEvent, refreshTokens, sentByAi, syncAccount, WROTE_AGAIN } = await import("./dm");
 
 type Row = Record<string, any>;
-const db = { accounts: [] as Row[], contacts: [] as Row[], threads: [] as Row[], messages: [] as Row[], events: [] as Row[], alerts: [] as Row[] };
+const db = { accounts: [] as Row[], contacts: [] as Row[], threads: [] as Row[], messages: [] as Row[], events: [] as Row[], alerts: [] as Row[], settings: [] as Row[], drafts: [] as Row[], runs: [] as Row[] };
+/** A Prisma where, as far as these fakes need it: equality, in, has, not, startsWith, gt, lt, OR. */
+const match = (row: Row, where: Row): boolean =>
+  Object.entries(where).every(([k, v]) => {
+    if (k === "OR") return (v as Row[]).some((w) => match(row, w));
+    if (v === null || typeof v !== "object" || v instanceof Date) return (row[k] ?? null) === v;
+    return Object.entries(v as Row).every(([op, y]) => (op === "in" ? y.includes(row[k]) : op === "has" ? (row[k] ?? []).includes(y) : op === "not" ? (row[k] ?? null) !== y : op === "startsWith" ? String(row[k] ?? "").startsWith(y) : op === "gt" ? row[k] != null && row[k] > y : op === "lt" ? row[k] != null && row[k] < y : true));
+  });
 let n = 0;
 const id = (p: string) => `${p}${++n}`;
 const dup = () => new Prisma.PrismaClientKnownRequestError("Unique constraint failed", { code: "P2002", clientVersion: "check" });
@@ -35,6 +48,15 @@ fake("dmContact", {
     return db.contacts.find((c) => c.dmAccountId === k.dmAccountId && c.externalId === k.externalId) ?? null;
   },
   findUniqueOrThrow: async (args: Row) => (await (prisma.dmContact as Row).findUnique(args))!,
+  // The contacts of an account that only have Zernio threads, by handle or by the name Zernio gave (C30).
+  findMany: async ({ where, take }: Row) =>
+    db.contacts
+      .filter((c) => {
+        const sources = db.threads.filter((t) => t.contactId === c.id).map((t) => t.source);
+        const name = where.OR[0].handle.equals.toLowerCase();
+        return c.dmAccountId === where.dmAccountId && sources.includes("zernio") && !sources.includes("native") && (c.handle ? c.handle.toLowerCase() === name : c.displayName === where.OR[1].displayName);
+      })
+      .slice(0, take),
   create: async ({ data }: Row) => {
     if (db.contacts.some((c) => c.dmAccountId === data.dmAccountId && c.externalId === data.externalId)) throw dup();
     const row = { id: id("ct"), lastSeenAt: null, ...data };
@@ -65,9 +87,10 @@ fake("dmMessage", {
     db.messages.push(row);
     return row;
   },
-  findFirst: async ({ where }: Row) =>
+  // Any message of theirs in a chat (their first ever), or with an order their newest one that is still there.
+  findFirst: async ({ where, orderBy }: Row) =>
     where.threadId
-      ? (db.messages.find((m) => m.threadId === where.threadId && m.direction === where.direction) ?? null)
+      ? ((orderBy ? [...db.messages].sort((a, b) => +b.sentAt - +a.sentAt) : db.messages).find((m) => m.threadId === where.threadId && m.direction === where.direction && (where.unsentAt !== null || !m.unsentAt)) ?? null)
       : (db.messages.find((m) => m.externalId === where.externalId && db.threads.find((t) => t.id === m.threadId)?.dmAccountId === where.thread.dmAccountId) ?? null),
   update: async ({ where, data }: Row) => apply(db.messages.find((m) => m.id === where.id)!, data),
 });
@@ -79,6 +102,21 @@ fake("client", { findUnique: async () => ({ agencyId: "A" }) });
 // No automations here (automations.check.ts covers them): every message passes through untouched.
 fake("dmAutomation", { findMany: async () => [], findFirst: async () => null });
 fake("systemAlert", { upsert: async ({ create }: Row) => (db.alerts.push(create), create) });
+fake("dmAiSettings", { findUnique: async ({ where }: Row) => db.settings.find((s) => s.dmAccountId === where.dmAccountId) ?? null });
+fake("dmAiDraft", {
+  findFirst: async ({ where }: Row) => db.drafts.find((d) => match(d, where)) ?? null,
+  updateMany: async ({ where, data }: Row) => {
+    const hit = db.drafts.filter((d) => match(d, where));
+    hit.forEach((d) => apply(d, data));
+    return { count: hit.length };
+  },
+  deleteMany: async ({ where }: Row) => {
+    const hit = db.drafts.filter((d) => match(d, where));
+    db.drafts = db.drafts.filter((d) => !hit.includes(d));
+    return { count: hit.length };
+  },
+});
+fake("dmAutomationRun", { findFirst: async ({ where }: Row) => db.runs.find((r) => match(r, where)) ?? null });
 
 let conversations: Row = { data: [] };
 let refreshAnswer: Row = { access_token: "IG-REFRESHED", expires_in: 5184000 };
@@ -88,6 +126,7 @@ globalThis.fetch = (async (input: string | URL) => {
   urls.push(url);
   const ok = (b: object, status = 200) => new Response(JSON.stringify(b), { status, headers: { "Content-Type": "application/json" } });
   if (url.includes("/999?fields=name,username,profile_pic")) return ok({ username: "jordan.sample", name: "Jordan", profile_pic: "https://scontent.cdninstagram.com/p.jpg" });
+  if (/\/77[78]\?fields=name,username,profile_pic/.test(url)) return ok({ username: url.includes("/777?") ? "casey.sample" : "robin.sample", name: "Sample Person" });
   if (url.includes("/me/conversations")) return ok(conversations);
   if (url.includes("refresh_access_token")) return ok(refreshAnswer, refreshAnswer.error ? 400 : 200);
   return ok({ error: { message: "not stubbed" } }, 500);
@@ -215,5 +254,135 @@ await refreshTokens();
 assert.equal(db.accounts[0]!.status, "revoked");
 assert.equal(db.alerts[0]!.kind, "dm_token");
 assert.match(db.alerts[0]!.message, /Reconnect/);
+
+// ---------------------------------------------------------------------------
+// AI Responder (A1): the owner's own reply from the Instagram app.
+// ---------------------------------------------------------------------------
+const ME2 = "17841400000000002";
+db.accounts.push({ id: "acc2", clientId: "c1", platform: "instagram", transport: "native", status: "active", externalId: ME2, username: "sample.rentals", accessTokenEnc: encryptSecret("IG-TOKEN"), lastSyncAt: null });
+db.settings.push({ dmAccountId: "acc2", enabled: true, mode: "autopilot", pauseOnTeamReply: true, resumeAfterHours: 12 });
+const NOW = Date.now();
+const HOUR = 3600_000;
+const theirs = (mid: string, text: string, at: number, from = "888") => ({ sender: { id: from }, recipient: { id: ME2 }, timestamp: at, message: { mid, text } });
+const echo = (mid: string, text: string, at: number, to = "888") => ({ sender: { id: ME2 }, recipient: { id: to }, timestamp: at, message: { mid, text, is_echo: true } });
+const draft = (patch: Row): Row => {
+  const d = { id: id("d"), threadId: t2.id, status: "queued", bubbles: [], sentAt: null, createdAt: new Date(NOW - 50_000), updatedAt: new Date(NOW - 50_000), ...patch };
+  db.drafts.push(d);
+  return d;
+};
+await deliver([theirs("mid.a1", "Is the car free Friday?", NOW - 60_000)], ME2);
+const t2 = db.threads.find((x) => x.dmAccountId === "acc2")!;
+assert.equal(t2.aiPausedUntil ?? null, null);
+
+// 9. A message typed in the Instagram app: the AI stays out for 12 hours, and what it had waiting from before it is dropped.
+const waiting = draft({});
+const later = draft({ createdAt: new Date(NOW + 5_000) });
+await deliver([echo("mid.p1", "Yes it is, call me", NOW - 30_000)], ME2);
+assert.equal(+t2.aiPausedUntil, NOW - 30_000 + 12 * HOUR, "12 hours from the owner's own message");
+assert.deepEqual([waiting.status, waiting.reason, waiting.sendAt], ["discarded", "The owner replied from his phone", null]);
+assert.equal(later.status, "queued", "a row made after his message is not his to cancel (C17)");
+
+// 10. Our own sends come back as echoes too, and never count as the owner.
+const own = async (mid: string, text: string, at = NOW - 20_000) => {
+  t2.aiPausedUntil = null;
+  await deliver([echo(mid, text, at)], ME2);
+  return t2.aiPausedUntil;
+};
+db.drafts.length = 0;
+// The AI's send has started (C18): whatever words Instagram gives back for it (it may not return them letter for letter).
+const sending = draft({ status: "sending", sentAt: new Date(NOW - 21_000), bubbles: ["Still want the Urus?"] });
+assert.equal(await own("mid.o1", "Still want the Urus\uFF1F"), null, "a draft being sent is the AI itself");
+// Sent a moment ago: the AI named the message the moment Instagram gave its id back (aiReplies.ts), so its echo
+// is known by that id, whenever it comes.
+Object.assign(sending, { status: "sent", sentAt: new Date(NOW - 10 * 60_000), updatedAt: new Date(NOW - 19_000), bubbles: ["Lemme check on that"] });
+sentByAi("mid.o2");
+assert.equal(await own("mid.o2", "Lemme check on that"), null, "a message the AI just sent is the AI itself");
+// By its id, never by its words: the owner typing the very words of an AI reply is the owner.
+assert.ok(await own("mid.o2b", "Lemme check on that"), "the same words from the owner's phone are the owner");
+assert.ok(await own("mid.o3", "Different words"), "other words in that chat are the owner");
+// Only the newest 500 ids are kept.
+sentByAi("mid.o3b");
+for (let i = 0; i < 500; i++) sentByAi(`mid.fill${i}`);
+assert.ok(await own("mid.o3b", "An id long forgotten"), "the list of ids does not grow without end");
+// A row that is leased but has not started to send (the look before a send): the owner wrote first.
+db.drafts.length = 0;
+draft({ status: "sending", sentAt: null, updatedAt: new Date(NOW - 20_000), bubbles: ["Hi there"] });
+assert.ok(await own("mid.o4", "I got this one"), "a leased row does not hide the owner");
+// An automation's message: by its message id, or a run for this person that sent, or is sending, in the same two minutes.
+db.drafts.length = 0;
+db.runs.push({ dmAccountId: "acc2", contactExternalId: "888", status: "sent", messageId: "mid.o5", sentAt: new Date(NOW - HOUR), updatedAt: new Date(NOW - HOUR) });
+assert.equal(await own("mid.o5", "Here is the guide"), null, "an automation's own message");
+db.runs[0]!.messageId = null;
+assert.ok(await own("mid.o6", "Hey"), "an old run does not hide the owner");
+Object.assign(db.runs[0]!, { sentAt: new Date(NOW - 20_500), updatedAt: new Date(NOW - 20_500) });
+assert.equal(await own("mid.o7", "Here is the link"), null, "an automation that just sent");
+Object.assign(db.runs[0]!, { status: "queued", sentAt: null, updatedAt: new Date(NOW - 20_500) });
+assert.equal(await own("mid.o8", "Here is the link"), null, "an automation whose send is under way");
+// A run that sent nothing (a comment no automation matched) is not the sender: the owner's reply still pauses the AI.
+Object.assign(db.runs[0]!, { status: "ignored", reason: "No keyword matched" });
+assert.ok(await own("mid.o9", "Saw your comment, I can do Friday"), "a comment nobody answered does not hide the owner");
+db.runs.length = 0;
+
+// 11. An old message the sync brings in pauses nothing, and a later pause is never shortened (C17).
+const kept = draft({ createdAt: new Date(NOW - 12 * HOUR) });
+assert.equal(await own("mid.old", "From last night", NOW - 13 * HOUR), null, "13 hours old: its 12 hours are over");
+assert.equal(kept.status, "queued", "and a row made after it stays");
+t2.aiPausedUntil = new Date(NOW + 20 * HOUR);
+await deliver([echo("mid.p2", "One more thing", NOW - 10_000)], ME2);
+assert.equal(+t2.aiPausedUntil, NOW + 20 * HOUR, "a pause that ends later stays");
+// 0 hours: until a person lets the AI back in.
+db.settings[0]!.resumeAfterHours = 0;
+assert.equal((await own("mid.p3", "Stay out", NOW - 9_000))!.getUTCFullYear(), 9999);
+db.settings[0]!.resumeAfterHours = 12;
+// "Pause when your team replies" off: no pause, but what waited is still dropped.
+db.settings[0]!.pauseOnTeamReply = false;
+db.drafts.length = 0;
+const waiting2 = draft({});
+assert.equal(await own("mid.p4", "Got it", NOW - 8_000), null);
+assert.equal(waiting2.status, "discarded");
+db.settings[0]!.pauseOnTeamReply = true;
+
+// 12. AI replies off for the account: nothing is paused and nothing is dropped.
+db.settings[0]!.enabled = false;
+const untouched = draft({});
+assert.equal(await own("mid.p5", "Hello", NOW - 7_000), null);
+assert.equal(untouched.status, "queued");
+db.settings[0]!.enabled = true;
+
+// 13. C30: someone first mirrored through Zernio keeps their row, so their tags, an AI off and a pause carry over,
+// and the chat becomes a native one.
+db.contacts.push({ id: "ct-z", dmAccountId: "acc2", externalId: "conv:z1", handle: null, displayName: "casey.sample", lastSeenAt: null });
+db.threads.push({ id: "th-z", dmAccountId: "acc2", contactId: "ct-z", source: "zernio", externalId: "z1", status: "open", unread: 0, lastMessageAt: null, lastInboundAt: null, readAt: null, aiOff: true });
+const contactsBefore = db.contacts.length;
+await deliver([theirs("mid.z1", "hey again", NOW - 5_000, "777")], ME2);
+assert.equal(db.contacts.length, contactsBefore, "no second row for the same person");
+assert.deepEqual([db.contacts.find((c) => c.id === "ct-z")!.externalId, db.contacts.find((c) => c.id === "ct-z")!.handle], ["777", "casey.sample"], "the mirrored row takes the IGSID");
+const tz = db.threads.find((x) => x.id === "th-z")!;
+assert.deepEqual([tz.source, tz.aiOff, db.messages.find((m) => m.externalId === "mid.z1")!.threadId], ["native", true, "th-z"], "the chat is native now and AI off carried over");
+// Two mirrored rows it could be: neither is taken, a new row is made.
+db.contacts.push({ id: "ct-r1", dmAccountId: "acc2", externalId: "conv:r1", handle: null, displayName: "robin.sample" }, { id: "ct-r2", dmAccountId: "acc2", externalId: "conv:r2", handle: null, displayName: "robin.sample" });
+db.threads.push({ id: "th-r1", dmAccountId: "acc2", contactId: "ct-r1", source: "zernio" }, { id: "th-r2", dmAccountId: "acc2", contactId: "ct-r2", source: "zernio" });
+await deliver([theirs("mid.r1", "hello", NOW - 4_000, "778")], ME2);
+assert.deepEqual([db.contacts.find((c) => c.id === "ct-r1")!.externalId, db.contacts.find((c) => c.id === "ct-r2")!.externalId], ["conv:r1", "conv:r2"]);
+assert.ok(db.contacts.some((c) => c.externalId === "778" && c.handle === "robin.sample"), "an unsure match makes a new row");
+
+// 14. A message they took back, and what the AI held for it. A reply that was waiting for it is dropped and the
+// note about it goes. The message before it gets its turn back: its reply was dropped only because they wrote
+// again, so that row is removed, and the worker (which picks a chat whose newest message that is still there has
+// no row) writes for it on its next tick.
+db.drafts.length = 0;
+await deliver([theirs("mid.u0", "Do you deliver?", NOW - 4_000), theirs("mid.u1", "How much is the Urus?", NOW - 3_000), theirs("mid.u2", "for saturday", NOW - 2_000)], ME2);
+const oldest = draft({ forExternalId: "mid.u0", status: "discarded", reason: WROTE_AGAIN, note: "Asked about delivery" });
+const prior = draft({ forExternalId: "mid.u1", status: "discarded", reason: WROTE_AGAIN, note: "Asked for the Urus rate" });
+const reply = draft({ forExternalId: "mid.u2", status: "queued", note: "Wants it Saturday", bubbles: ["Saturday works"], sendAt: new Date(NOW + 40_000) });
+const nudge = draft({ forExternalId: "mid.u2#follow1", status: "queued", note: null, sendAt: new Date(NOW + 300_000) });
+const said = draft({ forExternalId: "mid.u2#request:1", status: "sent", note: "Wants it Saturday", bubbles: ["Saturday works"] });
+await deliver([{ sender: { id: "888" }, recipient: { id: ME2 }, timestamp: NOW, message: { mid: "mid.u2", is_deleted: true } }], ME2);
+assert.ok(db.messages.find((m) => m.externalId === "mid.u2")!.unsentAt);
+assert.deepEqual([reply.status, reply.reason, reply.note, reply.sendAt], ["discarded", "They took the message back", null, null], "the reply that waited for it is dropped, with its note");
+assert.deepEqual([nudge.status, nudge.reason], ["discarded", "They took the message back"], "and so is a follow-up of it");
+assert.deepEqual([said.status, said.note, said.bubbles], ["sent", null, ["Saturday works"]], "what was already said stays said, without the note about their message");
+assert.equal(db.drafts.includes(prior), false, "the message before it has no row any more, so it is written for again");
+assert.deepEqual([db.drafts.includes(oldest), oldest.note], [true, "Asked about delivery"], "only their newest message that is still there, and no other row is touched");
 
 console.log("dm.check (worker): all checks passed");

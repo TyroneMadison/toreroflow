@@ -145,4 +145,124 @@
   .wa-ovc .nums b{display:block;font-family:var(--mb-disp);font-size:22px;color:var(--mb-ink)}
   .wa-ovc .nums span{font-size:12.5px;color:var(--mb-muted)}
   .wa-ovc .mb-btn{min-height:44px;display:inline-flex;align-items:center;gap:6px}
+
+  /* AI Responder (mockups PhoneHome, PhoneSetup): account rows whose switch is
+     52px wide in a row at least 56px tall, tiles, the checklist and Deploy. */
+  .wa-swlist .wa-sw{min-height:56px;padding:6px 10px;border-radius:16px;background:var(--mb-raised);box-shadow:none;color:var(--mb-ink);font-size:15.5px}
+  .wa-swlist .wa-sw .h{font-size:15.5px}
+  .wa-swlist .wa-sw .h small{font-size:12.5px;color:var(--mb-muted)}
+  .wa-swlist .wa-sw .w{font-size:14px}
+  .wa-swlist .wa-sw .au-tog{width:52px;height:30px;border-radius:15px}
+  .wa-swlist .wa-sw .au-tog::after{top:3px;left:3px;width:24px;height:24px}
+  .wa-swlist .wa-sw .au-tog.on::after{left:25px}
+  .wa-st4.wa-st1{grid-template-columns:minmax(0,1fr)}
+  .wa-st1 .au-prog>i{background:var(--c-info)}
+  .wa-prow{align-items:flex-start}
+  .wa-ar .t b .grow{min-width:0;overflow:hidden;text-overflow:ellipsis}
+  .wa-ar .t b .au-pill{flex:none}
+  .wa.ph .wa-qmeta{font-size:12.5px}
+  .wa.ph .wa-qmeta .ok{color:var(--c-ok)}
+  .wa-mst small{display:block;font-size:12px;color:var(--mb-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .wa.ph .wa-stt h3{font-family:var(--mb-disp);font-size:19px;color:var(--mb-ink)}
+  .wa.ph .wa-stt p{font-size:14px;color:var(--mb-muted)}
+  .wa.ph .wa-chkrow{min-height:56px;border-top-color:var(--mb-hair);flex-wrap:wrap}
+  .wa.ph .wa-chkrow .lt{flex:1 1 140px}
+  .wa.ph .wa-chkrow .lt b,.wa.ph .wa-tick .lt b{font-size:15px;color:var(--mb-ink)}
+  .wa.ph .wa-chkrow .lt small,.wa.ph .wa-tick .lt small{font-size:13px;color:var(--mb-muted)}
+  .wa.ph .wa-chkrow .mb-btn{min-height:44px;flex:none}
+  .wa.ph .wa-tick{min-height:56px;padding:10px 12px;border-radius:16px;background:var(--mb-raised);box-shadow:none}
+  .wa.ph .wa-tick .box{width:24px;height:24px;border-radius:7px}
+  .wa.ph .wa-sum{font-size:14px;color:var(--mb-muted)}
+  .au-actionbar.wa-abar{grid-template-columns:minmax(0,1fr)}
+  .wa-abar .wa-ahint{margin:0;text-align:center;font-size:13.5px;color:var(--mb-muted)}
+  .wa-abar .wa-deploy{height:auto;min-height:54px;border-radius:var(--mb-r-ctl);font-size:16px;background:var(--mb-raised);box-shadow:none;color:var(--mb-muted)}
+  .wa-abar .wa-deploy.ready{background:var(--c-ok);color:#000}
+  .wa-abar .wa-deploy.done{background:var(--mb-ok-soft);color:var(--c-ok)}
+
+  /* AI Responder: the knowledge base (mockup PhoneKnowledge). A full width
+     Add files button, the link row with its switch, and rows whose buttons
+     sit on their own 44px line. */
+  .wa-kadd{display:flex;flex-direction:column;gap:6px}
+  .wa-kadd .wa-sum{text-align:center}
+  .wa.ph .wa-klink{flex-direction:column;align-items:stretch;gap:4px}
+  .wa.ph .wa-klink .mb-btn{flex:none;padding:0 16px}
+  .wa.ph .wa-klink .au-optrow{border-top:0;padding:0}
+  .wa.ph .wa-klink .au-swbtn{width:52px;height:44px}
+  .wa.ph .wa-klist.in{border-radius:16px;background:var(--mb-raised);box-shadow:none}
+  .wa.ph .wa-kgh{padding:12px 16px 2px;border-top-color:var(--mb-hair);font-size:11.5px;color:var(--mb-muted)}
+  .wa.ph .wa-kwhy{padding:2px 16px 6px;font-size:13px;color:var(--mb-muted)}
+  .wa.ph .wa-okline{font-size:13.5px}
+  .wa.ph .wa-krow{flex-wrap:wrap;gap:8px 12px;min-height:56px;padding:10px 12px 10px 16px;color:var(--mb-ink)}
+  .wa.ph .wa-krow+.wa-krow{border-top-color:var(--mb-hair)}
+  .wa.ph .wa-krow .lt b{font-size:15px;white-space:normal;overflow-wrap:anywhere}
+  .wa.ph .wa-krow .lt small{font-size:13px;color:var(--mb-muted);white-space:normal}
+  .wa.ph .wa-krow .lt small.why{color:var(--c-warn)}
+  .wa.ph .wa-krow .acts{flex:1 1 100%;gap:8px;min-height:44px}
+  .wa.ph .wa-krow .acts .au-pill{order:-1;margin-right:auto}
+  .wa.ph .wa-krow .acts.ro{flex:none;min-height:0}
+  .wa.ph .wa-klist .wa-qempty{border-top:0;font-size:14px;color:var(--mb-muted)}
+  .wa.ph .wa-ask .sect-t h3{font-family:var(--mb-disp);font-size:19px;color:var(--mb-ink)}
+  .wa.ph .wa-ask .sect-t small{font-size:13px;color:var(--mb-muted)}
+  .wa.ph .wa-askctx{font-size:13px;color:var(--mb-muted)}
+  .wa.ph .wa-askctx .au-lnk{min-height:44px;font-size:14px}
+  .wa.ph .wa-askf .mb-input{flex:1;min-width:0}
+  .wa.ph .wa-askf .mb-btn{flex:none;padding:0 18px}
+  .wa.ph .wa-ask .au-dmcard,.wa.ph .wa-scard .au-dmcard{background:var(--mb-raised);box-shadow:none}
+  .wa.ph .wa-ask .au-dmcard p,.wa.ph .wa-scard .au-dmcard p{font-size:15px}
+  .wa.ph .wa-ask .au-dmcard.q{background:var(--mb-raised2)}
+  .wa.ph .wa-turn{border-top-color:var(--mb-hair)}
+  .wa.ph .wa-ask .wa-kvr{min-height:44px;border-top-color:var(--mb-hair);font-size:14px}
+  .wa.ph .wa-ask .wa-kvr .k{color:var(--mb-muted)}
+
+  /* AI Responder: Sent by AI (mockup PhoneSent). Cards in place of the table,
+     44px thumbs, a 16px fix box, and the Needs you link in the footer bar. */
+  .wa.ph .wa-sseg button span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .wa-scard{display:flex;flex-direction:column;gap:10px}
+  .wa-scard .hd{display:flex;align-items:flex-start;gap:10px}
+  .wa-scard .hd .grow{flex:1;min-width:0;display:flex;flex-direction:column;gap:6px}
+  .wa-scard .hd small{font-size:13px;color:var(--mb-muted)}
+  .wa-scard .q{font-size:14.5px;color:var(--mb-muted)}
+  .wa-scard .q b{color:var(--mb-ink)}
+  .wa-scard .q .au-lnk{min-height:44px;font-size:15px;color:var(--mb-ink)}
+  .wa.ph .wa-th{width:44px;height:44px;background:var(--mb-raised);box-shadow:none;color:var(--mb-muted)}
+  .wa.ph .wa-th .ibx-i{width:20px;height:20px}
+  .wa.ph .wa-th.up.on{background:var(--mb-ok-soft);color:var(--c-ok)}
+  .wa.ph .wa-th.down.on{background:var(--mb-bad-soft);color:var(--c-bad)}
+  .wa.ph .wa-taught{font-size:13.5px;color:var(--c-ok)}
+  .wa.ph .wa-fix{padding:12px;background:var(--mb-raised);box-shadow:none}
+  .wa.ph .wa-fix label{font-size:13px;color:var(--mb-muted)}
+  .wa.ph .wa-fix textarea{font-size:16px;background:var(--mb-raised2)}
+  .wa.ph .wa-fix .acts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .wa.ph .wa-fix .acts .au-help{grid-column:1 / -1;font-size:13px}
+  .wa.ph .wa-fix .mb-btn{min-height:44px}
+  .wa.ph .wa-fix .mb-btn.go{background:var(--mb-ink);color:var(--mb-bg)}
+  .wa-abar .wa-needs{min-height:52px;justify-content:flex-start;gap:10px}
+  .wa-needs .grow{flex:1;min-width:0;text-align:left}
+
+  /* AI Responder: labels in the Inbox (mockup PhoneInbox). The label chips
+     scroll sideways above the accounts, a row's third line is its label and
+     the account, and Lead details sits in the details sheet: a 44px Change
+     label, 40px picker chips with a 44px touch area, the timeline as a card.
+     An open chat's header shows the label too: beside the handle when it
+     fits, on its own line under it when it does not, cut with an ellipsis. */
+  .ibx-wrap.ph .ibx-lchips .ibx-chip small{font-size:12px;font-weight:700;color:var(--mb-muted)}
+  .ibx-wrap.ph .ibx-crow .au-pill{font-size:12px}
+  .ibx-wrap.ph .ibx-crow .acct{font-size:12.5px;color:var(--mb-muted)}
+  .ibx-wrap.ph .ibx-aitag,.ibx-phone-thread .ibx-aitag{height:20px;font-size:11px}
+  .ibx-phone-thread .ibx-dsep.note{margin:6px 12px}
+  .ibx-phone-thread .thead .nm small{flex-wrap:wrap;row-gap:4px}
+  .ibx-phone-thread .thead .au-pill{display:block;flex:0 1 auto;max-width:100%;height:24px;line-height:24px;font-size:12px;overflow:hidden;text-overflow:ellipsis}
+  .ibx-det.ph .ibx-leadh{min-height:44px}
+  .ibx-det.ph .ibx-leadh .au-pill{height:26px;padding:0 11px;font-size:13px}
+  .ibx-det.ph .ibx-leadh .au-lnk{min-height:44px;padding:0 4px;font-size:15px;color:var(--mb-ink)}
+  .ibx-det.ph .au-help{font-size:13px;color:var(--mb-muted)}
+  .ibx-detsheet .ibx-lpick{gap:8px}
+  .ibx-detsheet .ibx-lpick .ibx-chip{background:var(--mb-raised);box-shadow:none}
+  .ibx-detsheet .ibx-lpick .ibx-chip.on{box-shadow:inset 0 0 0 1.5px var(--mb-ink)}
+  .ibx-det.ph .ibx-fu{gap:0;padding:4px 16px;font-size:15px}
+  .ibx-det.ph .ibx-fu li{min-height:48px;border-bottom:1px solid var(--mb-hair)}
+  .ibx-det.ph .ibx-fu li:last-child{border-bottom:0}
+  .ibx-det.ph .ibx-fu .t{color:var(--mb-muted)}
+  .ibx-det.ph .ibx-fu .d .ibx-i{width:13px;height:13px}
+  .ibx-banner.ibx-12h.ph{padding:12px 14px;border-radius:18px;font-size:14px}
 }

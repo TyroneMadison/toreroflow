@@ -55,6 +55,8 @@ const input: DmMetricsInput = {
     { at: days(1), status: "sent", sentHow: "edited", costCents: 2 },
     { at: days(1), status: "sent", sentHow: "auto", costCents: 2 },
     { at: days(1), status: "handoff", sentHow: null, costCents: 1 },
+    // The holding line of a handoff that went out: handed off, not an answer.
+    { at: days(1), status: "sent", sentHow: "auto", kind: "handoff", costCents: 0 },
     { at: days(1), status: "discarded", sentHow: null, costCents: 2 },
     { at: days(20), status: "sent", sentHow: "auto", costCents: 9 },
   ],
@@ -97,7 +99,7 @@ assert.equal(m.top[0]!.ctr, 0.5);
 assert.equal(m.top[0]!.spark.length, 7);
 
 assert.equal(m.replies.medianResponseSec, 2100, "a waited 10 minutes from the first message, c an hour: the median of the two");
-assert.deepEqual(m.ai, { drafts: 4, sentAsIs: 1, edited: 1, autoSent: 1, handedOff: 1, discarded: 1, costCents: 10 });
+assert.deepEqual(m.ai, { drafts: 4, sentAsIs: 1, edited: 1, autoSent: 1, handedOff: 2, discarded: 1, costCents: 10 });
 assert.equal(m.empty, false);
 
 const none = computeDmMetrics({ ...input, messages: [], zernioThreads: [], contacts: [], runs: [], threads: [], drafts: [] });

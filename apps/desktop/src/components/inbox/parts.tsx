@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { DM_STAGE_LABEL, type DmAttachmentView, type DmContactView, type DmMessageView, type DmPlatform, type DmStage, type DmThreadView } from "@toreroflow/core";
+import { DM_AI_LABEL_NAME, DM_STAGE_LABEL, type DmAiLabel, type DmAttachmentView, type DmContactView, type DmMessageView, type DmPlatform, type DmStage, type DmThreadView } from "@toreroflow/core";
 import Pf from "../Pf";
+import { LABEL_TONE } from "../../lib/aiMetrics";
 import { openExternal } from "../../lib/external";
 import { convoState, CONVO_LABEL, PART_LABEL, tone, who } from "../../lib/inbox";
 
@@ -46,6 +47,24 @@ export function Stage({ stage, dot = false }: { stage: DmStage; dot?: boolean })
     <span className={`ibx-stage ${stage}`}>
       {dot && <span className="ibx-sdot" />}
       {DM_STAGE_LABEL[stage]}
+    </span>
+  );
+}
+
+/**
+ * The AI Responder's label of a chat, one per chat: Booking lead green,
+ * Investor blue, Ebook and Went quiet amber, Spam red, the rest grey. A label
+ * a newer server knows and this build does not shows as it came, in grey.
+ */
+export function LabelPill({ label }: { label: string }) {
+  return <span className={`au-pill nodot ${LABEL_TONE[label as DmAiLabel] ?? ""}`}>{DM_AI_LABEL_NAME[label as DmAiLabel] ?? label}</span>;
+}
+
+/** "AI" beside what the AI wrote. Only the team sees it: nothing of it is sent. */
+export function AiTag() {
+  return (
+    <span className="ibx-aitag" role="img" aria-label="Sent by AI. Only your team sees this tag" title="Sent by AI. Only your team sees this tag">
+      AI
     </span>
   );
 }
@@ -296,6 +315,7 @@ export function Message({
           </span>
         )}
       </div>
+      {m.ai && m.direction === "out" && !m.unsent && <AiTag />}
       {actions}
     </div>
   );

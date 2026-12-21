@@ -1312,20 +1312,35 @@ model BrainstormChat {
 }
 
 model KnowledgeFile {
-  id            String   @id @default(cuid())
+  id            String    @id @default(cuid())
   clientId      String
   name          String
-  /// pdf | text | video | image | other
+  /// pdf | text | video | image | other | site | page | transcript | study | correction
   kind          String
   storageKey    String
-  extractedText String   @default("")
-  /// processing | ready | failed
-  status        String   @default("processing")
-  createdAt     DateTime @default(now())
+  extractedText String    @default("")
+  /// processing | ready | failed | review
+  status        String    @default("processing")
+  /// studio (Ideas and Studio grounding) | responder (the AI Responder knowledge base)
+  scope         String    @default("studio")
+  /// The link it was read from. "media:<assetId>" for a video transcript,
+  /// "draft:<draftId>" for a correction typed in Sent by AI.
+  sourceUrl     String?
+  /// A page read through a whole-site link points at that link's row.
+  parentId      String?
+  /// When the source was last read.
+  fetchedAt     DateTime?
+  /// Why it failed or needs a look, or a short fact such as "6 pages".
+  note          String?
+  createdAt     DateTime  @default(now())
 
-  client Client @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  client Client          @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  parent KnowledgeFile?  @relation("KnowledgeFilePages", fields: [parentId], references: [id], onDelete: Cascade)
+  pages  KnowledgeFile[] @relation("KnowledgeFilePages")
 
+  @@unique([clientId, scope, sourceUrl])
   @@index([clientId])
+  @@index([clientId, scope])
 }
 
 /// One Super generate run: study each creator, then write ideas from it.
@@ -1745,6 +1760,15 @@ model DmThread {
   aiHandoffReason String?
   /// The team replied by hand: the AI waits until then (pause on team reply).
   aiPausedUntil   DateTime?
+  /// AI Responder: the one label of this chat, picked by the AI.
+  /// booking | investor | ebook | business | pitch | personal | spam | quiet
+  aiLabel         String?
+  /// A person picked the label by hand: the AI keeps it.
+  aiLabelLocked   Boolean   @default(false)
+  /// What the AI learned here: { car, dates, area, age, insurance }, short strings.
+  aiFacts         Json?
+  /// When the handoff text reached the owner's phone. Null: not sent, or it failed.
+  aiAlertAt       DateTime?
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
 
@@ -1757,6 +1781,7 @@ model DmThread {
   @@unique([dmAccountId, externalId])
   @@index([dmAccountId, lastMessageAt])
   @@index([dmAccountId, status])
+  @@index([dmAccountId, aiLabel])
 }
 
 /// One message on a native thread. Zernio threads keep theirs at Zernio.
@@ -2060,6 +2085,12 @@ model DmAiDraft {
   status            String
   /// auto (the thread went quiet) | request (a person asked in the Inbox)
   origin            String    @default("auto")
+  /// reply | follow1 | follow2 | follow3 | thanks | handoff
+  kind              String    @default("reply")
+  /// Its last bubble asked them something: this arms the follow-ups.
+  asked             Boolean   @default(false)
+  /// up | down, from Sent by AI. Null: not rated.
+  rating            String?
   bubbles           String[]  @default([])
   /// The AI's own note about the person, for the details pane.
   note              String?

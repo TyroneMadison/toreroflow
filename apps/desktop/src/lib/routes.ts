@@ -63,7 +63,7 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]["id"];
 export const WORKFLOW_AREAS = [
   { id: "inbox", label: "Inbox" },
   { id: "automations", label: "Automations" },
-  { id: "ai-replies", label: "AI replies" },
+  { id: "ai-replies", label: "AI Responder" },
   { id: "contacts", label: "Contacts" },
   { id: "metrics", label: "Metrics" },
   { id: "auto-post", label: "Auto-post" },
@@ -108,6 +108,8 @@ export interface Route {
   video: string | null;
   /** The automation open in the editor: /create/workflows/automations/<id> (F4). */
   item: string | null;
+  /** A page inside a Workflows area (?view=knowledge on the AI Responder). */
+  view: string | null;
 }
 
 const SEG = "([A-Za-z0-9_-]+)";
@@ -115,6 +117,9 @@ const SEG = "([A-Za-z0-9_-]+)";
 const AUTOMATION_ITEM = new RegExp(`^/create/workflows/automations/${SEG}$`);
 /** The editor's own address. */
 export const automationPath = (id: string): string => `${PATHS.workflows}/automations/${id}`;
+/** The AI Responder's setup wizard, a page of Automations: /create/workflows/automations/ai-responder?step=1..3. */
+export const AI_SETUP = "ai-responder";
+export const aiSetupPath = (step = 1): string => `${automationPath(AI_SETUP)}?step=${step}`;
 const CLIENT_READY = new RegExp(`^/clients/${SEG}/ready$`);
 const CLIENT_SCHEDULE = new RegExp(`^/clients/${SEG}/schedule/${SEG}$`);
 
@@ -173,6 +178,7 @@ export function parseUrl(url: string): Route {
     area: u.searchParams.get("area") || null,
     video: u.searchParams.get("video") || null,
     item,
+    view: u.searchParams.get("view") || null,
   };
 }
 
@@ -256,6 +262,8 @@ export function useRoute(): Route {
 function carriedQuery(screen: ScreenId): string {
   const u = new URL(readUrl(), BASE);
   if (screen !== "edit") u.searchParams.delete("area");
+  // ?view names a page inside one area, so it never follows a link out of it.
+  u.searchParams.delete("view");
   return u.search;
 }
 
@@ -274,6 +282,7 @@ export function setQuery(patch: {
   area?: string | null;
   dest?: string | null;
   video?: string | null;
+  view?: string | null;
 }): void {
   const u = new URL(readUrl(), BASE);
   for (const [k, v] of Object.entries(patch)) {

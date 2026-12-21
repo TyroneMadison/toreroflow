@@ -7,7 +7,7 @@ import { useToast } from "../Toasts";
 import { api, type ClientSummary, type DmCampaignLog } from "../../lib/api";
 import { useIsPhone } from "../../lib/phone";
 import { usePageHead } from "../../lib/pageHead";
-import { automationPath, navigate, navigatePath, useRoute } from "../../lib/routes";
+import { AI_SETUP, aiSetupPath, automationPath, navigate, navigatePath, useRoute } from "../../lib/routes";
 import { PF_ID } from "../../lib/platforms";
 import { since } from "../../lib/automations";
 import {
@@ -33,6 +33,7 @@ import {
 } from "../../lib/automations";
 import { useAppState } from "../../state/AppState";
 import AutomationEditor from "./AutomationEditor";
+import AiResponderSetup from "../ai/AiResponderSetup";
 import VideoTriggers, { type VideoTriggerExtrasContext } from "./VideoTriggers";
 import LandingExtras from "../landing/LandingExtras";
 import LandingPages from "../landing/LandingPages";
@@ -176,6 +177,8 @@ export default function Automations({ client }: { client: ClientSummary }) {
 
   // Landing page leads (K1, Torerone only): a deeper page of this area, like the editor.
   if (item === "leads" && showLanding(client)) return <LandingLeads client={client} phone={isPhone} />;
+  // The AI Responder is set up in its own three steps, not in the editor.
+  if (item === AI_SETUP) return <AiResponderSetup client={client} />;
   if (item) return <AutomationEditor client={client} id={item} />;
 
   // K1: the per-video file row, leads count and Create landing page, inside J1's entry.
@@ -317,7 +320,7 @@ export default function Automations({ client }: { client: ClientSummary }) {
     return {
       on: [w, m].filter((a) => a && rowState(a) === "live").length,
       rows: [
-        { icon: "i-spark", label: "Default reply", status: "AI replies", ok: false, note: "Set up in AI replies", run: () => navigate("workflows", "ai-replies") },
+        { icon: "i-spark", label: "Default reply", status: "AI Responder", ok: false, note: "Set up in AI Responder", run: () => navigate("workflows", "ai-replies") },
         { icon: "i-hand", label: "Welcome message", status: s(w), ok: !!w && rowState(w) === "live", run: () => (w ? open(w) : void create(firstIg?.accountId ?? "", "welcome")) },
         { icon: "i-help", label: "Conversation starters", status: "Later", ok: false, run: null },
         { icon: "i-menu", label: "Main menu", status: "Not set up", ok: false, run: null },
@@ -1168,6 +1171,8 @@ function NewAutomation({
   const [accountId, setAccountId] = useState((ig[0] ?? accounts[0])?.accountId ?? "");
   const [folder, setFolder] = useState("");
   const [tpl, setTpl] = useState<DmTemplate>("comment_link");
+  // The AI Responder tile: not a template, it opens its own setup.
+  const [ai, setAi] = useState(false);
   const acc = accounts.find((a) => a.accountId === accountId);
   const fb = acc?.platform === "facebook";
   const allowed = (t: DmTemplate) => !fb || t === "comment_link" || t === "blank";
@@ -1212,11 +1217,11 @@ function NewAutomation({
         {TEMPLATE_ORDER.map((t) => {
           const info = DM_TEMPLATE_INFO[t];
           return (
-            <button key={t} type="button" role="radio" aria-checked={tpl === t} className="au-tpl" disabled={!allowed(t)} onClick={() => setTpl(t)} data-testid={`automations.template.${t}`}>
+            <button key={t} type="button" role="radio" aria-checked={!ai && tpl === t} className="au-tpl" disabled={!allowed(t)} onClick={() => (setAi(false), setTpl(t))} data-testid={`automations.template.${t}`}>
               <span className="ic">
                 <I name={info.icon} />
               </span>
-              {tpl === t && (
+              {!ai && tpl === t && (
                 <span className="ck">
                   <I name="i-check" />
                 </span>
@@ -1227,6 +1232,19 @@ function NewAutomation({
             </button>
           );
         })}
+        <button type="button" role="radio" aria-checked={ai} className="au-tpl" onClick={() => setAi(true)} data-testid="automations.template.ai-responder">
+          <span className="ic">
+            <I name="i-spark" />
+          </span>
+          {ai && (
+            <span className="ck">
+              <I name="i-check" />
+            </span>
+          )}
+          <b>AI Responder</b>
+          <p>Answers Instagram DMs and story replies on its own, and hands off what it is not sure about.</p>
+          <span className="au-pill nodot">Instagram DMs</span>
+        </button>
       </div>
       <p className="au-help">
         {fb ? "Messenger automations answer comments, and run at Zernio." : `Templates open in the simple editor for ${client.name}. Delays and branches come with the flow builder.`}
@@ -1235,7 +1253,8 @@ function NewAutomation({
   );
   const go = () => {
     onClose();
-    onCreate(accountId, tpl, folder || null);
+    if (ai) navigatePath(aiSetupPath());
+    else onCreate(accountId, tpl, folder || null);
   };
   if (phone) {
     return (
@@ -1251,8 +1270,8 @@ function NewAutomation({
             <button type="button" className="mb-btn" onClick={onClose}>
               Cancel
             </button>
-            <button type="button" className="mb-btn pri" onClick={go} disabled={!accountId}>
-              Use template
+            <button type="button" className="mb-btn pri" onClick={go} disabled={!ai && !accountId}>
+              {ai ? "Set it up" : "Use template"}
             </button>
           </>
         }
@@ -1278,8 +1297,8 @@ function NewAutomation({
           <button type="button" className="au-hbtn" onClick={onClose}>
             Cancel
           </button>
-          <button type="button" className="au-hbtn pri" onClick={go} disabled={!accountId} data-testid="automations.use-template">
-            Use template
+          <button type="button" className="au-hbtn pri" onClick={go} disabled={!ai && !accountId} data-testid="automations.use-template">
+            {ai ? "Set it up" : "Use template"}
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <use href="#i-arrow-r" />
             </svg>

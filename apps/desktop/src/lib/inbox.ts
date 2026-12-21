@@ -1,4 +1,16 @@
-import { DM_STAGE_LABEL, TIKTOK_DM, type DmContactView, type DmMessageView, type DmPlatform, type DmStage, type DmThreadView } from "@toreroflow/core";
+import {
+  DM_AI_DEFAULTS,
+  DM_AI_FOLLOW_LAST_MS,
+  DM_AI_FOLLOW_MS,
+  DM_STAGE_LABEL,
+  TIKTOK_DM,
+  type DmAiLabel,
+  type DmContactView,
+  type DmMessageView,
+  type DmPlatform,
+  type DmStage,
+  type DmThreadView,
+} from "@toreroflow/core";
 
 /*
  * The Inbox and Contacts (F3): the rules the screens share, kept out of the
@@ -37,8 +49,10 @@ export interface InboxFilters {
   tag: string | null;
   unread: boolean;
   platform: DmPlatform | null;
+  /** AI Responder: one label, picked on the chips row. */
+  label: DmAiLabel | null;
 }
-export const NO_FILTERS: InboxFilters = { tab: "all", search: "", accountId: null, stage: null, tag: null, unread: false, platform: null };
+export const NO_FILTERS: InboxFilters = { tab: "all", search: "", accountId: null, stage: null, tag: null, unread: false, platform: null, label: null };
 
 /** GET /clients/:id/dm/threads query for these filters. */
 export function threadQuery(f: InboxFilters, limit?: number): string {
@@ -52,6 +66,7 @@ export function threadQuery(f: InboxFilters, limit?: number): string {
   if (f.platform) q.set("platform", f.platform);
   if (f.stage) q.set("stage", f.stage);
   if (f.tag) q.set("tag", f.tag);
+  if (f.label) q.set("label", f.label);
   if (f.unread) q.set("unread", "1");
   if (limit) q.set("limit", String(limit));
   const s = q.toString();
@@ -83,10 +98,10 @@ export function tone(id: string): string {
   return `c${(h % 8) + 1}`;
 }
 
-/** The row's second line: their words, or "You: ..." when the account wrote last. */
-export function previewLine(t: Pick<DmThreadView, "lastPreview" | "lastDirection">): string {
+/** The row's second line: their words, or "You: ..." when the account wrote last. What the AI wrote carries the AI tag, not "You". */
+export function previewLine(t: Pick<DmThreadView, "lastPreview" | "lastDirection" | "lastByAi">): string {
   const p = t.lastPreview?.trim() || "No messages yet";
-  return t.lastDirection === "out" && t.lastPreview ? `You: ${p}` : p;
+  return t.lastDirection === "out" && t.lastPreview && !t.lastByAi ? `You: ${p}` : p;
 }
 
 /**
@@ -211,28 +226,88 @@ export function dayLabel(iso: string, now = Date.now()): string {
   return `${head}, ${clock(d)}`;
 }
 
-/** Bubbles in a run join (4px corners); a gap over an hour starts a new day line. */
+/** What the AI did in a chat, said in a line between the bubbles ("No reply for 5 minutes. Follow-up 1 of 3"). */
+export interface ThreadNote {
+  at: string;
+  text: string;
+}
+
+/**
+ * Bubbles in a run join (4px corners); a gap over an hour starts a new day
+ * line. The AI's notes sit by time: each one above the first message that
+ * came after it (a run breaks there), the rest under the newest message.
+ * Notes older than the first message on screen belong to a page not loaded.
+ */
 export type Item =
   | { kind: "sep"; key: string; label: string }
+  | { kind: "note"; key: string; label: string }
   | { kind: "msg"; key: string; m: DmMessageView; pos: "single" | "first" | "mid" | "last"; avatar: boolean };
 const RUN_MS = 5 * 60_000;
 const SEP_MS = 60 * 60_000;
-export function threadItems(messages: DmMessageView[], now = Date.now()): Item[] {
+export function threadItems(messages: DmMessageView[], now = Date.now(), notes?: readonly ThreadNote[] | null): Item[] {
   const out: Item[] = [];
   const at = (m: DmMessageView) => (m.sentAt ? new Date(m.sentAt).getTime() : 0);
+  const first = messages[0] ? at(messages[0]) : 0;
+  const left = (notes ?? [])
+    .map((n, i) => ({ key: `note-${i}-${n.at}`, label: String(n.text ?? "").trim(), t: Date.parse(n.at) }))
+    .filter((n) => n.label && Number.isFinite(n.t) && n.t >= first)
+    .sort((a, b) => a.t - b.t);
+  /** The notes right above message i: written after the message before it, at or before its own time. */
+  const above = messages.map((m) => {
+    const later = left.findIndex((n) => n.t > at(m));
+    return left.splice(0, later < 0 ? left.length : later);
+  });
   messages.forEach((m, i) => {
     const prev = messages[i - 1];
     const next = messages[i + 1];
     if (m.sentAt && (!prev || at(m) - at(prev) > SEP_MS || new Date(at(m)).toDateString() !== new Date(at(prev)).toDateString())) {
       out.push({ kind: "sep", key: `sep-${m.id}`, label: dayLabel(m.sentAt, now) });
     }
+    for (const n of above[i]!) out.push({ kind: "note", key: n.key, label: n.label });
     const joinsPrev = !!prev && prev.direction === m.direction && at(m) - at(prev) <= RUN_MS && out[out.length - 1]?.kind === "msg";
     const joinsNext =
-      !!next && next.direction === m.direction && at(next) - at(m) <= RUN_MS && !(at(next) - at(m) > SEP_MS);
+      !!next && next.direction === m.direction && at(next) - at(m) <= RUN_MS && !(at(next) - at(m) > SEP_MS) && !above[i + 1]!.length;
     const pos = joinsPrev && joinsNext ? "mid" : joinsPrev ? "last" : joinsNext ? "first" : "single";
     out.push({ kind: "msg", key: m.id, m, pos, avatar: m.direction === "in" && !joinsNext });
   });
+  for (const n of left) out.push({ kind: "note", key: n.key, label: n.label });
   return out;
+}
+
+/**
+ * The phone composer's line, and the details pane's note, while the AI answers in a chat.
+ * ponytail: says the core default (12 hours). The thread answer does not carry the account's
+ * own pause hours; read them from its `ai` block here if the route ever sends them.
+ */
+export const AI_STAYS_OUT = `Reply yourself and the AI stays out of this chat for ${DM_AI_DEFAULTS.resumeAfterHours} hours`;
+
+/** "5 min", "10 min", "23 hours": the wait before follow-up 1, 2 and 3. */
+const FOLLOW_STEPS = [...DM_AI_FOLLOW_MS.map((ms) => `${ms / 60_000} min`), `${DM_AI_FOLLOW_LAST_MS / 3_600_000} hours`];
+
+/** "2:19 PM" today, "tomorrow 1:13 PM", "yesterday 9:02 AM", else "Nov 12, 4:10 PM". */
+export function nearTime(iso: string, now = Date.now()): string {
+  const d = new Date(iso);
+  const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((day(d) - day(new Date(now))) / 86_400_000);
+  return diff === 0 ? clock(d) : diff === 1 ? `tomorrow ${clock(d)}` : diff === -1 ? `yesterday ${clock(d)}` : `${shortDate(iso)}, ${clock(d)}`;
+}
+
+/** One row of the follow-up timeline in Lead details: "5 min", "Sent 2:19 PM". */
+export interface FollowRow {
+  step: number;
+  name: string;
+  text: string;
+  sent: boolean;
+}
+/** The timeline as the server lists it (sent steps, and the ones still scheduled), in step order. */
+export function followRows(steps: ReadonlyArray<{ step: number; at?: string | null; state?: string | null }> | null | undefined, now = Date.now()): FollowRow[] {
+  return [...(steps ?? [])]
+    .sort((a, b) => a.step - b.step)
+    .map((f) => {
+      const state = String(f.state || "scheduled");
+      const when = f.at && Number.isFinite(Date.parse(f.at)) ? nearTime(f.at, now) : "";
+      return { step: f.step, name: FOLLOW_STEPS[f.step - 1] ?? `Step ${f.step}`, text: `${state.charAt(0).toUpperCase()}${state.slice(1)}${when ? ` ${when}` : ""}`, sent: state === "sent" };
+    });
 }
 
 const sentMs = (m: Pick<DmMessageView, "sentAt">): number => (m.sentAt ? Date.parse(m.sentAt) || 0 : 0);

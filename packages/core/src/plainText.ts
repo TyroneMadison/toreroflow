@@ -49,3 +49,42 @@ export function toPlainText(value: string): string {
 export function hasMachineTells(value: string): boolean {
   return /[—–‘’“”…←-⇿]|--?>|<--?|=>/.test(value);
 }
+
+const HTML_ENTITIES: Record<string, string> = {
+  amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ",
+  rsquo: "'", lsquo: "'", rdquo: '"', ldquo: '"', mdash: ", ", ndash: "-", hellip: "...",
+};
+const HTML_HIDDEN = "script|style|noscript|template|svg|head|iframe|object|select|textarea";
+const HTML_BLOCKS = "p|div|section|article|header|footer|main|nav|aside|ul|ol|dl|table|h[1-6]|hr|blockquote|pre|figcaption|form";
+const HTML_LINES = "br|li|tr|dd|dt";
+
+/**
+ * A web page (or an .html file) as the words a person reads on it: no
+ * scripts, styles, markup or comments, a blank line between blocks and one
+ * line for each list item or table row. The result is text for a model to
+ * read as data, so nothing in it is run, loaded or followed, and a page that
+ * is not really HTML comes back as its own text.
+ *
+ * Every pattern here is linear in the page: a tag or a comment that never
+ * closes is cut to the end, and a lone "<" matches nothing, so a hostile
+ * page cannot make this slow.
+ */
+// ponytail: patterns, not a parser. A ">" inside an attribute leaves a scrap of that attribute in the text,
+// and text hidden with CSS is kept. A real HTML parser when a site reads badly because of either.
+export function htmlToText(html: string): string {
+  return html
+    .replace(/<!--[\s\S]*?(?:-->|$)/g, " ")
+    .replace(new RegExp(`<(${HTML_HIDDEN})\\b[\\s\\S]*?(?:</\\1\\s*>|$)`, "gi"), " ")
+    .replace(new RegExp(`</?(?:${HTML_BLOCKS})\\b[^<>]*>`, "gi"), "\n\n")
+    .replace(new RegExp(`<(?:${HTML_LINES})\\b[^<>]*>`, "gi"), "\n")
+    .replace(/<[^<>]*>/g, " ")
+    .replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z]{2,8}));/gi, (whole, dec?: string, hex?: string, name?: string) => {
+      if (name) return HTML_ENTITIES[name.toLowerCase()] ?? whole;
+      const code = dec ? Number(dec) : parseInt(hex!, 16);
+      return code > 31 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff) ? String.fromCodePoint(code) : " ";
+    })
+    .replace(/[^\S\n]+/g, " ")
+    .replace(/ ?\n ?/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}

@@ -16,7 +16,8 @@ function eq(a: unknown, b: unknown, m: string) {
 function ok(c: unknown, m: string) {
   if (!c) throw new Error(m);
 }
-const src = (f: string) => (readFileSync(`${process.cwd()}/src/${f}`, "utf8") as string).replace(/\/\*[\s\S]*?\*\//g, "");
+// A Windows checkout holds CRLF line ends: the checks below match on "\n".
+const src = (f: string) => (readFileSync(`${process.cwd()}/src/${f}`, "utf8") as string).replace(/\r\n/g, "\n").replace(/\/\*[\s\S]*?\*\//g, "");
 
 // The page's address in the confirmation: torerone.com/v/<slug>, no scheme, no tracking.
 eq(pageAddress({ slug: "studio-tour", formLink: "https://torerone.com/v/studio-tour" }), "torerone.com/v/studio-tour", "from the form link");

@@ -21,9 +21,13 @@ export const IG_SCOPES = [
   "instagram_business_manage_messages",
   "instagram_business_manage_comments",
 ] as const;
-/** What the webhook is told to deliver for a connected account. */
+/**
+ * What the webhook is told to deliver for a connected account. message_echoes
+ * brings a reply typed in the Instagram app (A1): without it nothing tells the
+ * AI that the owner answered a chat himself.
+ */
 export const IG_WEBHOOK_FIELDS =
-  "messages,messaging_postbacks,messaging_seen,message_reactions,comments,live_comments";
+  "messages,message_echoes,messaging_postbacks,messaging_seen,message_reactions,comments,live_comments";
 
 export class InstagramError extends Error {
   constructor(
@@ -550,7 +554,13 @@ export async function igMe(token: string): Promise<{ userId: string; username: s
 }
 
 export async function igSubscribe(token: string): Promise<void> {
-  await graph(`/me/subscribed_apps?${new URLSearchParams({ subscribed_fields: IG_WEBHOOK_FIELDS })}`, token, { method: "POST" });
+  const subscribe = (fields: string) => graph(`/me/subscribed_apps?${new URLSearchParams({ subscribed_fields: fields })}`, token, { method: "POST" });
+  // Meta refuses the whole call for one field it does not take (code 100). Then without message_echoes,
+  // so a connect still gets its messages: the 5 minute sync and the look before each AI send cover the echoes.
+  await subscribe(IG_WEBHOOK_FIELDS).catch((e: unknown) => {
+    if (!(e instanceof InstagramError) || e.code !== 100) throw e;
+    return subscribe(IG_WEBHOOK_FIELDS.replace("message_echoes,", ""));
+  });
 }
 
 /**
@@ -697,6 +707,37 @@ export interface IgConversation {
   updated_time: string;
   participants?: { data?: { id: string; username?: string }[] };
   messages?: { data?: IgApiMessage[] };
+}
+
+/**
+ * Messages read back from the API as the events a webhook gives, in the order
+ * given. `me` is the account's own id: what it sent is "out". A message with
+ * nothing to show is left out.
+ */
+export function igApiEvents(me: string, contactId: string, messages: IgApiMessage[], now = new Date()): IgEvent[] {
+  return messages.flatMap((m): IgEvent[] => {
+    const text = m.message?.trim() ? m.message : null;
+    const parts = partsFromApi(m);
+    if (!text && !parts.length) return [];
+    return [{ kind: "message", accountId: me, contactId, direction: m.from?.id === me ? "out" : "in", mid: m.id, text, parts, replyTo: null, at: new Date(m.created_time ?? now) }];
+  });
+}
+
+/**
+ * The last 20 messages of the one conversation with this person, as events:
+ * what Instagram holds right now. Read before an AI send (did the owner
+ * answer from his phone, with no echo delivered?) and for the history of a
+ * chat the webhook only brought one message of (C22). No conversation yet:
+ * no events.
+ */
+export async function igLastMessage(token: string, me: string, igsid: string): Promise<{ conversationId: string | null; events: IgEvent[] }> {
+  const fields = `id,messages.limit(20){${IG_MSG_FIELDS}}`;
+  const page = await graph<{ data?: Pick<IgConversation, "id" | "messages">[] }>(
+    `/me/conversations?platform=instagram&user_id=${encodeURIComponent(igsid)}&fields=${encodeURIComponent(fields)}`,
+    token,
+  );
+  const c = page.data?.[0];
+  return { conversationId: c?.id ?? null, events: igApiEvents(me, igsid, c?.messages?.data ?? []) };
 }
 
 /** Recently active conversations, newest first, each with its last 20 messages. */

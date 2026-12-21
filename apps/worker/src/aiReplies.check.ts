@@ -1,35 +1,78 @@
 // AI replies (F5), the worker half, on an in-memory Prisma with Claude, the
 // Instagram Graph API and Zernio faked: off by default (no draft, no call),
-// drafts only never sends, autopilot sends after its delay with typing, and
-// every send gate re-checked at send time (kill switch, window, team reply,
-// a new message, paused, handoff), handoff rules before the model, Messenger
-// never answered unprompted and drafted on request only inside the window,
-// one draft per inbound message, the daily cap, a model failure. Per brand:
-// live sources in the prompt and their links allowed, a source that is down
-// hands off what depends on it, opt-out, the automated-assistant line, the
-// brand's own Claude key and the agency-name guard. TikTok through Zernio
+// drafts only never sends, autopilot sends 47.5 s after their message with
+// typing, and every send gate re-checked at send time (kill switch, window,
+// team reply, a new message, paused, handoff). The decision of core dmAiTurn
+// as rows: a reply, a thanks (once in 24 hours), a handoff with its code and
+// its holding line (native Instagram only), an ignore, a chat it cannot place
+// (skipped, never handed off), the label (a locked one is kept) and the facts
+// (merged). Messenger never answered unprompted and drafted on request only
+// inside the window, one draft per inbound message, the daily cap, a model
+// failure. Per brand: live sources in the prompt and their links allowed, a
+// source that is down hands off what depends on it, opt-out, the
+// automated-assistant line, the brand's own Claude key (one that cannot be
+// read never falls back to the agency's) and the name guard. TikTok through Zernio
 // (TT1): answered on its own, only messages after AI replies were turned on,
 // inside 48 hours and 10 replies (read fresh before each send), an
 // Idempotency-Key per bubble, never a double send, Zernio refusals in plain
 // English.
+// AI Responder (native Instagram): the text to the owner on every handoff
+// (the account, the lead type and the code, nothing of the customer, never
+// for "unsure", a private address never called, a failure never fails the
+// draft), the three follow-ups and everything that cancels them, the "Went
+// quiet" label, voice notes heard or handed off, the look at Instagram
+// before every send (the owner's reply from his phone stops it), the 6
+// second lead and the wait, stuck rows, the cap by kind and its one text a
+// day, the brand's own other account, 12 written replies in a day, the launch
+// catch-up, and the raw query that picks the quiet chats (C19, C25).
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
 process.env.TOKEN_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString("base64");
 process.env.BUSINESS_TIMEZONE = "UTC";
+// Voice notes pass through a temp file under the storage folder: a throwaway one here.
+process.env.STORAGE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "tf-ai-check-"));
 
 const { encryptSecret, getPrisma, Prisma, setDmNotify } = await import("@toreroflow/db");
 const notified: Array<Record<string, unknown>> = [];
 setDmNotify(async (_c, payload) => void notified.push(JSON.parse(payload)));
-const { aiTick, draftQuietThreads, draftThread, sendDueDrafts, setAiPause, setAiWriter, setAiZernio, DM_AI_KILL_KEY } = await import("./aiReplies");
-const { clearDmKnowledgeCache } = await import("@toreroflow/core");
+const { aiTick, draftQuietThreads, draftThread, sendDueDrafts, setAiHear, setAiKnowledge, setAiPause, setAiWriter, setAiZernio, DM_AI_KILL_KEY } = await import("./aiReplies");
+const { assertPublicUrl, setHostLookup } = await import("./publicHost");
+const { clearDmKnowledgeCache, DM_AI_ERROR_TEXT } = await import("@toreroflow/core");
+// DNS as a table: one name that points inside, every other name public.
+setHostLookup(async (host) => [{ address: host === "inside.example" ? "10.0.0.7" : "93.184.216.34", family: 4 }]);
 
 type Row = Record<string, any>;
+// What the worker logs is kept, not printed: at the end, no token and no key may be in it.
+const logged: string[] = [];
+console.error = (...parts: unknown[]) => void logged.push(parts.map(String).join(" "));
 let n = 0;
 const id = (p: string) => `${p}${++n}`;
 const dup = () => new Prisma.PrismaClientKnownRequestError("Unique constraint failed", { code: "P2002", clientVersion: "check" });
 // The scenarios from before live sources keep their exact bubbles: their brand has the disclosure off.
-const LEGACY_BRAND = { disclose: false };
-const db = { accounts: [] as Row[], settings: [] as Row[], threads: [] as Row[], contacts: [] as Row[], messages: [] as Row[], drafts: [] as Row[], runs: [] as Row[], kill: null as Row | null, brand: LEGACY_BRAND as Row | null };
+// Its owner text alert link is saved, as Deploy asks (C7): it is not knowledge, so no prompt changes.
+const ALERT_URL = "https://dudrents.biz/api/bot/alerts/handoff";
+const LEGACY_BRAND = { disclose: false, sources: [{ kind: "alert", url: ALERT_URL }] };
+const db = { accounts: [] as Row[], settings: [] as Row[], threads: [] as Row[], contacts: [] as Row[], messages: [] as Row[], drafts: [] as Row[], runs: [] as Row[], app: [] as Row[], kill: null as Row | null, brand: LEGACY_BRAND as Row | null };
+/** A Prisma where on one row, as far as these fakes need it: equality, in, not, has, startsWith, gt, gte, lt, lte, OR. Dates compare by time. */
+const val = (x: unknown) => (x instanceof Date ? x.getTime() : (x ?? null));
+const match = (row: Row, where: Row = {}): boolean =>
+  Object.entries(where).every(([k, v]) => {
+    if (v === undefined) return true;
+    if (k === "OR") return (v as Row[]).some((w) => match(row, w));
+    if (v === null || typeof v !== "object" || v instanceof Date) return val(row[k]) === val(v);
+    return Object.entries(v as Row).every(([op, y]) => {
+      const x = val(row[k]);
+      if (op === "in") return (y as unknown[]).includes(x);
+      if (op === "not") return x !== val(y);
+      if (op === "has") return (row[k] ?? []).includes(y);
+      if (op === "startsWith") return typeof x === "string" && x.startsWith(y as string);
+      if (x === null) return false;
+      return op === "gt" ? x > val(y)! : op === "gte" ? x >= val(y)! : op === "lt" ? x < val(y)! : op === "lte" ? x <= val(y)! : true;
+    });
+  });
 
 const apply = (row: Row, data: Row) => {
   for (const [k, v] of Object.entries(data)) if (v !== undefined) row[k] = v;
@@ -47,7 +90,47 @@ const compose = (t: Row) => {
 };
 const prisma = getPrisma() as unknown as Record<string, unknown>;
 const fake = (name: string, value: object) => Object.defineProperty(prisma, name, { value, configurable: true });
-fake("appSetting", { findUnique: async ({ where }: Row) => (where.agencyId_key.key === DM_AI_KILL_KEY && db.kill ? db.kill : null) });
+fake("appSetting", {
+  findUnique: async ({ where }: Row) => (where.agencyId_key.key === DM_AI_KILL_KEY ? db.kill : (db.app.find((a) => a.key === where.agencyId_key.key) ?? null)),
+  upsert: async ({ where, create, update }: Row) => {
+    const had = db.app.find((a) => a.key === where.agencyId_key.key);
+    return had ? Object.assign(had, update) : (db.app.push({ ...create }), create);
+  },
+});
+// The quiet chats of native Instagram come from one raw query (C19, C25): its text is pinned, and the same
+// conditions are applied here as Postgres would. Values in order: quiet since, window start, now.
+let quietSql = "";
+fake("$queryRaw", async (strings: TemplateStringsArray, quietBefore: Date, windowStart: Date, now: Date) => {
+  quietSql = strings.join("?").replace(/\s+/g, " ");
+  return db.threads
+    .filter((t) => {
+      const a = db.accounts.find((x) => x.id === t.dmAccountId)!;
+      const s = db.settings.find((x) => x.dmAccountId === a.id);
+      // Their newest message that is still there: one they took back is not read, so it is not counted.
+      const newestIn = db.messages.filter((m) => m.threadId === t.id && m.direction === "in" && !m.unsentAt).sort((x, y) => y.sentAt - x.sentAt)[0];
+      return (
+        t.source === "native" &&
+        t.lastDirection === "in" &&
+        t.status !== "done" &&
+        !t.pausedAt &&
+        !t.aiOff &&
+        !t.aiHandoffAt &&
+        t.lastInboundAt <= quietBefore &&
+        t.lastInboundAt > windowStart &&
+        t.windowEndsAt > now &&
+        (!t.aiPausedUntil || t.lastInboundAt > t.aiPausedUntil) &&
+        a.transport === "native" &&
+        a.status === "active" &&
+        a.platform === "instagram" &&
+        s?.enabled === true &&
+        !!newestIn &&
+        !db.drafts.some((d) => d.threadId === t.id && d.forExternalId === newestIn.externalId)
+      );
+    })
+    .sort((x, y) => x.lastInboundAt - y.lastInboundAt)
+    .slice(0, 25)
+    .map((t) => ({ id: t.id }));
+});
 fake("dmThread", {
   findUnique: async ({ where }: Row) => {
     const t = db.threads.find((x) => x.id === where.id);
@@ -105,17 +188,31 @@ fake("dmThread", {
       .map((t) => ({ id: t.id }));
   },
   update: async ({ where, data }: Row) => apply(db.threads.find((t) => t.id === where.id)!, data),
+  // C20: "we spoke last" lands only where their last message is still the one that was checked.
+  updateMany: async ({ where, data }: Row) => {
+    const hit = db.threads.filter((t) => match(t, where));
+    hit.forEach((t) => apply(t, data));
+    return { count: hit.length };
+  },
+  // The look at Instagram stores what it finds through the worker's own ingest (dm.ts).
+  upsert: async ({ where, update }: Row) => {
+    const k = where.dmAccountId_contactId;
+    return apply(db.threads.find((t) => t.dmAccountId === k.dmAccountId && t.contactId === k.contactId)!, update);
+  },
 });
+const newestFirst = (rows: Row[]) => [...rows].sort((a, b) => b.sentAt - a.sentAt);
 fake("dmMessage", {
-  findMany: async ({ where, take }: Row) =>
-    db.messages
-      .filter((m) => m.threadId === where.threadId && !m.unsentAt && m.status === "sent")
-      .sort((a, b) => b.sentAt - a.sentAt)
-      .slice(0, take),
+  findMany: async ({ where, take }: Row) => newestFirst(db.messages.filter((m) => m.threadId === where.threadId && !m.unsentAt && m.status === "sent")).slice(0, take),
   findFirst: async ({ where }: Row) =>
-    db.messages
-      .filter((m) => m.threadId === where.threadId && m.direction === where.direction && (!where.sentAt || m.sentAt > where.sentAt.gt) && !(where.NOT?.text?.in ?? []).includes(m.text))
-      .sort((a, b) => b.sentAt - a.sentAt)[0] ?? null,
+    newestFirst(db.messages.filter((m) => m.threadId === where.threadId && m.direction === where.direction && (where.unsentAt !== null || !m.unsentAt) && (!where.sentAt || m.sentAt > where.sentAt.gt) && !(where.NOT?.text?.in ?? []).includes(m.text)))[0] ?? null,
+  findUnique: async ({ where }: Row) => db.messages.find((m) => m.threadId === where.threadId_externalId.threadId && m.externalId === where.threadId_externalId.externalId) ?? null,
+  count: async ({ where }: Row) => db.messages.filter((m) => m.threadId === where.threadId).length,
+  create: async ({ data }: Row) => {
+    const row = { id: id("m"), unsentAt: null, transcript: null, status: "sent", ...data, attachments: data.attachments === Prisma.JsonNull ? null : data.attachments };
+    db.messages.push(row);
+    return row;
+  },
+  update: async ({ where, data }: Row) => apply(db.messages.find((m) => m.id === where.id)!, data),
   upsert: async ({ where, create }: Row) => {
     const had = db.messages.find((m) => m.threadId === where.threadId_externalId.threadId && m.externalId === where.threadId_externalId.externalId);
     if (had) return had;
@@ -124,42 +221,124 @@ fake("dmMessage", {
     return row;
   },
 });
+const ordered = (rows: Row[], orderBy?: Row) => {
+  const [key, dir] = Object.entries(orderBy ?? {})[0] ?? [];
+  if (!key) return rows;
+  const up = [...rows].sort((a, b) => (val(a[key]) as number) - (val(b[key]) as number));
+  return dir === "desc" ? up.reverse() : up;
+};
 fake("dmAiDraft", {
   create: async ({ data }: Row) => {
     if (db.drafts.some((d) => d.threadId === data.threadId && d.forExternalId === data.forExternalId)) throw dup();
-    const row = { id: id("d"), bubbles: [], note: null, stage: null, reason: null, sendAt: null, sentAt: null, sentHow: null, messageExternalId: null, costCents: 0, createdAt: new Date(), updatedAt: new Date(), ...data };
+    const row = { id: id("d"), kind: "reply", asked: false, bubbles: [], note: null, stage: null, reason: null, model: null, sendAt: null, sentAt: null, sentHow: null, messageExternalId: null, costCents: 0, createdAt: new Date(), updatedAt: new Date(), ...data };
     db.drafts.push(row);
     return row;
   },
   update: async ({ where, data }: Row) => apply(db.drafts.find((d) => d.id === where.id)!, data),
+  // The claim of a reply that was cut off mid-write, when a try row takes its place.
+  delete: async ({ where }: Row) => db.drafts.splice(db.drafts.findIndex((d) => d.id === where.id), 1)[0],
   updateMany: async ({ where, data }: Row) => {
-    const hit = db.drafts.filter((d) => (!where.id || d.id === where.id) && (!where.threadId || d.threadId === where.threadId) && d.status === where.status);
+    const hit = db.drafts.filter((d) => match(d, where));
     hit.forEach((d) => apply(d, data));
     return { count: hit.length };
   },
-  findMany: async ({ where }: Row) => db.drafts.filter((d) => d.status === where.status && d.sendAt && d.sendAt <= where.sendAt.lte).sort((a, b) => a.sendAt - b.sendAt).map((d) => ({ id: d.id })),
+  // What the AI itself sent in a chat (its lines read as YOU, every other outgoing line as OWNER), and the rows that are due.
+  findMany: async ({ where, orderBy, take }: Row) => ordered(db.drafts.filter((d) => match(d, where)), orderBy).slice(0, take ?? 1000),
   findUniqueOrThrow: async ({ where }: Row) => ({ ...db.drafts.find((d) => d.id === where.id)! }),
-  // The newest sent AI reply of a chat (the disclosure check).
-  findFirst: async ({ where }: Row) => db.drafts.filter((d) => d.threadId === where.threadId && d.status === where.status && d.sentAt).sort((a, b) => b.sentAt - a.sentAt)[0] ?? null,
-  count: async ({ where }: Row) => db.drafts.filter((d) => d.dmAccountId === where.dmAccountId && d.status === "sent" && d.sentHow === "auto" && d.sentAt > where.sentAt.gt).length,
+  // A thanks row of the chat in the last 24 hours, the newest sent AI reply of a chat (the disclosure check), a send of our own (dm.ts).
+  findFirst: async ({ where, orderBy }: Row) => ordered(db.drafts.filter((d) => match(d, where)), orderBy)[0] ?? null,
+  // Sent toward the daily cap, and replies written in one chat in a day (C27).
+  count: async ({ where }: Row) => db.drafts.filter((d) => match(d, where)).length,
 });
-fake("dmAutomationRun", { findFirst: async ({ where }: Row) => db.runs.find((r) => r.dmAccountId === where.dmAccountId && r.eventKey === where.eventKey && where.status.in.includes(r.status)) ?? null });
-fake("dmContact", { update: async ({ where, data }: Row) => apply(db.contacts.find((c) => c.id === where.id)!, data) });
-fake("dmAccount", { update: async ({ where, data }: Row) => apply(db.accounts.find((a) => a.id === where.id)!, data) });
+fake("dmAutomationRun", { findFirst: async ({ where }: Row) => db.runs.find((r) => match(r, where)) ?? null });
+fake("dmContact", {
+  update: async ({ where, data }: Row) => apply(db.contacts.find((c) => c.id === where.id)!, data),
+  findUnique: async ({ where }: Row) => db.contacts.find((c) => c.externalId === where.dmAccountId_externalId.externalId) ?? null,
+});
+fake("dmAccount", {
+  update: async ({ where, data }: Row) => apply(db.accounts.find((a) => a.id === where.id)!, data),
+  findFirst: async ({ where }: Row) => db.accounts.find((a) => match(a, where)) ?? null,
+  // The brand's other accounts (the own-account rule).
+  findMany: async ({ where }: Row) => db.accounts.filter((a) => match(a, where)),
+});
+fake("dmAiSettings", { findUnique: async ({ where }: Row) => db.settings.find((s) => s.dmAccountId === where.dmAccountId) ?? null });
 fake("client", { findUnique: async () => ({ agencyId: "A" }) });
-fake("systemAlert", { upsert: async () => ({}) });
+let alerts: Row[] = [];
+fake("systemAlert", { upsert: async ({ where, create }: Row) => (alerts.push({ ...create, key: where.agencyId_key.key }), {}) });
 
 // ---- Claude, Instagram and Zernio, faked ----
-let writes: Array<{ system: string; user: string; apiKey?: string }> = [];
-let answer: Row | Error = { action: "reply", bubbles: ["Hi! We are open 7 AM to 8 PM."], stage: "engaged", note: "Asked about hours", reason: "hours" };
-setAiWriter(async (system, user, apiKey) => {
-  writes.push({ system, user, apiKey });
-  if (answer instanceof Error) throw answer;
-  return { text: JSON.stringify(answer), model: "claude-check", inputTokens: 1200, outputTokens: 80, refused: false };
+let writes: Array<{ stable: string; volatile: string; user: string; apiKey?: string }> = [];
+// What the model answers: a whole decision. The cleaner takes the exclamation mark and the last period out of it.
+const HOURS = "Hi We are open 7 AM to 8 PM";
+const HOLDING = "Lemme check on that";
+const decision = (patch: Row = {}): Row => ({
+  label: "business",
+  action: "reply",
+  handoff: "none",
+  bubbles: ["Hi! We are open 7 AM to 8 PM."],
+  asked: false,
+  quote: { slug: "", days: 0, start: "", area: "" },
+  facts: { car: "", dates: "", area: "", age: "", insurance: "" },
+  stage: "engaged",
+  note: "Asked about hours",
+  reason: "hours",
+  ...patch,
 });
-setAiPause(async () => undefined);
+let answer: Row | Error = decision();
+// What the model call throws instead, when set: the errors of the Anthropic SDK, in the shapes of core's dmAiError.check.ts.
+let fails: unknown = null;
+const sdk = (status: number, type: string, message: string, details?: { error_code: string }) => ({
+  status,
+  error: { type: "error", error: { type, message, ...(details ? { details } : {}) }, request_id: "req_fixture" },
+  message: `${status} ${JSON.stringify({ type: "error", error: { type, message } })}`,
+});
+// Something that happens while the model writes, once.
+let onWrite: (() => unknown) | null = null;
+setAiWriter(async (prompt, apiKey) => {
+  writes.push({ ...prompt, apiKey });
+  const then = onWrite;
+  onWrite = null;
+  await then?.();
+  // A fresh Error each time, as the SDK throws them: core hangs what it had already decided on the error it passes on.
+  const thrown = (fails ?? (answer instanceof Error ? answer : null)) as { message?: string } | null;
+  if (thrown) throw Object.assign(new Error(thrown.message ?? ""), thrown);
+  return { text: JSON.stringify(answer), model: "claude-check", inputTokens: 10_000, cacheWriteTokens: 20_000, cacheReadTokens: 100_000, outputTokens: 1_000, refused: false };
+});
+// The waits and typing pauses, recorded and not waited.
+let pauses: number[] = [];
+// Something that happens while a send waits or types, once.
+let onPause: (() => void) | null = null;
+setAiPause(async (ms) => {
+  pauses.push(ms);
+  const then = onPause;
+  onPause = null;
+  then?.();
+});
+// What the draft rows being sent looked like the moment each message left (C18).
+let leaving: Row[] = [];
 type Call = { url: string; body: Row | null };
 let calls: Call[] = [];
+// The look at Instagram before a send and for a new chat's history: what the conversation holds, or an outage.
+let reads: string[] = [];
+let convo: Row[] = [];
+let convoDown = false;
+// The owner text alert link: what was posted, and what it answers (a status, or "down" for no answer). Its own
+// contract: a text that went out is 201 with accepted true, and a dry run is 200 with ok and dryRun.
+let alertCalls: Array<{ url: string; headers: Headers; body: Row; redirect: unknown; timed: boolean; limit: number | undefined }> = [];
+let alertAnswer: number | "down" = 201;
+let alertBody: Row | null = null;
+// Every time limit a request was given: the newest one is the limit of the call being made.
+const timeouts: number[] = [];
+const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+AbortSignal.timeout = (ms: number) => (timeouts.push(ms), realTimeout(ms));
+// A voice note: Instagram gives a fresh link, the CDN the bytes, and the captions service is a script.
+const VOICE_URL = "https://cdn.fbsbx.com/v/voice-note.mp4";
+let voiceBytes = 2048;
+// How long the CDN takes to give the bytes.
+let voiceWait = 0;
+let heardFiles: string[] = [];
+let hearing: (file: string) => Promise<string | null> = async () => "do you have the urus this weekend";
+setAiHear((file) => (heardFiles.push(file), hearing(file)), 80);
 // The brand's live fleet source (Dud Rents' bot API), up or down.
 const FLEET_URL = "https://dudrents.biz/api/bot/fleet-availability";
 let fleetDown = false;
@@ -178,9 +357,25 @@ globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
     return new Response(JSON.stringify(fleet), { status: 200, headers: { "Content-Type": "application/json" } });
   }
   const body = init?.body ? (JSON.parse(String(init.body)) as Row) : null;
-  calls.push({ url, body });
-  if (!url.startsWith("https://graph.instagram.com/")) throw new Error(`unexpected fetch ${url}`);
   const ok = (b: object) => new Response(JSON.stringify(b), { status: 200, headers: { "Content-Type": "application/json" } });
+  if (url === ALERT_URL || url.startsWith("https://inside.example/")) {
+    alertCalls.push({ url, headers: new Headers(init?.headers), body: body!, redirect: init?.redirect, timed: !!init?.signal, limit: timeouts.at(-1) });
+    if (alertAnswer === "down") throw new Error("connect ETIMEDOUT");
+    return new Response(JSON.stringify({ ...(alertBody ?? (alertAnswer === 201 ? { accepted: true } : { ok: alertAnswer < 300 })), secretEcho: "SRC-KEY" }), { status: alertAnswer });
+  }
+  if (url === VOICE_URL) {
+    if (voiceWait) await new Promise((done) => setTimeout(done, voiceWait));
+    return new Response(new Uint8Array(voiceBytes), { status: 200, headers: { "Content-Type": "audio/mp4" } });
+  }
+  if (url.includes("/me/conversations?platform=instagram&user_id=")) {
+    reads.push(url);
+    return convoDown ? new Response(JSON.stringify({ error: { message: "Please retry your request later.", code: 2 } }), { status: 500 }) : ok({ data: convo.length ? [{ id: "conv-live", messages: { data: convo } }] : [] });
+  }
+  // One message, asked for by its id (a fresh link for a voice note). Only the ones named mid.voice still have their sound.
+  if (/\/mid\.[\w.]+\?fields=/.test(url)) return ok({ id: "mid", attachments: { data: [{ mime_type: "audio/mp4", video_data: url.includes("/mid.voice") ? { url: VOICE_URL } : {} }] } });
+  calls.push({ url, body });
+  if (body?.message) leaving.push(...db.drafts.filter((d) => d.status === "sending").map((d) => ({ kind: d.kind, bubbles: [...d.bubbles], stamped: !!d.sentAt })));
+  if (!url.startsWith("https://graph.instagram.com/")) throw new Error(`unexpected fetch ${url}`);
   if (url.endsWith("/me/messages")) return ok(body?.sender_action ? { recipient_id: "IGSID" } : { message_id: `mid.ai${calls.length}`, recipient_id: "IGSID" });
   throw new Error(`unexpected Graph call ${url}`);
 }) as typeof fetch;
@@ -192,11 +387,12 @@ setAiZernio({ conversationMessages: async () => zernioMessages } as never);
 // ---- fixtures ----
 const T0 = new Date("2026-11-27T15:00:00Z");
 const at = (s: number) => new Date(T0.getTime() + s * 1000);
+const ME = "17841400000000001";
 db.accounts.push(
-  { id: "ig", socialAccountId: "sa-ig", platform: "instagram", transport: "native", status: "active", accessTokenEnc: encryptSecret("IG-TOKEN"), username: "sample.handle", clientId: "c1" },
+  { id: "ig", socialAccountId: "sa-ig", platform: "instagram", transport: "native", status: "active", accessTokenEnc: encryptSecret("IG-TOKEN"), username: "sample.handle", externalId: ME, clientId: "c1" },
   { id: "fb", socialAccountId: "sa-fb", platform: "facebook", transport: "zernio", status: "active", accessTokenEnc: null, username: "samplepage", providerAccountId: "z-fb", clientId: "c1" },
 );
-function chat(text: string, patch: Row = {}, account = "ig"): Row {
+function chat(text: string | null, patch: Row = {}, account = "ig"): Row {
   const c = { id: id("c"), externalId: id("IGSID-"), displayName: "Alex", handle: "alex.sample", stage: "new", tags: [] as string[] };
   db.contacts.push(c);
   const inboundAt = at(-120);
@@ -212,13 +408,16 @@ function chat(text: string, patch: Row = {}, account = "ig"): Row {
     aiHandoffAt: null,
     aiHandoffReason: null,
     aiPausedUntil: null,
+    aiLabel: null,
+    aiLabelLocked: false,
+    aiFacts: null,
     lastDirection: "in",
     lastInboundAt: inboundAt,
     windowEndsAt: new Date(inboundAt.getTime() + 24 * 3600_000),
     ...patch,
   };
   db.threads.push(t);
-  if (account === "ig") db.messages.push({ id: id("m"), threadId: t.id, externalId: id("mid.in"), direction: "in", text, status: "sent", sentAt: inboundAt, unsentAt: null, attachments: null });
+  if (account === "ig") db.messages.push({ id: id("m"), threadId: t.id, externalId: id("mid.in"), direction: "in", text, transcript: null, status: "sent", sentAt: t.lastInboundAt, unsentAt: null, attachments: null });
   return t;
 }
 const settings = (patch: Row) => {
@@ -226,14 +425,32 @@ const settings = (patch: Row) => {
   db.settings.push({ dmAccountId: "ig", ...patch });
 };
 const reset = () => {
-  for (const k of ["threads", "contacts", "messages", "drafts", "runs", "settings"] as const) db[k] = [];
+  for (const k of ["threads", "contacts", "messages", "drafts", "runs", "settings", "app"] as const) db[k] = [];
   db.kill = null;
   db.brand = LEGACY_BRAND;
   fleetDown = false;
   clearDmKnowledgeCache();
   calls = [];
   writes = [];
-  answer = { action: "reply", bubbles: ["Hi! We are open 7 AM to 8 PM."], stage: "engaged", note: "Asked about hours", reason: "hours" };
+  alerts = [];
+  pauses = [];
+  onPause = null;
+  onWrite = null;
+  leaving = [];
+  reads = [];
+  convo = [];
+  convoDown = false;
+  alertCalls = [];
+  alertAnswer = 201;
+  alertBody = null;
+  heardFiles = [];
+  answer = decision();
+  fails = null;
+};
+/** Their next message in a chat, s seconds after T0. */
+const says = (t: Row, text: string | null, s: number, more: Row = {}) => {
+  db.messages.push({ id: id("m"), threadId: t.id, externalId: id("mid.in"), direction: "in", text, transcript: null, status: "sent", sentAt: at(s), unsentAt: null, attachments: null, ...more });
+  Object.assign(t, { lastDirection: "in", lastInboundAt: at(s), windowEndsAt: new Date(at(s).getTime() + 24 * 3600_000) });
 };
 
 // 1. OFF by default: no settings row, nothing is written or called.
@@ -246,6 +463,12 @@ assert.equal(writes.length + calls.length, 0, "no model or Instagram call");
 settings({ enabled: false, mode: "autopilot" });
 await aiTick(T0);
 assert.equal(db.drafts.length, 0);
+// Off is for what the AI does on its own. A person can still ask for a draft there (DESIGN 4.6): it waits for
+// that person, and no tick ever sends it.
+const offDraft = await draftThread(db.threads[0]!.id, "request", T0, "u1");
+assert.deepEqual([offDraft?.status, offDraft?.bubbles, offDraft?.sendAt], ["draft", [HOURS], null], "a draft on request with AI replies off");
+await aiTick(at(3600));
+assert.deepEqual([db.drafts.length, sends().length, db.settings[0]!.enabled], [1, 0, false], "nothing more is written, nothing is sent, and the account stays off");
 
 // 2. Drafts only: written, left for a person, never sent.
 reset();
@@ -254,10 +477,15 @@ const t2 = chat("Are you open on Sundays?");
 await aiTick(T0);
 assert.equal(db.drafts.length, 1);
 assert.equal(db.drafts[0]!.status, "draft");
-assert.deepEqual(db.drafts[0]!.bubbles, ["Hi! We are open 7 AM to 8 PM."]);
-assert.ok(db.drafts[0]!.costCents > 0, "the spend is metered");
-assert.match(writes[0]!.system, /assistant for Sample Client/);
-assert.match(writes[0]!.user, /THEM: Are you open on Sundays\?/);
+assert.deepEqual([db.drafts[0]!.kind, db.drafts[0]!.asked, db.drafts[0]!.bubbles], ["reply", false, [HOURS]]);
+// The spend is metered at each kind's own price: 10 000 tokens in, 20 000 written to the cache, 100 000 read from it, 1 000 out.
+assert.deepEqual([db.drafts[0]!.model, db.drafts[0]!.inputTokens, db.drafts[0]!.outputTokens, db.drafts[0]!.costCents], ["claude-check", 130_000, 1_000, 12]);
+assert.match(writes[0]!.stable, /^You write Instagram messages as the owner of Sample Client/);
+assert.match(writes[0]!.user, /^Person: Alex\n\nConversation so far \(oldest first\):\nTHEM: Are you open on Sundays\?\n/);
+assert.match(writes[0]!.volatile, /^Label so far: none yet\nKnown facts: none yet$/m);
+assert.equal(t2.aiLabel, "business", "the label the AI picked is on the chat");
+assert.equal(t2.aiHandoffAt, null);
+assert.ok(notified.some((e) => e.threadId === t2.id && e.kind === "thread"), "and the open Inboxes are told");
 await aiTick(at(3600));
 assert.equal(sends().length, 0, "drafts only never sends");
 // Idempotent: the same message is never written for twice.
@@ -265,26 +493,48 @@ await draftQuietThreads(at(10));
 assert.equal(db.drafts.filter((d) => d.threadId === t2.id).length, 1);
 assert.equal(writes.length, 1);
 
-// 3. Autopilot: queued behind the delay, sent with typing, the chat updated.
+// 3. Autopilot: queued until 47.5 s after their message, sent with typing, the chat updated.
 reset();
-settings({ enabled: true, mode: "autopilot", replyDelayMinSec: 30, replyDelayMaxSec: 30 });
-const t3 = chat("What time do you open?");
+settings({ enabled: true, mode: "autopilot", replyDelayMinSec: 300, replyDelayMaxSec: 300 });
+const t3 = chat("What time do you open?", { lastInboundAt: at(-30), windowEndsAt: at(24 * 3600) });
 await aiTick(T0);
 assert.equal(db.drafts[0]!.status, "queued");
-assert.equal(+db.drafts[0]!.sendAt, +at(30));
-await sendDueDrafts(at(10));
-assert.equal(sends().length, 0, "not before the delay");
-await sendDueDrafts(at(31));
+assert.equal(+db.drafts[0]!.sendAt, +at(17.5), "47.5 s after their message, whatever delay the account's row holds");
+await sendDueDrafts(at(11));
+assert.equal(sends().length, 0, "not taken more than 6 seconds before its time");
+assert.equal(pauses.length, 0);
+// Taken 5.5 s early: it waits those out, less the typing time, so the first bubble leaves on its second (ticks are 5 s apart).
+reads = [];
+await sendDueDrafts(at(12));
 assert.equal(sends().length, 1);
 assert.equal(typing().length, 1, "the typing dots first");
+assert.ok(Math.abs(pauses[0]! - (5500 - 1545)) < 500, `waited the rest of its 47.5 s, less the typing (${pauses[0]} ms)`);
+assert.equal(pauses[1], 1545, "then typed for as long as the line is");
+// C20: the chat is read from Instagram after the wait and before anything goes out.
+assert.equal(reads.length, 1, "one look at Instagram before the send");
+assert.match(reads[0]!, new RegExp(`user_id=${db.contacts.find((c) => c.id === t3.contactId)!.externalId}&`));
+// C18: the words and the moment the send started are on the row, and the send is the AI's own to the echo hook.
+assert.ok(db.drafts[0]!.sentAt, "the send is stamped");
 assert.equal(db.drafts[0]!.status, "sent");
 assert.equal(db.drafts[0]!.sentHow, "auto");
 assert.equal(t3.lastDirection, "out");
 assert.ok(notified.some((e) => e.threadId === t3.id && e.kind === "out"), "an AI send tells the open Inboxes");
 assert.equal(db.contacts.find((c) => c.id === t3.contactId)!.stage, "engaged", "the stage it chose");
-assert.ok(db.messages.some((m) => m.threadId === t3.id && m.direction === "out" && m.text === "Hi! We are open 7 AM to 8 PM."));
+const own3 = db.messages.find((m) => m.threadId === t3.id && m.direction === "out" && m.text === HOURS)!;
+assert.ok(own3, "the cleaned line is what went out");
 await sendDueDrafts(at(120));
 assert.equal(sends().length, 1, "sent once");
+// The next turn reads its own line as YOU, and a line typed on the phone as OWNER.
+own3.sentAt = at(18);
+db.messages.push({ id: id("m"), threadId: t3.id, externalId: id("mid.phone"), direction: "out", text: "Come by at 9", transcript: null, status: "sent", sentAt: at(40), unsentAt: null, attachments: null });
+says(t3, "ok and Sundays?", 50);
+await draftThread(t3.id, "auto", at(90));
+assert.match(writes.at(-1)!.user, /\nTHEM: What time do you open\?\nYOU: Hi We are open 7 AM to 8 PM\nOWNER: Come by at 9\nTHEM: ok and Sundays\?\n/);
+// A chat that waited longer than 47.5 s is answered at once.
+assert.equal(+db.drafts.at(-1)!.sendAt, +at(97.5));
+const t3old = chat("Still open?");
+await draftThread(t3old.id, "auto", at(90));
+assert.equal(+db.drafts.at(-1)!.sendAt, +at(90), "never before now");
 
 // 4. Gates at send time.
 const queued = (patch: Row = {}, text = "What time do you open?") => {
@@ -300,6 +550,7 @@ db.kill = { value: { at: T0.toISOString(), by: "u1" } };
 await sendDueDrafts(at(1));
 assert.equal(sends().length, 0, "the kill switch stops it");
 assert.equal(db.drafts[0]!.status, "draft");
+assert.equal(alertCalls.length, 0, "the cap text is for the cap only, not for a send another gate stopped");
 // the window closed while it waited
 reset();
 settings({ enabled: true, mode: "autopilot", replyDelayMinSec: 0, replyDelayMaxSec: 0 });
@@ -338,12 +589,28 @@ assert.equal(sends().length, 0);
 // the daily cap: kept as a draft
 reset();
 settings({ enabled: true, mode: "autopilot", replyDelayMinSec: 0, replyDelayMaxSec: 0, dailyCap: 1 });
-db.drafts.push({ id: "old", dmAccountId: "ig", threadId: "x", forExternalId: "x", status: "sent", sentHow: "auto", sentAt: at(-60) });
+db.drafts.push({ id: "old", dmAccountId: "ig", threadId: "x", forExternalId: "x", status: "sent", sentHow: "auto", kind: "reply", sentAt: at(-60) });
 queued();
 await draftQuietThreads(T0);
 await sendDueDrafts(at(1));
 assert.equal(sends().length, 0);
 assert.equal(db.drafts.find((d) => d.id !== "old")!.status, "draft");
+// The owner is told the cap was hit: one text, with the code and nothing of the customer. Not a handoff, so the chat is not marked texted.
+assert.deepEqual(alertCalls.map((c) => c.body), [{ account: "sample.handle", leadType: "business", reason: "daily_cap" }]);
+assert.equal(db.threads[0]!.aiAlertAt ?? null, null);
+// The next reply the cap stops that day sends no second text.
+queued({}, "And on Sundays?");
+await draftQuietThreads(T0);
+await sendDueDrafts(at(1));
+assert.equal(alertCalls.length, 1, "one daily cap text a day");
+// A follow-up sent today does not count toward the cap (A6): only replies, thanks lines and holding lines do.
+reset();
+settings({ enabled: true, mode: "autopilot", dailyCap: 1 });
+db.drafts.push({ id: "old", dmAccountId: "ig", threadId: "x", forExternalId: "x#follow1", status: "sent", sentHow: "auto", kind: "follow1", sentAt: at(-60) });
+queued();
+await draftQuietThreads(T0);
+await sendDueDrafts(at(1));
+assert.equal(sends().length, 1, "a sent follow-up leaves the cap alone");
 
 // 5. Never written for at all.
 reset();
@@ -359,34 +626,249 @@ const friend = chat("hi");
 db.contacts.find((c) => c.id === friend.contactId)!.tags = ["Friend"];
 const auto = chat("GUIDE");
 db.runs.push({ dmAccountId: "ig", eventKey: `message:${db.messages.find((m) => m.threadId === auto.id)!.externalId}`, status: "sent" });
+// R11: the brand's other Instagram account writes in. The two never answer each other.
+db.accounts.push({ id: "ig2", socialAccountId: "sa-ig2", platform: "instagram", transport: "native", status: "active", accessTokenEnc: null, username: "Sample.Second", clientId: "c1" });
+const sibling = chat("yo");
+db.contacts.find((c) => c.id === sibling.contactId)!.handle = "@sample.second";
 await aiTick(T0);
-assert.equal(db.drafts.length, 0, "paused, off, handed off, team pause, they spoke last, window, still typing, friend, automation answered");
-assert.equal(writes.length, 0);
-
-// 6. Handoff rules before the model, and the model's own handoff and stop.
+db.accounts.pop();
+assert.equal(writes.length, 0, "paused, off, handed off, team pause, they spoke last, window, still typing, friend, automation answered, own account");
+// C25: a friend, an automation's answer and the own account get a skipped row, so they are not picked on every tick. The rest get none.
+assert.deepEqual(
+  db.drafts.map((d) => [d.threadId, d.status, d.reason]),
+  [
+    [friend.id, "skipped", "Tagged friend: the AI never replies to friends"],
+    [auto.id, "skipped", "An automation answered this message"],
+    [sibling.id, "skipped", "One of the brand's own accounts: the two never answer each other"],
+  ],
+);
+// C19: with a row for their newest message, none of them is picked again.
+assert.equal(await draftQuietThreads(T0), 0);
+assert.equal(db.drafts.length, 3);
+// The raw query that picks them, pinned (C24): the pause compared with their message (C25), and no row for their newest message (C19).
+assert.match(quietSql, /\(t\."aiPausedUntil" IS NULL OR t\."lastInboundAt" > t\."aiPausedUntil"\)/);
+assert.match(quietSql, /NOT EXISTS \( SELECT 1 FROM "DmAiDraft" d WHERE d\."threadId" = t\."id" AND d\."forExternalId" = \( SELECT m\."externalId" FROM "DmMessage" m WHERE m\."threadId" = t\."id" AND m\."direction" = 'in' AND m\."unsentAt" IS NULL ORDER BY m\."sentAt" DESC, m\."id" DESC LIMIT 1 \) \)/);
+// Their newest message is the newest one still there: a chat that holds only messages they took back is not picked.
+assert.match(quietSql, /AND EXISTS \( SELECT 1 FROM "DmMessage" m WHERE m\."threadId" = t\."id" AND m\."direction" = 'in' AND m\."unsentAt" IS NULL \)/);
+assert.match(quietSql, /t\."source" = 'native' AND t\."lastDirection" = 'in' AND t\."status" <> 'done' AND t\."pausedAt" IS NULL AND t\."aiOff" = false AND t\."aiHandoffAt" IS NULL AND t\."lastInboundAt" <= \? AND t\."lastInboundAt" > \? AND t\."windowEndsAt" > \?/);
+assert.match(quietSql, /a\."transport" = 'native' AND a\."status" = 'active' AND a\."platform" = 'instagram' AND s\."enabled" = true/);
+// C25: a message that came while a person had the chat is not answered when the pause runs out, only one written after it.
 reset();
 settings({ enabled: true, mode: "autopilot" });
+const during = chat("you there?", { aiPausedUntil: at(-60) });
+const after = chat("hello again", { aiPausedUntil: at(-600) });
+await draftQuietThreads(T0);
+assert.deepEqual(db.drafts.map((d) => d.threadId), [after.id], "their message from before the pause ended is left to the person");
+assert.equal(during.lastDirection, "in");
+
+// 6. The decision as rows. A handoff rule forces the handoff, and the model still picks the label and writes the holding line.
+reset();
+settings({ enabled: true, mode: "autopilot" });
+answer = decision({ label: "booking", action: "handoff", handoff: "other", bubbles: ["One sec, checking on that"], reason: "price" });
 const th = chat("How much is a class for a group of 6?");
 await aiTick(T0);
-assert.equal(writes.length, 0, "a rule match never reaches the model");
-assert.equal(db.drafts[0]!.status, "handoff");
-assert.equal(th.aiHandoffReason, "Asked about price");
-assert.ok(th.aiHandoffAt);
-answer = { action: "handoff", bubbles: [], stage: "engaged", note: "", reason: "Not sure about mats" };
+assert.equal(writes.length, 1, "a rule match goes through the model too");
+assert.match(writes[0]!.volatile, /^About this turn: Asked about price\. A person takes over this chat: choose "handoff"\.$/m);
+const dh = db.drafts[0]!;
+assert.deepEqual([dh.status, dh.kind, dh.asked, dh.bubbles, dh.reason], ["queued", "handoff", false, ["One sec, checking on that"], "Asked about price"], "the holding line waits in the queue like a reply");
+assert.equal(th.aiHandoffReason, "deal: Asked about price", "a handoff stores its code");
+assert.equal(+th.aiHandoffAt, +T0);
+assert.equal(th.aiLabel, "booking");
+// C2: the owner is texted the moment the handoff is stored, before the holding line goes out: the account, the lead type, the code.
+assert.equal(sends().length, 0);
+assert.deepEqual(alertCalls.map((c) => [c.url, c.body]), [[ALERT_URL, { account: "sample.handle", leadType: "booking", reason: "deal" }]]);
+assert.equal(+th.aiAlertAt, +T0, "the chat shows the owner was texted");
+// The holding line goes out although the chat is handed off, and although they wrote again while it waited (C2).
+says(th, "hello?", 0);
+await aiTick(at(60));
+assert.deepEqual(sends().map((c) => c.body!.message.text), ["One sec, checking on that"]);
+assert.equal(dh.status, "sent");
+assert.equal(db.drafts.filter((d) => d.threadId === th.id).length, 1, "and nothing more is written for a chat the team has");
+assert.equal(alertCalls.length, 1, "one text for one handoff, and a holding line arms no follow-up");
+// Every other gate still holds for a holding line: the kill switch keeps it as a draft.
+reset();
+settings({ enabled: true, mode: "autopilot" });
+answer = decision({ label: "booking", action: "handoff", handoff: "deal", bubbles: [] });
+const thk = chat("Can you do a better deal?");
+await draftQuietThreads(T0);
+assert.deepEqual([db.drafts[0]!.status, db.drafts[0]!.bubbles], ["queued", [HOLDING]], "a handoff with nothing to say gets the fixed holding line");
+db.kill = { value: { at: T0.toISOString(), by: "u1" } };
+await sendDueDrafts(at(1));
+assert.equal(sends().length, 0, "the kill switch stops a holding line too");
+assert.equal(db.drafts[0]!.status, "draft");
+assert.ok(thk.aiHandoffAt, "the chat stays with the team");
+// A STOP they write after the handoff, while the holding line waits: no fresh turn would read it, so the send does. Nothing goes out.
+reset();
+settings({ enabled: true, mode: "autopilot" });
+answer = decision({ label: "booking", action: "handoff", handoff: "deal", bubbles: [] });
+const tho = chat("Can you do a better deal?");
+await aiTick(T0);
+says(tho, "STOP", 10);
+await aiTick(at(60));
+assert.deepEqual([sends().length, tho.aiOff, +tho.pausedAt, db.drafts.map((d) => [d.status, d.reason])], [0, true, +at(60), [["discarded", "They asked not to be messaged"]]], "a STOP after the handoff stops the holding line");
+// And a STOP that is not their newest message: it is read among everything they wrote since our last one.
+reset();
+settings({ enabled: true, mode: "autopilot" });
+answer = decision({ label: "booking", action: "handoff", handoff: "deal", bubbles: [] });
+const tho2 = chat("Can you do a better deal?");
+await aiTick(T0);
+says(tho2, "STOP", 10);
+says(tho2, "seriously", 12);
+await aiTick(at(60));
+assert.deepEqual([sends().length, tho2.aiOff, db.drafts.map((d) => [d.status, d.reason])], [0, true, [["discarded", "They asked not to be messaged"]]], "a STOP and one more message after the handoff stop the holding line");
+// The model's own handoff, with its code.
+reset();
+settings({ enabled: true, mode: "autopilot" });
+answer = decision({ action: "handoff", handoff: "not_on_site", bubbles: [], reason: "Not sure about mats" });
 const tm = chat("Can I bring my own mat?");
 await aiTick(T0);
-assert.equal(db.drafts.find((d) => d.threadId === tm.id)!.status, "handoff");
-assert.equal(tm.aiHandoffReason, "Not sure about mats");
-answer = { action: "stop", bubbles: [], stage: "won", note: "", reason: "they said thanks" };
+assert.deepEqual([db.drafts[0]!.status, db.drafts[0]!.kind], ["queued", "handoff"]);
+assert.equal(tm.aiHandoffReason, "not_on_site: Not sure about mats");
+// An answer that cannot be read: a quiet handoff, no line to the customer, no label.
+answer = { nonsense: true };
+const tq = chat("What do you offer?");
+await aiTick(T0);
+const dq = db.drafts.find((d) => d.threadId === tq.id)!;
+assert.deepEqual([dq.status, dq.kind, dq.bubbles, dq.sendAt], ["handoff", "handoff", [], null]);
+assert.equal(tq.aiHandoffReason, "no_answer: The AI's answer could not be read");
+assert.equal(tq.aiLabel, null);
+// Ignore: a skipped row, nothing sent, no handoff.
+reset();
+settings({ enabled: true, mode: "autopilot" });
+answer = decision({ action: "ignore", bubbles: [], stage: "won", note: "", reason: "they said thanks" });
 const ts = chat("thanks!");
 await aiTick(T0);
-assert.equal(db.drafts.find((d) => d.threadId === ts.id)!.status, "skipped");
-assert.equal(sends().length, 0);
-// a model failure is a failed row, never a send
+const dsk = db.drafts.find((d) => d.threadId === ts.id)!;
+assert.deepEqual([dsk.status, dsk.reason, dsk.bubbles], ["skipped", "No reply needed: they said thanks", []]);
+assert.equal(ts.aiHandoffAt, null);
+// A chat it cannot place (C1): a skipped row, no handoff and no label, and their next message gets a fresh turn.
+answer = decision({ label: "personal", action: "handoff", handoff: "unsure", bubbles: ["Hey"], reason: "A bare greeting" });
+const tu = chat("Yo");
+await aiTick(T0);
+const du = db.drafts.find((d) => d.threadId === tu.id)!;
+assert.deepEqual([du.status, du.reason, du.bubbles, du.sendAt], ["skipped", "A bare greeting", [], null], "unsure writes a skipped row");
+assert.deepEqual([tu.aiHandoffAt, tu.aiHandoffReason, tu.aiLabel], [null, null, null], "and sets no handoff and no label");
+assert.equal(alertCalls.length, 0, "an ignore and an unsure never text the owner (C1)");
+await sendDueDrafts(at(3600));
+assert.equal(sends().length, 0, "an ignored chat and a chat it cannot place get no message");
+answer = decision({ label: "booking" });
+says(tu, "Do you have the Urus this weekend?", 3600);
+await aiTick(at(3660));
+assert.deepEqual(db.drafts.filter((d) => d.threadId === tu.id).map((d) => d.status), ["skipped", "queued"], "the next message is read again");
+assert.equal(tu.aiLabel, "booking");
+// A label a person set is kept, whatever the model picks.
+const tl = chat("Are you open on Sundays?", { aiLabel: "investor", aiLabelLocked: true });
+await aiTick(at(3660));
+assert.equal(tl.aiLabel, "investor", "a locked label is kept");
+assert.match(writes.at(-1)!.volatile, /^Label so far: investor \(.+\), set by a person: keep it$/m);
+assert.equal(db.drafts.find((d) => d.threadId === tl.id)!.status, "queued");
+// So is a label a person cleared and locked: the model's pick is never written over it.
+const tl0 = chat("Are you open on Sundays?", { aiLabel: null, aiLabelLocked: true });
+await aiTick(at(3660));
+assert.equal(db.drafts.find((d) => d.threadId === tl0.id)!.status, "queued");
+assert.equal(tl0.aiLabel, null, "a locked chat with no label stays that way");
+// A person sets a label while the model is writing: the lock is read by the statement that writes the label, so
+// the model's pick never lands on theirs.
+const tgap = chat("Are you open on Sundays?");
+onWrite = () => void Object.assign(tgap, { aiLabel: "investor", aiLabelLocked: true });
+await aiTick(at(3660));
+assert.deepEqual([tgap.aiLabel, db.drafts.find((d) => d.threadId === tgap.id)!.status], ["investor", "queued"], "a label locked mid-turn is kept");
+// A no-reply label a person locked (C1): the model is not asked for a new message, and a STOP there is still read.
+const tsp = chat("How much is the Urus?", { aiLabel: "spam", aiLabelLocked: true });
+const askedSoFar = writes.length;
+const dsp = await draftThread(tsp.id, "auto", at(3660));
+assert.deepEqual([writes.length - askedSoFar, dsp!.status, dsp!.reason], [0, "skipped", "Labeled as a chat the AI does not answer"], "a locked no-reply label costs no model call");
+says(tsp, "STOP", 3670);
+says(tsp, "seriously", 3675);
+await draftThread(tsp.id, "auto", at(3735));
+assert.equal(tsp.aiOff, true, "a STOP in a labeled chat still turns the AI off, with one more message after it too");
+// What the chat learned is merged: a new fact is added, a better one replaces, a known one is never emptied,
+// and a fact stored under a name this turn does not carry stays.
+answer = decision({ label: "booking", facts: { car: "", dates: "3 days", area: "Broward", age: "", insurance: "" } });
+const tfa = chat("Make it 3 days, delivered to Broward", { aiLabel: "booking", aiFacts: { car: "Urus", dates: "2 days", seats: "4" } });
+await aiTick(at(3660));
+assert.match(writes.at(-1)!.volatile, /^Known facts: car: Urus; dates: 2 days$/m);
+assert.deepEqual(tfa.aiFacts, { car: "Urus", dates: "3 days", area: "Broward", seats: "4" }, "facts merge");
+answer = decision({ label: "booking" });
+says(tfa, "ok", 3700);
+await aiTick(at(3760));
+assert.equal(db.drafts.filter((d) => d.threadId === tfa.id).length, 2);
+assert.deepEqual(tfa.aiFacts, { car: "Urus", dates: "3 days", area: "Broward", seats: "4" }, "a turn that learned nothing erases nothing");
+// A thanks is a reply of kind thanks, and a chat gets one in 24 hours at most (C12).
+reset();
+settings({ enabled: true, mode: "autopilot" });
+answer = decision({ action: "thanks", bubbles: ["Appreciate you!"], reason: "story mention" });
+const tth = chat(null);
+db.messages.at(-1)!.attachments = [{ type: "story_mention" }];
+await aiTick(T0);
+assert.deepEqual([db.drafts[0]!.status, db.drafts[0]!.kind, db.drafts[0]!.bubbles], ["queued", "thanks", ["Appreciate you"]]);
+await sendDueDrafts(at(1));
+assert.deepEqual(sends().map((c) => c.body!.message.text), ["Appreciate you"]);
+db.drafts[0]!.createdAt = T0;
+says(tth, null, 100, { attachments: [{ type: "story_mention" }] });
+await aiTick(at(200));
+assert.deepEqual([db.drafts[1]!.status, db.drafts[1]!.reason, db.drafts[1]!.bubbles], ["skipped", "Already thanked them in the last 24 hours", []]);
+db.drafts[0]!.createdAt = at(-25 * 3600);
+says(tth, null, 300, { attachments: [{ type: "story_mention" }] });
+await aiTick(at(400));
+assert.deepEqual([db.drafts[2]!.status, db.drafts[2]!.kind], ["queued", "thanks"], "and again a day later");
+// A thanks that cannot go out is discarded, never left as a draft for a person (C21): the kill switch, and drafts only.
+reset();
+settings({ enabled: true, mode: "autopilot" });
+answer = decision({ action: "thanks", bubbles: ["Appreciate you!"], reason: "story mention" });
+const tkt = chat(null);
+db.messages.at(-1)!.attachments = [{ type: "story_mention" }];
+await aiTick(T0);
+db.kill = { value: { at: T0.toISOString(), by: "u1" } };
+await sendDueDrafts(at(1));
+assert.deepEqual([db.drafts[0]!.status, db.drafts[0]!.kind, sends().length], ["discarded", "thanks", 0], "the kill switch discards a thanks");
+db.kill = null;
+settings({ enabled: true });
+chat(null);
+db.messages.at(-1)!.attachments = [{ type: "story_mention" }];
+await aiTick(T0);
+assert.deepEqual([db.drafts[1]!.status, db.drafts[1]!.kind], ["discarded", "thanks"], "drafts only: a thanks is not left as a draft");
+// A person who asks for a draft there is told there is nothing to answer.
+const dreq = await draftThread(tkt.id, "request", at(2), "u1");
+assert.deepEqual([dreq!.status, dreq!.reason, dreq!.bubbles], ["skipped", "No reply needed", []]);
+// A voice note: read as its words once they are stored; one nobody could read goes to a person.
+reset();
+settings({ enabled: true, mode: "autopilot" });
+const tv = chat(null);
+Object.assign(db.messages.at(-1)!, { transcript: "need it friday", attachments: [{ type: "audio" }] });
+await aiTick(T0);
+assert.match(writes[0]!.user, /^THEM: \[voice note\] "need it friday" \[audio\]$/m);
+assert.deepEqual([db.drafts[0]!.status, db.drafts[0]!.kind, tv.aiHandoffAt], ["queued", "reply", null]);
+const tv2 = chat(null);
+db.messages.at(-1)!.attachments = [{ type: "audio" }];
+await aiTick(T0);
+assert.deepEqual([db.drafts[1]!.kind, db.drafts[1]!.bubbles], ["handoff", [HOLDING]]);
+assert.equal(tv2.aiHandoffReason, "voice_unreadable: Their voice note could not be read");
+// A Claude that is too busy is a failed try, never a send and no key alert. Their message is not burned: the row
+// gives up its name, so the chat is tried again (13b has every kind of failure).
 answer = new Error("overloaded");
 const tf = chat("Where are you?");
 await aiTick(T0);
-assert.equal(db.drafts.find((d) => d.threadId === tf.id)!.status, "failed");
+assert.deepEqual(
+  db.drafts.filter((d) => d.threadId === tf.id).map((d) => [d.status, d.reason, /^mid\.in\d+#try:\d+$/.test(d.forExternalId)]),
+  [["failed", DM_AI_ERROR_TEXT.busy, true]],
+);
+assert.equal(alerts.length, 0);
+// A handoff the code decided before the model is kept when the model fails: the chat goes to the team, with no line to the customer.
+const sentSoFar = sends().length;
+const tfr = chat("How much is a class for a group of 6?");
+await aiTick(T0);
+await aiTick(at(60));
+const dfr = db.drafts.find((d) => d.threadId === tfr.id)!;
+assert.deepEqual([dfr.status, dfr.kind, dfr.bubbles, tfr.aiHandoffReason, +tfr.aiHandoffAt, sends().length - sentSoFar], ["handoff", "handoff", [], "deal: Asked about price", +T0, 0], "a rule match is not lost with the model");
+// Both handoffs of this run texted the owner with their code: the voice note, and the one stored after the model failed.
+assert.deepEqual(alertCalls.map((c) => c.body.reason), ["voice_unreadable", "deal"]);
+assert.equal(+tfr.aiAlertAt, +T0);
+// Not a chat the AI placed as one it does not answer: a friend's photo stays silent, as it does when the model works.
+const tfp = chat("look", { aiLabel: "personal" });
+db.messages.at(-1)!.attachments = [{ type: "image" }];
+await aiTick(at(60));
+assert.deepEqual([db.drafts.find((d) => d.threadId === tfp.id)!.status, tfp.aiHandoffAt], ["failed", null]);
 
 // 7. Messenger: never unprompted, a draft on request inside the window only.
 reset();
@@ -399,27 +881,46 @@ const r = await draftThread(tfb.id, "request", T0, "u1");
 assert.equal(r?.status, "draft", "a person asked: a draft, never queued");
 await sendDueDrafts(at(3600));
 assert.equal(sends().length, 0);
+// A holding line and a thanks line are for native Instagram chats only: here a handoff stays quiet and a thanks is nothing.
+answer = decision({ label: "booking", action: "handoff", handoff: "deal", bubbles: ["One sec, checking on that"], reason: "wants a deal" });
+const quiet = await draftThread(tfb.id, "request", at(1), "u1");
+assert.deepEqual([quiet!.status, quiet!.bubbles, quiet!.sendAt], ["handoff", [], null]);
+assert.equal(tfb.aiHandoffAt, null, "a person's request never hands the chat off");
+answer = decision({ action: "thanks", bubbles: ["Appreciate you"] });
+const nothanks = await draftThread(tfb.id, "request", at(2), "u1");
+assert.deepEqual([nothanks!.status, nothanks!.kind, nothanks!.bubbles], ["skipped", "reply", []]);
+answer = decision();
 zernioMessages = [{ id: "zm2", message: "old", direction: "incoming", createdAt: at(-25 * 3600).toISOString(), attachments: [] }];
 const closed = await draftThread(tfb.id, "request", at(5), "u1");
 assert.equal(closed?.status, "failed");
 assert.match(closed!.reason ?? "", /window closed/);
-// and a request on an account with AI replies off writes nothing
+// C9: a no-reply label silences native Instagram chats only. On Messenger a person who asks for a draft gets one,
+// whatever the AI labeled the chat. The same answer in a native Instagram chat is silence.
+answer = decision({ label: "personal" });
+zernioMessages = [{ id: "zm3", message: "Hi! Are you open on Sundays?", direction: "incoming", createdAt: at(-300).toISOString(), attachments: [] }];
+const elsewhere = await draftThread(tfb.id, "request", at(6), "u1");
+assert.deepEqual([elsewhere!.status, elsewhere!.bubbles], ["draft", [HOURS]], "not silenced outside native Instagram");
+const silenced = await draftThread(chat("Hi! Are you open on Sundays?").id, "request", at(6), "u1");
+assert.deepEqual([silenced!.status, silenced!.bubbles], ["skipped", []], "silenced in a native Instagram chat");
+answer = decision();
+// and with AI replies off there, the worker still writes nothing on its own
 db.settings = [];
-assert.equal(await draftThread(tfb.id, "request", at(9), "u1"), null);
+assert.equal(await draftThread(tfb.id, "auto", at(9)), null);
 
 // 8. Live sources: in the prompt, their links allowed, the private keys gone.
 reset();
 settings({ enabled: true });
-db.brand = { sources: [{ kind: "fleet", url: FLEET_URL }], sourceKeyEnc: encryptSecret("bot-key-1234"), contactEmail: "tyrone@torerone.com", disclose: false };
-answer = { action: "reply", bubbles: ["The Urus is open tomorrow: https://dudrents.com/fleet/urus", "More at https://random.example/deal"], stage: "engaged", note: "", reason: "availability" };
+db.brand = { sources: [{ kind: "fleet", url: FLEET_URL }], sourceKeyEnc: encryptSecret("bot-key-1234"), contactEmail: "team@sample.test", disclose: false };
+answer = decision({ label: "booking", bubbles: ["The Urus is open tomorrow: https://dudrents.com/fleet/urus", "More at https://random.example/deal"], note: "", reason: "availability" });
 const tk = chat("Is the Urus free tomorrow?");
 await aiTick(T0);
 assert.equal(writes.length, 1);
-assert.match(writes[0]!.system, /LIVE SOURCE: Fleet and availability \(from https:\/\/dudrents\.com\/fleet\)/, "the live fleet is in the prompt");
-assert.match(writes[0]!.system, /- Lamborghini Urus \(urus\): \$899\/day\. Available now\. Open in the next 30 days: 2026-11-28 to 2026-11-29\. Book: https:\/\/dudrents\.com\/fleet\/urus/);
-assert.match(writes[0]!.system, /give exactly tyrone@torerone\.com/);
-assert.match(writes[0]!.system, /Today is Friday, November 27, 2026/);
-assert.doesNotMatch(writes[0]!.system, /SECRETVIN/, "private keys never reach the model");
+assert.match(writes[0]!.volatile, /LIVE SOURCE: Fleet and availability \(from https:\/\/dudrents\.com\/fleet\)/, "the live fleet is in the prompt");
+assert.match(writes[0]!.volatile, /- Lamborghini Urus \(urus\): \$899\/day\. Available now\. Open in the next 30 days: 2026-11-28 to 2026-11-29\. Book: https:\/\/dudrents\.com\/fleet\/urus/);
+assert.match(writes[0]!.stable, /give exactly team@sample\.test\.$/m);
+assert.match(writes[0]!.volatile, /Today is Friday, November 27, 2026/);
+assert.doesNotMatch(writes[0]!.stable, /LIVE SOURCE|Today is/, "nothing of one day or one chat is in the cached part");
+assert.doesNotMatch(JSON.stringify(writes[0]), /SECRETVIN|bot-key-1234/, "private keys never reach the model");
 assert.equal(sourceCalls.at(-1)!.auth, "Bearer bot-key-1234", "the source key goes in the header");
 const dk = db.drafts.find((d) => d.threadId === tk.id)!;
 assert.equal(dk.status, "draft");
@@ -432,18 +933,24 @@ reset();
 settings({ enabled: true, mode: "autopilot" });
 db.brand = { sources: [{ kind: "fleet", url: FLEET_URL }], disclose: false };
 fleetDown = true;
+answer = decision({ label: "booking", bubbles: ["Yes the Urus is open tomorrow"] });
+const readsBefore = sourceCalls.length;
 const tdown = chat("is the Urus free tomorrow?");
 await aiTick(T0);
-assert.equal(writes.length, 0, "no model call");
-assert.equal(db.drafts.find((d) => d.threadId === tdown.id)!.status, "handoff");
-assert.equal(tdown.aiHandoffReason, "Fleet and availability could not be read just now, so the team should answer");
+assert.equal(sourceCalls.length - readsBefore, 2, "a failed read is not cached: the source is read once more before a person takes over");
+assert.equal(writes.length, 1);
+assert.match(writes[0]!.volatile, /^About this turn: Fleet and availability could not be read just now, so the team should answer\. A person takes over this chat: choose "handoff"\.$/m);
+const ddown = db.drafts.find((d) => d.threadId === tdown.id)!;
+assert.deepEqual([ddown.status, ddown.kind, ddown.bubbles], ["queued", "handoff", [HOLDING]], "what the model guessed is dropped: only the holding line goes out");
+assert.equal(tdown.aiHandoffReason, "site_down: Fleet and availability could not be read just now, so the team should answer");
 assert.ok(tdown.aiHandoffAt);
+answer = decision();
 const thours = chat("what are your hours?");
-await aiTick(T0);
-assert.equal(writes.length, 1, "a question that does not need the fleet is answered");
-assert.match(writes[0]!.system, /These live sources could not be read just now: Fleet and availability\./);
-assert.match(writes[0]!.system, /LIVE SOURCE: Fleet and availability: could not be read just now\./);
-assert.equal(db.drafts.find((d) => d.threadId === thours.id)!.status, "queued");
+await draftQuietThreads(T0);
+assert.equal(writes.length, 2, "a question that does not need the fleet is answered");
+assert.match(writes[1]!.volatile, /These live sources could not be read just now: Fleet and availability\./);
+assert.match(writes[1]!.volatile, /LIVE SOURCE: Fleet and availability: could not be read just now\./);
+assert.deepEqual([db.drafts.find((d) => d.threadId === thours.id)!.status, thours.aiHandoffAt], ["queued", null]);
 
 // 10. Opt-out: the AI and the DM automations stop in that chat, queued replies dropped, nothing sent.
 reset();
@@ -463,6 +970,32 @@ assert.equal(skipped.status, "skipped");
 assert.equal(skipped.reason, "Asked not to be messaged: AI and auto replies are off in this chat");
 await sendDueDrafts(at(5));
 assert.equal(sends().length, 0, "nothing sent");
+// A stop in words the pattern does not hold is read by the model: the same stop, and its call is on the row, so
+// the spend meter counts it.
+answer = decision({ action: "ignore", handoff: "opt_out", bubbles: [] });
+const tstopModel = chat("Kindly leave me off whatever list this is");
+await draftQuietThreads(T0);
+const paid = db.drafts.find((d) => d.threadId === tstopModel.id)!;
+assert.deepEqual([writes.length, tstopModel.aiOff, paid.status, paid.reason], [1, true, "skipped", "Asked not to be messaged: AI and auto replies are off in this chat"]);
+assert.deepEqual([paid.model, paid.inputTokens, paid.outputTokens, paid.costCents > 0], ["claude-check", 130_000, 1_000, true], "the call it cost is counted");
+writes = [];
+answer = decision();
+// A STOP and then one more message inside the 30 quiet seconds are one turn: the STOP is read, wherever it stands
+// among what they wrote since our last message.
+reset();
+settings({ enabled: true, mode: "autopilot", replyDelayMinSec: 0, replyDelayMaxSec: 0 });
+const tstop2 = chat("STOP", { lastInboundAt: at(-125) });
+says(tstop2, "seriously", -120);
+await aiTick(T0);
+assert.deepEqual([writes.length, tstop2.aiOff, +tstop2.pausedAt, sends().length, db.drafts.map((d) => d.status)], [0, true, +T0, 0, ["skipped"]], "a STOP that is not their newest message still stops the AI");
+// One they wrote before our last message was dealt with then: it is not read again.
+reset();
+settings({ enabled: true, mode: "autopilot", replyDelayMinSec: 0, replyDelayMaxSec: 0 });
+const tstop3 = chat("STOP", { lastInboundAt: at(-900) });
+db.messages.push({ id: id("m"), threadId: tstop3.id, externalId: id("mid.team"), direction: "out", text: "No problem, here if you need us", transcript: null, status: "sent", sentAt: at(-600), unsentAt: null, attachments: null });
+says(tstop3, "Actually are you open on Sundays?", -120);
+await aiTick(T0);
+assert.deepEqual([writes.length, tstop3.aiOff], [1, false], "a STOP from before our last message is not this turn's");
 
 // 11. The automated-assistant line: on the first AI reply, not the second, again after the team wrote.
 reset();
@@ -472,12 +1005,9 @@ const tdisc = chat("Are you open on Sundays?");
 await aiTick(T0);
 const DISCLOSURE = "Hi, you are chatting with Sample Client's automated assistant. Ask for a real person anytime.";
 const first = db.drafts.find((d) => d.threadId === tdisc.id)!;
-assert.deepEqual(first.bubbles, [DISCLOSURE, "Hi! We are open 7 AM to 8 PM."], "no brand row: the disclosure is on by default");
-const said = (text: string, s: number) => {
-  const m = { id: id("m"), threadId: tdisc.id, externalId: id("mid.in"), direction: "in", text, status: "sent", sentAt: at(s), unsentAt: null, attachments: null };
-  db.messages.push(m);
-  Object.assign(tdisc, { lastDirection: "in", lastInboundAt: at(s), windowEndsAt: new Date(at(s).getTime() + 24 * 3600_000) });
-};
+assert.deepEqual(first.bubbles, [DISCLOSURE, HOURS], "no brand row: the disclosure is on by default");
+assert.match(writes[0]!.stable, /^You answer Instagram direct messages for Sample Client\. You are an AI assistant for Sample Client\.$/m);
+const said = (text: string, s: number) => says(tdisc, text, s);
 const sent = (d: Row, s: number) => {
   Object.assign(d, { status: "sent", sentHow: "as_is", sentAt: at(s) });
   db.messages.push({ id: id("m"), threadId: tdisc.id, externalId: id("mid.out"), direction: "out", text: d.bubbles.join(" "), status: "sent", sentAt: at(s + 2), unsentAt: null, attachments: null });
@@ -485,9 +1015,9 @@ const sent = (d: Row, s: number) => {
 sent(first, 0);
 said("And Saturdays?", 100);
 // A busy tick stored one of its own bubbles 90 s after the draft's sentAt: still the AI, not a person.
-db.messages.push({ id: id("m"), threadId: tdisc.id, externalId: id("mid.late"), direction: "out", text: "Hi! We are open 7 AM to 8 PM.", status: "sent", sentAt: at(90), unsentAt: null, attachments: null });
+db.messages.push({ id: id("m"), threadId: tdisc.id, externalId: id("mid.late"), direction: "out", text: HOURS, status: "sent", sentAt: at(90), unsentAt: null, attachments: null });
 const second = await draftThread(tdisc.id, "auto", at(200));
-assert.deepEqual(second!.bubbles, ["Hi! We are open 7 AM to 8 PM."], "not on the second reply, even with a late own bubble");
+assert.deepEqual(second!.bubbles, [HOURS], "not on the second reply, even with a late own bubble");
 sent(second!, 200);
 db.messages.push({ id: id("m"), threadId: tdisc.id, externalId: id("mid.team"), direction: "out", text: "Hey, it's Dud", status: "sent", sentAt: at(400), unsentAt: null, attachments: null });
 said("Thanks Dud, one more thing", 500);
@@ -506,14 +1036,664 @@ db.brand = { anthropicKeyEnc: encryptSecret("sk-ant-brand-key-abcdefghijklmnopqr
 chat("Are you open on Sundays?");
 await aiTick(T0);
 assert.equal(writes[0]!.apiKey, "sk-ant-brand-key-abcdefghijklmnopqrst", "the brand's key, decrypted for the writer");
-answer = { action: "reply", bubbles: ["Sure! Tyrone Madison set this up for us."], stage: "engaged", note: "", reason: "" };
+answer = decision({ bubbles: ["Sure! Torerone set this up for us."], note: "", reason: "" });
 const tag = chat("Who runs this page?");
 await aiTick(T0);
 const dag = db.drafts.find((d) => d.threadId === tag.id)!;
 assert.equal(dag.status, "handoff");
-assert.equal(dag.reason, "The reply named the agency");
+assert.equal(dag.reason, "The reply named the agency or the software behind it");
 assert.deepEqual(dag.bubbles, []);
-assert.equal(tag.aiHandoffReason, "The reply named the agency");
+assert.equal(tag.aiHandoffReason, "no_answer: The reply named the agency or the software behind it");
+// This brand saved no owner text alert link: nothing is posted, the chat is not marked texted, and the operator is told once. The handoff stands.
+assert.equal(alertCalls.length, 0);
+assert.equal(tag.aiAlertAt ?? null, null);
+assert.deepEqual(alerts.map((a) => [a.key, a.kind, a.clientId, a.detail]), [["dm_ai_alert:c1", "dm_ai_alert", "c1", "No owner text alert link is saved for this brand"]]);
+// The owner's surname is caught the same way, by core's name guard: the worker keeps no list of its own.
+answer = decision({ bubbles: ["Ask for Mr. Madison at the desk"], note: "", reason: "" });
+const tsur = chat("Who do I ask for?");
+await aiTick(T0);
+assert.deepEqual([db.drafts.find((d) => d.threadId === tsur.id)!.status, db.drafts.find((d) => d.threadId === tsur.id)!.bubbles, tsur.aiHandoffReason], ["handoff", [], "no_answer: The reply named the agency or the software behind it"]);
+assert.equal(sends().length, 0);
+assert.doesNotMatch(fs.readFileSync(new URL("./aiReplies.ts", import.meta.url), "utf8"), /SURNAME_RE|noSurname|madison/i, "the worker has no name list of its own");
+// A customer whose own name holds that word is greeted by it: the decision is used as core gives it.
+answer = decision({ bubbles: ["Hi Jordan Madison! We are open 7 AM to 8 PM."], note: "", reason: "" });
+const tmad = chat("Are you open on Sundays?");
+db.contacts.at(-1)!.displayName = "Jordan Madison";
+await aiTick(T0);
+const dmad = db.drafts.find((d) => d.threadId === tmad.id)!;
+assert.deepEqual([dmad.status, dmad.kind, tmad.aiHandoffAt], ["draft", "reply", null], "a customer named Madison is answered");
+assert.match(dmad.bubbles[0], /^Hi Jordan Madison\b/);
+
+// 13. A saved Claude key that cannot be read (C33): no reply is written, the agency's key is never used in its place, and the operator is told.
+reset();
+settings({ enabled: true, mode: "autopilot" });
+db.brand = { anthropicKeyEnc: "not-a-key-blob", disclose: false, sources: [{ kind: "alert", url: ALERT_URL }] };
+const tlost = chat("Are you open on Sundays?");
+await aiTick(T0);
+assert.equal(writes.length, 0, "the writer is never called: no fallback to the agency's key");
+const dlost = db.drafts.find((d) => d.threadId === tlost.id)!;
+assert.deepEqual([dlost.status, dlost.kind, dlost.bubbles, dlost.sendAt], ["handoff", "handoff", [], null]);
+assert.match(dlost.reason, /^The brand's saved Claude key could not be read/);
+assert.deepEqual(alerts.map((a) => [a.key, a.kind, a.agencyId, a.clientId, a.severity]), [["dm_ai_key:c1", "dm_ai_key", "A", "c1", "error"]], "one alert for the brand");
+assert.doesNotMatch(JSON.stringify(alerts), /not-a-key-blob/, "never the key");
+// The AI is stopped, so the chat goes to Needs you with the reason in plain words, and nothing is sent to the customer.
+assert.deepEqual([+tlost.aiHandoffAt, tlost.aiHandoffReason], [+T0, "ai_stopped: The brand's saved Claude key could not be read. Save it again in AI Replies."]);
+assert.equal(sends().length, 0);
+// The AI stopped answering on its own: the owner gets one text for it, for the brand and not for this chat, so the chat is not marked texted.
+assert.deepEqual(alertCalls.map((c) => c.body), [{ account: "sample.handle", leadType: "business", reason: "ai_stopped" }]);
+assert.equal(tlost.aiAlertAt ?? null, null);
+// They can still opt out while the key is broken.
+const tlostStop = chat("STOP");
+await aiTick(T0);
+assert.equal(tlostStop.aiOff, true);
+// And a handoff rule still hands the chat to the team.
+const tlostRule = chat("How much is a class for a group of 6?");
+await aiTick(T0);
+assert.deepEqual([db.drafts.find((d) => d.threadId === tlostRule.id)!.status, tlostRule.aiHandoffReason, writes.length], ["handoff", "deal: Asked about price", 0]);
+// The second place a handoff is stored (the model call failed, the code had decided): the owner is texted there too,
+// and the key that is still broken sends no second "stopped" text that day.
+assert.deepEqual(alertCalls.map((c) => c.body.reason), ["ai_stopped", "deal"]);
+assert.equal(+tlostRule.aiAlertAt, +T0, "the text for the handoff is on the chat");
+// A person who asks for a draft there reads why there is none: no Needs you and no text for a request.
+const dlostAsk = (await draftThread(chat("Do you deliver?").id, "request", T0, "u1"))!;
+assert.deepEqual([dlostAsk.status, dlostAsk.reason, db.threads.at(-1)!.aiHandoffAt, alertCalls.length], ["failed", "The brand's saved Claude key could not be read. Save it again in AI Replies.", null, 2]);
+
+// 13b. A Claude call that fails, by its kind (core dmAiError), with the errors as the Anthropic SDK throws them.
+// A key that is refused, at its spend limit (a limit set in the Console answers 400, not 429) or unpaid stops the
+// AI: the key alert, one "stopped" text to the owner for the day, and the chat in Needs you. The brand that never
+// saved a key still writes on the agency's (8).
+const NO_SDK_WORDS = /req_fixture|authentication_error|invalid_request_error|rate_limit_error|overloaded_error|billing_error|x-api-key|\{\\?"type/;
+for (const [e, text] of [
+  [sdk(401, "authentication_error", "invalid x-api-key"), DM_AI_ERROR_TEXT.key],
+  [sdk(400, "invalid_request_error", "You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC."), DM_AI_ERROR_TEXT.limit],
+  [sdk(429, "rate_limit_error", "You have reached your API usage limits: your organization has crossed its monthly API usage threshold", { error_code: "enforced_spend_limit_reached" }), DM_AI_ERROR_TEXT.limit],
+  [sdk(402, "billing_error", "There's an issue with your billing"), DM_AI_ERROR_TEXT.billing],
+  [sdk(400, "invalid_request_error", "Your credit balance is too low to access the API"), DM_AI_ERROR_TEXT.billing],
+] as const) {
+  reset();
+  settings({ enabled: true, mode: "autopilot" });
+  fails = e;
+  const t = chat("Are you open on Sundays?");
+  await aiTick(T0);
+  const t2 = chat("And on Mondays?");
+  await aiTick(T0);
+  await aiTick(at(120));
+  const rows = db.drafts.filter((d) => d.threadId === t.id);
+  assert.deepEqual(rows.map((d) => [d.status, d.kind, d.reason, d.bubbles]), [["handoff", "handoff", text, []]], text);
+  assert.deepEqual([+t.aiHandoffAt, t.aiHandoffReason, t.aiAlertAt ?? null], [+T0, `ai_stopped: ${text}`.slice(0, 120), null], "Needs you, in plain words");
+  assert.deepEqual(alerts.map((a) => [a.key, a.detail]), [["dm_ai_key:c1", text], ["dm_ai_key:c1", text]], "the key alert, with the same plain words");
+  assert.deepEqual([+t2.aiHandoffAt, alertCalls.map((c) => c.body.reason)], [+T0, ["ai_stopped"]], "the next chat goes to Needs you too, and the owner is texted once that day");
+  assert.deepEqual([writes.length, sends().length], [2, 0], "one call a chat, never a second one, and nothing to the customer");
+  assert.doesNotMatch(JSON.stringify([db.drafts, alerts, db.threads]), NO_SDK_WORDS, "never what the SDK answered");
+}
+// Too busy (a rate limit, an overload, a server error, a timeout, no connection): their message is not burned. It
+// is tried again a minute later, 3 tries in all, and then a person takes over under the normal text for no_answer.
+for (const e of [sdk(529, "overloaded_error", "Overloaded"), sdk(429, "rate_limit_error", "This request would exceed your rate limit"), sdk(500, "api_error", "Internal server error"), new Error("Request timed out."), new Error("Connection error.")]) {
+  reset();
+  settings({ enabled: true, mode: "autopilot" });
+  fails = e;
+  const t = chat("Are you open on Sundays?");
+  await aiTick(T0);
+  const rows = () => db.drafts.filter((d) => d.threadId === t.id);
+  assert.deepEqual(rows().map((d) => [d.status, d.reason, d.bubbles]), [["failed", DM_AI_ERROR_TEXT.busy, []]]);
+  assert.deepEqual([t.aiHandoffAt, alerts.length, alertCalls.length], [null, 0, 0], "no key alert, no text, not with a person yet");
+  const readsThen: number = reads.length;
+  await aiTick(at(5));
+  await aiTick(at(55));
+  assert.deepEqual([writes.length, reads.length, rows().length], [1, readsThen, 1], "inside the minute nothing is tried, read or written");
+  await aiTick(at(60));
+  assert.deepEqual([writes.length, rows().map((d) => d.status)], [2, ["failed", "failed"]], "the second try, a minute later");
+  await aiTick(at(90));
+  await aiTick(at(120));
+  assert.equal(writes.length, 3, "the third try is the last");
+  assert.deepEqual(rows().map((d) => [d.status, d.reason, d.bubbles]), [["failed", DM_AI_ERROR_TEXT.busy, []], ["failed", DM_AI_ERROR_TEXT.busy, []], ["handoff", DM_AI_ERROR_TEXT.busy, []]]);
+  assert.deepEqual([+t.aiHandoffAt, t.aiHandoffReason, +t.aiAlertAt], [+at(120), `no_answer: ${DM_AI_ERROR_TEXT.busy}`, +at(120)]);
+  assert.deepEqual(alertCalls.map((c) => c.body), [{ account: "sample.handle", leadType: "business", reason: "no_answer" }], "the normal text for that code");
+  assert.equal(alerts.length, 0);
+  await aiTick(at(180));
+  await aiTick(at(600));
+  assert.deepEqual([writes.length, sends().length], [3, 0], "never a fourth try, and no line to the customer: no holding line for a try, let alone two");
+  assert.doesNotMatch(JSON.stringify([db.drafts, db.threads]), NO_SDK_WORDS, "never what the SDK answered");
+}
+// A try that works answers the message the first one could not.
+reset();
+settings({ enabled: true, mode: "autopilot" });
+fails = sdk(529, "overloaded_error", "Overloaded");
+const tagain = chat("Are you open on Sundays?");
+await aiTick(T0);
+fails = null;
+await aiTick(at(60));
+await aiTick(at(120));
+assert.deepEqual(db.drafts.filter((d) => d.threadId === tagain.id).map((d) => d.status), ["failed", "sent"]);
+assert.deepEqual([sends().map((c) => c.body!.message.text), tagain.aiHandoffAt], [[HOURS], null], "their message was not burned");
+// Never later than 10 minutes after their message: a next try that would come past that is not waited for.
+reset();
+settings({ enabled: true, mode: "autopilot" });
+fails = sdk(529, "overloaded_error", "Overloaded");
+const tpast = chat("Are you open on Sundays?", { lastInboundAt: at(-570), windowEndsAt: at(86400) });
+await aiTick(T0);
+assert.deepEqual([db.drafts.map((d) => d.status), tpast.aiHandoffReason, alertCalls.map((c) => c.body.reason)], [["handoff"], `no_answer: ${DM_AI_ERROR_TEXT.busy}`, ["no_answer"]]);
+// A try row that is still there when the 10 minutes are over (the worker was down) costs no call: a person takes over.
+reset();
+settings({ enabled: true, mode: "autopilot" });
+const twaited = chat("Are you open on Sundays?");
+db.drafts.push({ id: id("d"), dmAccountId: "ig", threadId: twaited.id, forExternalId: `${db.messages.at(-1)!.externalId}#try:${+at(-60)}`, status: "failed", origin: "auto", kind: "reply", bubbles: [], reason: DM_AI_ERROR_TEXT.busy, createdAt: at(-90), updatedAt: at(-60) });
+await aiTick(at(500));
+assert.deepEqual([writes.length, db.drafts.map((d) => d.status), twaited.aiHandoffReason], [0, ["failed", "handoff"], `no_answer: ${DM_AI_ERROR_TEXT.busy}`]);
+// Any other failure is one no later try would change: a person takes over at once.
+reset();
+settings({ enabled: true, mode: "autopilot" });
+fails = sdk(400, "invalid_request_error", "max_tokens: field required");
+const tother = chat("Are you open on Sundays?");
+await aiTick(T0);
+await aiTick(at(120));
+assert.deepEqual(db.drafts.map((d) => [d.status, d.kind, d.reason, d.bubbles]), [["handoff", "handoff", DM_AI_ERROR_TEXT.other, []]]);
+assert.deepEqual([+tother.aiHandoffAt, tother.aiHandoffReason, alertCalls.map((c) => c.body.reason), alerts.length, writes.length, sends().length], [+T0, `no_answer: ${DM_AI_ERROR_TEXT.other}`, ["no_answer"], 0, 1, 0]);
+assert.doesNotMatch(JSON.stringify([db.drafts, db.threads]), NO_SDK_WORDS);
+// A draft a person asked for is never tried again and never handed off: the row says why, in the same plain words.
+reset();
+settings({ enabled: true, mode: "autopilot" });
+fails = sdk(529, "overloaded_error", "Overloaded");
+const task = chat("Are you open on Sundays?", { lastDirection: "out" });
+const dask = (await draftThread(task.id, "request", T0, "u1"))!;
+assert.deepEqual([dask.status, dask.reason, /#request:/.test(dask.forExternalId), task.aiHandoffAt, alertCalls.length], ["failed", DM_AI_ERROR_TEXT.busy, true, null, 0]);
+
+// ---------------------------------------------------------------------------
+// AI Responder, native Instagram.
+// ---------------------------------------------------------------------------
+const KEYED_BRAND = { disclose: false, sourceHeader: "X-Bot-Key", sourceKeyEnc: encryptSecret("SRC-KEY"), sources: [{ kind: "alert", url: ALERT_URL }, { kind: "alert", url: "https://inside.example/second" }] };
+
+// 14. The text to the owner (DESIGN 8.2): the brand's alert link and bot key, three fields, nothing of the customer.
+reset();
+settings({ enabled: true, mode: "autopilot" });
+db.brand = KEYED_BRAND;
+answer = decision({ label: "investor", action: "handoff", handoff: "investor", bubbles: [], note: "Wants to put a car in the fleet", reason: "Asked about investing" });
+const ta = chat("I want to put my car in your fleet, who do I talk to?");
+await draftQuietThreads(T0);
+assert.equal(alertCalls.length, 1, "one text, to the brand's one alert link (the first saved)");
+assert.equal(alertCalls[0]!.url, ALERT_URL);
+assert.deepEqual(alertCalls[0]!.body, { account: "sample.handle", leadType: "investor", reason: "investor" }, "exactly account, leadType and reason");
+assert.equal(alertCalls[0]!.headers.get("x-bot-key"), "SRC-KEY", "the brand's own bot key, in the brand's header");
+assert.deepEqual([alertCalls[0]!.redirect, alertCalls[0]!.timed], ["manual", true], "no redirect is followed, and the call has its time limit");
+assert.equal(alertCalls[0]!.limit, 12_000, "12 seconds: the link itself waits up to 10 for the texting provider");
+assert.doesNotMatch(JSON.stringify(alertCalls[0]!.body), /Alex|alex\.sample|IGSID|fleet|talk/, "no customer name, handle, id or words");
+assert.equal(+ta.aiAlertAt, +T0, "stored when the link said yes");
+assert.ok(notified.some((e) => e.threadId === ta.id && e.kind === "thread"), "the open Inboxes are told");
+// Q19: "wants_person" tells the owner the customer got the business number, so that code goes out only when a line
+// that leaves in this turn holds the number. Core puts the number in when the model left it out and the knowledge
+// holds one, and calls the handoff "other" when there is none to give. A draft that waits for a person has not
+// reached the customer, so its text says "other" too.
+const NUMBER = [{ kind: "study", title: "Answers", text: "Our business number is (561) 555-0100. Text it to reach the team." }];
+for (const [mode, known, wrote, sent, reason, stored] of [
+  ["autopilot", NUMBER, ["Text the team at (561) 555-0100", HOLDING], ["Text the team at (561) 555-0100", HOLDING], "wants_person", "wants_person"],
+  ["autopilot", NUMBER, [HOLDING], ["(561) 555-0100", HOLDING], "wants_person", "wants_person"],
+  ["autopilot", [], [HOLDING], [HOLDING], "other", "other"],
+  ["drafts", NUMBER, ["Text the team at (561) 555-0100", HOLDING], ["Text the team at (561) 555-0100", HOLDING], "other", "wants_person"],
+] as const) {
+  reset();
+  setAiKnowledge(async () => [...known]);
+  settings({ enabled: true, mode, handoffTopics: [] });
+  db.brand = KEYED_BRAND;
+  answer = decision({ label: "booking", action: "handoff", handoff: "wants_person", bubbles: [...wrote], reason: "Asked for the number" });
+  const t = chat("What is the best way to reach the team?");
+  await draftQuietThreads(T0);
+  assert.deepEqual(
+    [alertCalls.map((c) => c.body.reason), t.aiHandoffReason, db.drafts[0]!.status, db.drafts[0]!.bubbles],
+    [[reason], `${stored}: Asked for the number`, mode === "autopilot" ? "queued" : "draft", [...sent]],
+    `${mode}, ${known.length ? "a number known" : "no number known"}, ${wrote.length} written: ${reason}`,
+  );
+}
+setAiKnowledge(async () => []);
+// A handoff with no line to the customer at all (the model failed, a rule had asked for a person) is never
+// "they got the number" either.
+reset();
+settings({ enabled: true, mode: "autopilot" });
+db.brand = KEYED_BRAND;
+fails = sdk(400, "invalid_request_error", "max_tokens: field required");
+chat("Can I talk to a real person?");
+await draftQuietThreads(T0);
+assert.deepEqual([db.drafts[0]!.status, db.drafts[0]!.bubbles, alertCalls.map((c) => c.body.reason)], ["handoff", [], ["other"]]);
+// The link refuses, redirects or does not answer: the handoff and its holding line stand, the chat is not shown
+// as texted (an older text does not count), and the operator is told. Never the key, never what the link answered.
+for (const down of [503, 302, "down"] as const) {
+  reset();
+  settings({ enabled: true, mode: "autopilot" });
+  db.brand = KEYED_BRAND;
+  alertAnswer = down;
+  answer = decision({ label: "booking", action: "handoff", handoff: "deal", bubbles: [] });
+  const t = chat("Can you do a better deal?", { aiAlertAt: at(-86400) });
+  await draftQuietThreads(T0);
+  assert.deepEqual([db.drafts[0]!.status, db.drafts[0]!.kind, +t.aiHandoffAt, t.aiAlertAt], ["queued", "handoff", +T0, null], `a text that failed (${down}) never fails the handoff`);
+  assert.equal(alertCalls.length, 1, "one try");
+  assert.deepEqual(alerts.map((a) => [a.key, a.kind, a.severity, a.clientId]), [["dm_ai_alert:c1", "dm_ai_alert", "error", "c1"]]);
+  assert.equal(alerts[0]!.detail, down === "down" ? "The owner text alert link did not answer in 12 seconds" : `The owner text alert link answered ${down}`);
+  assert.doesNotMatch(JSON.stringify(alerts), /SRC-KEY|secretEcho|Alex|deal\?/, "never the key, the answer or the customer");
+  await sendDueDrafts(at(60));
+  assert.deepEqual(sends().map((c) => c.body!.message.text), [HOLDING], "and the holding line still goes out");
+}
+// Only 201 with accepted true is a text that went out. A 200 is the link's dry run, and a 201 that does not say
+// accepted (or says it as a word, or says nothing that can be read) took no text: the chat is not shown as texted.
+for (const [status, body, detail] of [
+  [200, { ok: true, dryRun: true }, "The owner text alert link answered 200 and sent no text"],
+  [201, { ok: true }, "The owner text alert link answered 201 and sent no text"],
+  [201, { accepted: "true" }, "The owner text alert link answered 201 and sent no text"],
+  [202, { accepted: true }, "The owner text alert link answered 202"],
+] as const) {
+  reset();
+  settings({ enabled: true, mode: "autopilot" });
+  db.brand = KEYED_BRAND;
+  alertAnswer = status;
+  alertBody = body;
+  answer = decision({ label: "booking", action: "handoff", handoff: "deal", bubbles: [] });
+  const t = chat("Can you do a better deal?");
+  await draftQuietThreads(T0);
+  assert.deepEqual([alertCalls.length, t.aiAlertAt ?? null, !!t.aiHandoffAt, alerts.map((a) => a.detail)], [1, null, true, [detail]], `${status} ${JSON.stringify(body)} is not a sent text`);
+}
+// A link a person typed is untrusted: one that points inside the network is never called (checked after DNS).
+reset();
+settings({ enabled: true, mode: "autopilot" });
+db.brand = { disclose: false, sources: [{ kind: "alert", url: "https://inside.example/hook" }] };
+answer = decision({ label: "booking", action: "handoff", handoff: "deal", bubbles: [] });
+const tpriv = chat("Can you do a better deal?");
+await draftQuietThreads(T0);
+assert.equal(alertCalls.length, 0, "a private address is never called");
+assert.deepEqual([alerts[0]!.kind, alerts[0]!.detail, tpriv.aiAlertAt, !!tpriv.aiHandoffAt], ["dm_ai_alert", "The owner text alert link is not a public web address", null, true]);
+for (const bad of ["https://127.0.0.1/x", "https://[::1]/x", "https://169.254.169.254/latest/meta-data", "https://192.168.1.10:8443/x", "https://[::ffff:10.0.0.1]/x", "ftp://dudrents.biz/x", "file:///etc/passwd"]) {
+  await assert.rejects(assertPublicUrl(bad), /private address|Only http and https/, bad);
+}
+await assertPublicUrl("https://dudrents.biz/api/bot/alerts/handoff");
+// A saved live source is a typed link too: one whose name points inside the network is never called, and reads
+// as a source that could not be read.
+reset();
+settings({ enabled: true });
+db.brand = { sources: [{ kind: "fleet", url: "https://inside.example/api/fleet" }], sourceKeyEnc: encryptSecret("bot-key-1234"), disclose: false };
+chat("Are you open on Sundays?");
+await draftQuietThreads(T0);
+assert.deepEqual([alertCalls.length, writes.length], [0, 1], "nothing is fetched inside the network");
+assert.match(writes[0]!.volatile, /^These live sources could not be read just now: Fleet and availability\./m);
+// One list of private ranges, core's isPublicIp (publicIp.check.ts): this side keeps none of its own to drift.
+assert.doesNotMatch(fs.readFileSync(new URL("./publicHost.ts", import.meta.url), "utf8"), /BlockList/);
+
+// 15. Follow-ups: a reply that asked something is followed 5 minutes later, then 10 minutes after that, then
+// 23 hours after their last message. Then the chat went quiet.
+const ASKS = "Which dates are you thinking?";
+/** A chat where the AI asked something, the question is sent, and follow-up 1 waits. */
+const asked = async (patch: Row = {}) => {
+  reset();
+  settings({ enabled: true, mode: "autopilot" });
+  answer = decision({ label: "booking", bubbles: [ASKS], asked: true });
+  const t = chat("Do you have the Urus?", { lastInboundAt: at(-60), windowEndsAt: at(24 * 3600 - 60), ...patch });
+  await draftQuietThreads(T0);
+  await sendDueDrafts(T0);
+  answer = decision({ label: "booking", bubbles: ["Still want the Urus?"], stage: "won", facts: { car: "Huracan", dates: "", area: "", age: "", insurance: "" } });
+  return { t, mid: db.messages.find((m) => m.threadId === t.id && m.direction === "in")!.externalId as string, ask: db.drafts[0]!, f1: db.drafts[1] as Row | undefined };
+};
+const chain = await asked();
+assert.deepEqual([chain.ask.status, chain.ask.kind, chain.ask.asked, sends().length], ["sent", "reply", true, 1]);
+assert.deepEqual([chain.f1!.kind, chain.f1!.status, chain.f1!.bubbles, chain.f1!.forExternalId, chain.f1!.origin], ["follow1", "queued", [], `${chain.mid}#follow1`, "auto"], "armed with no words yet");
+assert.equal(+chain.f1!.sendAt, +chain.ask.sentAt + 5 * 60_000, "5 minutes after the question went out");
+await sendDueDrafts(at(200));
+assert.equal(sends().length, 1, "not before its time");
+leaving = [];
+await sendDueDrafts(at(301));
+assert.deepEqual(sends().map((c) => c.body!.message.text), [ASKS, "Still want the Urus?"], "written when it is due, then sent");
+assert.match(writes.at(-1)!.volatile, /^About this turn: follow-up 1 of 3\./m);
+assert.match(writes.at(-1)!.user, /\nTHEM: Do you have the Urus\?\nYOU: Which dates are you thinking\?\n/);
+assert.deepEqual([chain.f1!.status, chain.f1!.sentHow, chain.f1!.bubbles, chain.f1!.model, chain.f1!.costCents], ["sent", "auto", ["Still want the Urus?"], "claude-check", 12], "its words and its cost are on its row");
+// C18: when it left, its row already held the words and the stamp the echo hook reads.
+assert.deepEqual(leaving, [{ kind: "follow1", bubbles: ["Still want the Urus?"], stamped: true }]);
+// A nudge learns nothing: the label, the facts and the stage are as the reply left them.
+assert.deepEqual([chain.t.aiLabel, chain.t.aiFacts, db.contacts.find((c) => c.id === chain.t.contactId)!.stage], ["booking", null, "engaged"]);
+const f2 = db.drafts[2]!;
+assert.deepEqual([f2.kind, f2.status, f2.forExternalId, +f2.sendAt], ["follow2", "queued", `${chain.mid}#follow2`, +chain.f1!.sentAt + 10 * 60_000], "10 minutes after follow-up 1");
+await sendDueDrafts(at(301 + 601));
+assert.match(writes.at(-1)!.volatile, /^About this turn: follow-up 2 of 3\./m);
+const f3 = db.drafts[3]!;
+assert.deepEqual([f2.status, f3.kind, f3.status, +f3.sendAt], ["sent", "follow3", "queued", +at(-60) + 23 * 3600_000], "the last one 23 hours after their last message");
+assert.equal(chain.t.aiLabel, "booking", "not quiet while one is still to come");
+await sendDueDrafts(at(3600));
+assert.equal(sends().length, 3);
+await sendDueDrafts(at(23 * 3600 - 59));
+assert.match(writes.at(-1)!.volatile, /^About this turn: follow-up 3 of 3, the last one\./m);
+assert.deepEqual([sends().length, f3.status, db.drafts.length], [4, "sent", 4], "three follow-ups, and no fourth row");
+assert.equal(chain.t.aiLabel, "quiet", "then the chat is labeled Went quiet");
+await sendDueDrafts(at(23 * 3600 + 600));
+assert.equal(sends().length, 4, "and nothing more is sent");
+assert.equal(alertCalls.length, 0, "going quiet is not a handoff: no text");
+// A reply that asked nothing arms nothing.
+reset();
+settings({ enabled: true, mode: "autopilot" });
+chat("Are you open on Sundays?");
+await draftQuietThreads(T0);
+await sendDueDrafts(at(60));
+assert.deepEqual([sends().length, db.drafts.length], [1, 1], "no question, no follow-up");
+// A follow-up waits for the model, so a reply due in the same beat goes out first, even when its time is later.
+const both = await asked();
+answer = decision();
+chat("Are you open on Sundays?", { lastInboundAt: at(258), windowEndsAt: at(24 * 3600) });
+await draftQuietThreads(at(300));
+assert.ok(db.drafts[2]!.sendAt > both.f1!.sendAt, "the reply is due after the follow-up");
+answer = decision({ label: "booking", bubbles: ["Still want the Urus?"] });
+await sendDueDrafts(at(306));
+assert.deepEqual(sends().map((c) => c.body!.message.text), [ASKS, HOURS, "Still want the Urus?"]);
+// One row per step, also after a retry: a step that has its row is never armed a second time, and the send stands.
+reset();
+settings({ enabled: true, mode: "autopilot" });
+answer = decision({ label: "booking", bubbles: [ASKS], asked: true });
+const tdup = chat("Do you have the Urus?", { lastInboundAt: at(-60), windowEndsAt: at(24 * 3600 - 60) });
+await draftQuietThreads(T0);
+db.drafts.push({ id: "armed", dmAccountId: "ig", threadId: tdup.id, forExternalId: `${db.messages[0]!.externalId}#follow1`, status: "discarded", kind: "follow1", bubbles: [], sendAt: null, createdAt: T0, updatedAt: T0 });
+await sendDueDrafts(T0);
+assert.deepEqual([db.drafts[0]!.status, db.drafts.filter((d) => d.kind === "follow1").length], ["sent", 1], "never two rows for one step");
+// A row is sent by one tick only: two at once, one send.
+const once = await asked();
+await Promise.all([sendDueDrafts(at(301)), sendDueDrafts(at(301))]);
+assert.deepEqual([sends().length, once.f1!.status], [2, "sent"], "the question and one follow-up, not two");
+// No time left before the window closes for the next one: the chain ends there, and a label a person set is kept.
+const short = await asked({ windowEndsAt: at(12 * 60) });
+assert.deepEqual([short.ask.status, short.f1, short.t.aiLabel], ["sent", undefined, "quiet"], "no room for a follow-up: the chat went quiet");
+const lockedChat = await asked({ windowEndsAt: at(12 * 60), aiLabel: "investor", aiLabelLocked: true });
+assert.deepEqual([lockedChat.ask.status, lockedChat.f1, lockedChat.t.aiLabel], ["sent", undefined, "investor"], "a label a person set is not replaced by Went quiet");
+
+// 16. What cancels the follow-ups that are left. Each time: nothing is sent, the row is dropped with its reason
+// (never kept as a draft, C21), and no later step is armed.
+const phone = (mid: string, s: number, text: string) => ({ id: mid, created_time: at(s).toISOString(), from: { id: ME }, message: text });
+const cancels: Array<[string, (t: Row) => void, string]> = [
+  ["the chat was handed to a person", (t) => void (t.aiHandoffAt = at(100)), "Handed to the team"],
+  ["the 12 hour pause after a person's reply", (t) => void (t.aiPausedUntil = at(4000)), "The team replied"],
+  ["auto replies paused in the chat", (t) => void (t.pausedAt = at(100)), "Auto replies are paused in this chat"],
+  ["AI off in the chat (an opt-out sets it)", (t) => void (t.aiOff = true), "AI replies are off in this chat"],
+  ["AI off for the account", () => settings({ enabled: false, mode: "autopilot" }), "AI replies were turned off"],
+  ["the kill switch", () => void (db.kill = { value: { at: T0.toISOString(), by: "u1" } }), "AI sending is stopped for every account"],
+  ["a no-reply label", (t) => void (t.aiLabel = "spam"), "Labeled as a chat the AI does not answer"],
+  ["they wrote back", (t) => says(t, "Friday to Sunday", 100), "They wrote back"],
+  ["a person replied from the Inbox", (t) => void db.messages.push({ id: id("m"), threadId: t.id, externalId: id("mid.team"), direction: "out", text: "Call me at the shop", transcript: null, status: "sent", sentAt: at(100), unsentAt: null, attachments: null }), "A person replied"],
+  ["the owner replied on his phone, seen only on Instagram", () => void (convo = [phone("mid.phone1", 100, "Call me at the shop")]), "A person replied"],
+  ["Instagram could not be read", () => void (convoDown = true), "Could not read the chat on Instagram before sending"],
+];
+for (const [name, change, why] of cancels) {
+  const { t, f1 } = await asked();
+  change(t);
+  await sendDueDrafts(at(301));
+  assert.deepEqual([sends().length, f1!.status, f1!.reason], [1, "discarded", why], name);
+  assert.equal(db.drafts.filter((d) => d.kind === "follow2").length, 0, `${name}: the chain is over`);
+  assert.equal(t.aiLabel === "quiet", false, `${name}: not labeled quiet, the chat did not go quiet`);
+}
+// An opt-out that the turn reads first drops the row with the rest of the queue.
+const stopped = await asked();
+says(stopped.t, "STOP", 100);
+await draftQuietThreads(at(200));
+assert.deepEqual([stopped.f1!.status, stopped.f1!.reason, stopped.t.aiOff], ["discarded", "They asked not to be messaged", true]);
+await sendDueDrafts(at(301));
+assert.equal(sends().length, 1);
+// The model writes no nudge: dropped, and their silence stands (Went quiet). The model fails: a failed row, no label.
+const declined = await asked();
+answer = decision({ label: "booking", action: "ignore", bubbles: [] });
+await sendDueDrafts(at(301));
+assert.deepEqual([sends().length, declined.f1!.status, declined.f1!.reason, declined.t.aiLabel, db.drafts.length], [1, "discarded", "The AI wrote no follow-up", "quiet", 2]);
+const broke = await asked();
+answer = new Error("overloaded");
+await sendDueDrafts(at(301));
+assert.deepEqual([sends().length, broke.f1!.status, broke.t.aiLabel, db.drafts.length], [1, "failed", "booking", 2]);
+// A nudge is not tried again, and its row says why in plain words, never what the SDK answered.
+assert.equal(broke.f1!.reason, `The follow-up could not be written: ${DM_AI_ERROR_TEXT.busy}`);
+// A follow-up that names the owner is never sent either.
+const named = await asked();
+answer = decision({ label: "booking", bubbles: ["Madison can hold it for you, still interested?"] });
+await sendDueDrafts(at(301));
+assert.deepEqual([sends().length, named.f1!.status], [1, "discarded"]);
+// The model takes its time, and nothing is read while it writes. What came in meanwhile (their answer, a STOP,
+// the owner's own reply, a switch someone flipped) is on the rows by then, so they are read once more before
+// the follow-up leaves: it is dropped with its reason, and its cost stays on its row.
+const teamLine = (t: Row) => void db.messages.push({ id: id("m"), threadId: t.id, externalId: id("mid.team"), direction: "out", text: "Call me at the shop", transcript: null, status: "sent", sentAt: at(302), unsentAt: null, attachments: null });
+const meanwhile: Array<[string, (t: Row) => void, string]> = [
+  ["they answered", (t) => says(t, "Friday to Sunday", 302), "They wrote back"],
+  ["they wrote STOP", (t) => says(t, "STOP", 302), "They wrote back"],
+  ["the owner replied on his phone (the echo stored his line and the pause)", (t) => (teamLine(t), void (t.aiPausedUntil = at(4000))), "The team replied"],
+  ["a person replied, with no pause set", teamLine, "A person replied"],
+  ["the kill switch", () => void (db.kill = { value: { at: T0.toISOString(), by: "u1" } }), "AI sending is stopped for every account"],
+  ["AI off for the account", () => settings({ enabled: false, mode: "autopilot" }), "AI replies were turned off"],
+];
+for (const [name, change, why] of meanwhile) {
+  const { t, f1 } = await asked();
+  onWrite = () => change(t);
+  await sendDueDrafts(at(301));
+  assert.deepEqual([sends().length, f1!.status, f1!.reason, f1!.model, f1!.sendAt], [1, "discarded", why, "claude-check", null], `while the follow-up was written: ${name}`);
+  assert.equal(db.drafts.filter((d) => d.kind === "follow2").length, 0, `while the follow-up was written: ${name}: the chain is over`);
+}
+// The STOP that came in then is read by the next beat, as any message of theirs.
+const stopLate = await asked();
+onWrite = () => says(stopLate.t, "STOP", 302);
+await sendDueDrafts(at(301));
+await draftQuietThreads(at(400));
+assert.deepEqual([sends().length, stopLate.t.aiOff], [1, true], "a STOP during the write: nothing sent, and the next beat turns the AI off there");
+
+// 17. The look at Instagram before a send (C20), for a reply.
+// The owner answered on his phone and no echo came: his message is stored, and nothing is sent over it.
+reset();
+settings({ enabled: true, mode: "autopilot" });
+const tph = chat("What time do you open?");
+await draftQuietThreads(T0);
+convo = [phone("mid.phone2", 5, "We open at 9, come by")];
+await sendDueDrafts(at(60));
+assert.equal(sends().length, 0, "never a message into a chat a person took over");
+assert.deepEqual([db.drafts[0]!.status, db.drafts[0]!.reason], ["skipped", "Someone already replied"]);
+assert.ok(db.messages.some((m) => m.threadId === tph.id && m.externalId === "mid.phone2" && m.direction === "out" && m.text === "We open at 9, come by"), "his reply is in the chat");
+// Their newer message that the webhook has not brought yet makes the answer stale, and the next beat answers it.
+reset();
+settings({ enabled: true, mode: "autopilot" });
+const tlate = chat("What time do you open?");
+await draftQuietThreads(T0);
+convo = [{ id: "mid.late1", created_time: at(20).toISOString(), from: { id: db.contacts[0]!.externalId }, message: "and is parking free?" }];
+await sendDueDrafts(at(60));
+assert.deepEqual([sends().length, db.drafts[0]!.status, db.drafts[0]!.reason], [0, "discarded", "They wrote again before it went out"]);
+await draftQuietThreads(at(60));
+assert.deepEqual([db.drafts[1]!.forExternalId, db.drafts[1]!.status, +tlate.lastInboundAt], ["mid.late1", "queued", +at(20)]);
+// Instagram cannot be read: not knowing is not a yes. A reply waits for a person, a thanks is dropped.
+reset();
+settings({ enabled: true, mode: "autopilot" });
+chat("What time do you open?");
+await draftQuietThreads(T0);
+answer = decision({ action: "thanks", bubbles: ["Appreciate you!"], reason: "story mention" });
+chat(null);
+db.messages.at(-1)!.attachments = [{ type: "story_mention" }];
+await draftQuietThreads(T0);
+convoDown = true;
+await sendDueDrafts(at(60));
+assert.equal(sends().length, 0);
+assert.deepEqual(db.drafts.map((d) => [d.kind, d.status, d.reason, d.sendAt]), [
+  ["reply", "draft", "Could not read the chat on Instagram before sending: left as a draft", null],
+  ["thanks", "discarded", "Could not read the chat on Instagram before sending", null],
+]);
+// They write while the reply is being typed: "we spoke last" is not written over their message, and it gets its own answer.
+reset();
+settings({ enabled: true, mode: "autopilot" });
+const trace = chat("What time do you open?");
+await draftQuietThreads(T0);
+onPause = () => says(trace, "and on Sundays?", 61);
+await sendDueDrafts(at(60));
+assert.deepEqual([sends().length, db.drafts[0]!.status, trace.lastDirection], [1, "sent", "in"], "their newer message keeps the chat on their side");
+await draftQuietThreads(at(120));
+assert.equal(db.drafts.length, 2, "and the next beat writes for it");
+// They took their message back while the reply waited: nothing is said to a message that is gone.
+reset();
+settings({ enabled: true, mode: "autopilot" });
+chat("What time do you open?");
+await draftQuietThreads(T0);
+db.messages[0]!.unsentAt = at(20);
+await sendDueDrafts(at(60));
+assert.deepEqual([sends().length, db.drafts[0]!.status, db.drafts[0]!.reason, db.drafts[0]!.sendAt], [0, "discarded", "They took the message back", null]);
+// A newer one they took back does not make the answer to the one that is still there stale, and the chat is
+// not picked again for it.
+reset();
+settings({ enabled: true, mode: "autopilot" });
+const tback = chat("What time do you open?");
+await draftQuietThreads(T0);
+says(tback, "nvm", 20, { unsentAt: at(25) });
+await sendDueDrafts(at(60));
+assert.deepEqual([sends().length, db.drafts[0]!.status], [1, "sent"], "the message that is still there gets its answer");
+tback.lastDirection = "in";
+assert.equal(await draftQuietThreads(at(120)), 0, "and nothing is claimed for the one they took back");
+// A chat that holds only a message they took back is never picked: no read from Instagram on every tick, no row.
+reset();
+settings({ enabled: true, mode: "autopilot" });
+chat("hi");
+db.messages[0]!.unsentAt = at(-100);
+for (const s of [0, 5, 10]) await aiTick(at(s));
+assert.deepEqual([reads.length, writes.length, db.drafts.length], [0, 0, 0], "a chat with nothing left to answer costs nothing");
+// C22: a chat the webhook brought one message of is read from Instagram first, so the turn sees what came before.
+reset();
+settings({ enabled: true });
+const t22 = chat("And for the weekend?", { lastMessageAt: at(-120) });
+const them22 = db.contacts[0]!.externalId;
+convo = [
+  { id: db.messages[0]!.externalId, created_time: at(-120).toISOString(), from: { id: them22 }, message: "And for the weekend?" },
+  phone("mid.h2", -4000, "Weekdays are cheaper"),
+  { id: "mid.h1", created_time: at(-5000).toISOString(), from: { id: them22 }, message: "Is it cheaper on weekdays?" },
+];
+await draftQuietThreads(T0);
+assert.equal(reads.length, 1);
+assert.match(writes[0]!.user, /\nTHEM: Is it cheaper on weekdays\?\nOWNER: Weekdays are cheaper\nTHEM: And for the weekend\?\n/, "the history, with the owner's own line marked");
+assert.deepEqual([db.drafts[0]!.status, t22.lastDirection, t22.aiPausedUntil], ["draft", "in", null], "an owner line from long ago pauses nothing (C17)");
+says(t22, "ok thanks", 100);
+await draftQuietThreads(at(200));
+assert.equal(reads.length, 1, "a chat with 3 or more stored messages is not read again for a draft");
+
+// 18. Voice notes: heard before the turn, through a temp file that is always deleted.
+const voiceChat = () => {
+  reset();
+  settings({ enabled: true, mode: "autopilot" });
+  const t = chat(null);
+  Object.assign(db.messages.at(-1)!, { externalId: "mid.voice1", attachments: [{ type: "audio", url: "https://cdn.fbsbx.com/a-link-that-expired" }] });
+  return t;
+};
+const tvn = voiceChat();
+hearing = async (file) => {
+  assert.equal(fs.statSync(file).size, 2048, "the whole note is in the temp file while it is heard");
+  return "  do you have the urus this weekend ";
+};
+await draftQuietThreads(T0);
+assert.equal(db.messages[0]!.transcript, "do you have the urus this weekend", "the words are on the message, where the Inbox reads them");
+assert.match(writes[0]!.user, /^THEM: \[voice note\] "do you have the urus this weekend" \[audio\]$/m);
+assert.deepEqual([db.drafts[0]!.status, db.drafts[0]!.kind, tvn.aiHandoffAt], ["queued", "reply", null], "answered like a typed message");
+assert.equal(heardFiles.length, 1);
+assert.ok(heardFiles[0]!.startsWith(path.join(process.env.STORAGE_DIR!, "c1", "dm-voice")), "under the storage folder, where the captions service reads");
+assert.doesNotMatch(path.basename(heardFiles[0]!), /IGSID|voice1|alex/i, "nothing of the person in the file name");
+assert.equal(fs.existsSync(heardFiles[0]!), false, "the temp file is deleted");
+// Nothing heard, no answer in time (the captions service is busy), or too big to be a voice note: a person takes over.
+const unheard: Array<[string, () => void, number]> = [
+  ["nothing could be heard", () => void (hearing = async () => null), 1],
+  ["the captions service threw", () => void (hearing = async () => Promise.reject(new Error("the transcription service did not answer"))), 1],
+  ["no answer in time", () => void (hearing = () => new Promise((done) => setTimeout(() => done("too late"), 300))), 1],
+  ["over 10 MB", () => void (voiceBytes = 10 * 1024 * 1024 + 1), 0],
+];
+for (const [name, arrange, heard] of unheard) {
+  const t = voiceChat();
+  arrange();
+  await draftQuietThreads(T0);
+  voiceBytes = 2048;
+  assert.equal(t.aiHandoffReason, "voice_unreadable: Their voice note could not be read", name);
+  assert.deepEqual([db.drafts[0]!.kind, db.drafts[0]!.bubbles, db.messages[0]!.transcript, heardFiles.length], ["handoff", [HOLDING], null, heard], name);
+  assert.deepEqual(alertCalls.map((c) => c.body.reason), ["voice_unreadable"], `${name}: the owner is texted`);
+  assert.ok(heardFiles.every((f) => !fs.existsSync(f)), `${name}: the temp file is deleted`);
+}
+// Words that come after the wait was over are dropped, not stored late.
+await new Promise((done) => setTimeout(done, 350));
+assert.equal(db.messages.every((m) => m.transcript !== "too late"), true);
+hearing = async () => "do you have the urus this weekend";
+// The note's bytes come after the wait was over: the file that is written then is deleted too, not left on the disk.
+const tslow = voiceChat();
+voiceWait = 200;
+await draftQuietThreads(T0);
+voiceWait = 0;
+assert.equal(tslow.aiHandoffReason, "voice_unreadable: Their voice note could not be read");
+await new Promise((done) => setTimeout(done, 400));
+const voiceDir = path.join(process.env.STORAGE_DIR!, "c1", "dm-voice");
+assert.deepEqual(fs.existsSync(voiceDir) ? fs.readdirSync(voiceDir) : [], [], "no voice note is left on the disk");
+
+// 19. 12 replies written in one chat in a day is a loop (C27): a person takes over, no model call, one text.
+reset();
+settings({ enabled: true, mode: "autopilot" });
+const tloop = chat("and again");
+for (let k = 0; k < 12; k++) db.drafts.push({ id: id("d"), dmAccountId: "ig", threadId: tloop.id, forExternalId: `old-${k}`, status: "sent", kind: "reply", model: "claude-check", bubbles: [], createdAt: at(-3600), updatedAt: at(-3600) });
+await draftQuietThreads(T0);
+assert.equal(writes.length, 0, "the model is not asked a 13th time");
+assert.deepEqual([db.drafts.at(-1)!.status, db.drafts.at(-1)!.kind, db.drafts.at(-1)!.bubbles, tloop.aiHandoffReason], ["handoff", "handoff", [], "other: 12 replies were written in this chat in 24 hours"]);
+assert.deepEqual(alertCalls.map((c) => c.body), [{ account: "sample.handle", leadType: "business", reason: "other" }]);
+// Under 12, or 12 that are older than a day: written as usual. And a STOP in a looping chat is still read.
+reset();
+settings({ enabled: true, mode: "autopilot" });
+const tbusy = chat("one more question");
+for (let k = 0; k < 12; k++) db.drafts.push({ id: id("d"), dmAccountId: "ig", threadId: tbusy.id, forExternalId: `old-${k}`, status: "sent", kind: "reply", model: k ? "claude-check" : null, bubbles: [], createdAt: at(-3600), updatedAt: at(-3600) });
+await draftQuietThreads(T0);
+assert.deepEqual([writes.length, tbusy.aiHandoffAt], [1, null], "11 written replies and one row that cost nothing: still answered");
+says(tbusy, "STOP", 10);
+await draftQuietThreads(at(70));
+assert.equal(tbusy.aiOff, true);
+
+// Rows a crash or a restart left mid-write or mid-send: failed after 2 minutes, never sent, and a fresh one is left alone.
+reset();
+settings({ enabled: true, mode: "autopilot" });
+const tstuck = chat("What time do you open?");
+db.drafts.push(
+  { id: "stuckW", dmAccountId: "ig", threadId: tstuck.id, forExternalId: "w", status: "writing", kind: "reply", bubbles: [], sendAt: null, createdAt: at(-200), updatedAt: at(-200) },
+  { id: "stuckS", dmAccountId: "ig", threadId: tstuck.id, forExternalId: "s", status: "sending", kind: "reply", bubbles: ["Hi"], sendAt: at(-250), createdAt: at(-300), updatedAt: at(-200) },
+  { id: "busy", dmAccountId: "ig", threadId: tstuck.id, forExternalId: "b", status: "sending", kind: "reply", bubbles: ["Hi"], sendAt: at(-20), createdAt: at(-30), updatedAt: at(-10) },
+);
+await sendDueDrafts(T0);
+assert.deepEqual(db.drafts.map((d) => [d.id, d.status, d.reason ?? null]), [
+  ["stuckW", "failed", "Stopped halfway and was not picked up again"],
+  ["stuckS", "failed", "Stopped halfway and was not picked up again"],
+  ["busy", "sending", null],
+]);
+assert.equal(sends().length, 0);
+// A reply the worker was still writing when it stopped does not burn their message: a try row takes the place of
+// its claim (so a writer that is somehow still alive has no row to finish into a second reply), and the chat is
+// tried again a minute later, like one Claude was too busy for. Never a draft a person asked for.
+reset();
+settings({ enabled: true, mode: "autopilot" });
+const tcut = chat("What time do you open?");
+const cutMid = db.messages.at(-1)!.externalId;
+db.drafts.push(
+  { id: "cutW", dmAccountId: "ig", threadId: tcut.id, forExternalId: cutMid, status: "writing", origin: "auto", kind: "reply", bubbles: [], sendAt: null, createdAt: at(-200), updatedAt: at(-200) },
+  { id: "cutR", dmAccountId: "ig", threadId: tcut.id, forExternalId: `${cutMid}#request:1`, status: "writing", origin: "request", kind: "reply", bubbles: [], sendAt: null, createdAt: at(-200), updatedAt: at(-200) },
+);
+await aiTick(T0);
+assert.deepEqual(db.drafts.map((d) => [d.forExternalId, d.status, d.reason]), [
+  [`${cutMid}#request:1`, "failed", "Stopped halfway and was not picked up again"],
+  [`${cutMid}#try:${+T0}`, "failed", "Stopped halfway and was not picked up again"],
+]);
+assert.equal(writes.length, 0, "not in the same minute");
+await aiTick(at(60));
+await aiTick(at(70));
+assert.deepEqual([writes.length, sends().map((c) => c.body!.message.text), db.drafts.at(-1)!.forExternalId, db.drafts.at(-1)!.status], [1, [HOURS], cutMid, "sent"], "their message is answered by the next try");
+
+// Launch catch-up (DESIGN 4.5): turning an account on answers the chats whose last message is theirs and under
+// 24 hours old, at once. Where the owner or the old bot spoke last, or the window is over, nothing is written.
+reset();
+settings({ enabled: true, mode: "autopilot" });
+const waiting = chat("Do you deliver?", { lastInboundAt: at(-3 * 3600), windowEndsAt: at(21 * 3600) });
+chat("ok cool", { lastDirection: "out", lastInboundAt: at(-3 * 3600), windowEndsAt: at(21 * 3600) });
+chat("hello?", { lastInboundAt: at(-25 * 3600), windowEndsAt: at(-3600) });
+await aiTick(T0);
+assert.deepEqual(db.drafts.map((d) => [d.threadId, d.status, +d.sendAt]), [[waiting.id, "queued", +T0]], "due now, not 47.5 s later");
+await sendDueDrafts(at(5));
+assert.equal(sends().length, 1);
+
+// The seam for the knowledge base: what the loader gives is in the prompt, and a loader that fails costs the reply nothing.
+reset();
+settings({ enabled: true });
+const asksFor: string[] = [];
+setAiKnowledge(async (clientId) => (asksFor.push(clientId), [{ kind: "correction", title: "Correction", text: "Drivers must be 21 or older." }]));
+chat("Can I rent at 19?");
+await draftQuietThreads(T0);
+assert.deepEqual(asksFor, ["c1"], "asked for this brand's rows");
+assert.match(writes[0]!.stable + writes[0]!.volatile, /Drivers must be 21 or older\./);
+setAiKnowledge(async () => Promise.reject(new Error("knowledge is down")));
+chat("And at 25?");
+await draftQuietThreads(T0);
+assert.deepEqual([writes.length, db.drafts[1]!.status], [2, "draft"]);
+setAiKnowledge(async () => []);
 
 // ---------------------------------------------------------------------------
 // 20. TikTok through Zernio (TT1). Nothing here reaches a real Zernio: the
@@ -575,11 +1755,11 @@ await aiTick(T0);
 assert.equal(db.drafts.length, 1);
 assert.equal(db.drafts[0]!.status, "queued", "autopilot queues a TikTok reply");
 assert.equal(db.drafts[0]!.forExternalId, "tm-1");
-assert.match(writes[0]!.system, /You answer TikTok direct messages/);
+assert.match(writes[0]!.stable, /^You write TikTok messages as the owner of Sample Client/);
 await aiTick(at(5));
 assert.equal(ttSends.length, 1, "one TikTok send");
 assert.equal(ttSends[0]!.conversationId, "conv-1");
-assert.deepEqual(ttSends[0]!.input, { accountId: "z-tt", message: "Hi! We are open 7 AM to 8 PM." });
+assert.deepEqual(ttSends[0]!.input, { accountId: "z-tt", message: HOURS });
 assert.equal(ttSends[0]!.key, `tf-ai-${db.drafts[0]!.id}-0`, "an Idempotency-Key per draft and bubble");
 assert.equal(db.drafts[0]!.status, "sent");
 assert.equal(db.drafts[0]!.sentHow, "auto");
@@ -611,7 +1791,7 @@ ttReset();
 ttSettings({ enabledAt: at(-3600) });
 const tt4 = ttChat(at(-600));
 ttMessages = [ttIn("tm-4", at(-600))];
-answer = { action: "reply", bubbles: ["First part.", "Second part."], stage: "engaged", note: "", reason: "fleet" };
+answer = decision({ bubbles: ["First part.", "Second part."], note: "", reason: "fleet" });
 await aiTick(T0);
 assert.equal(db.drafts[0]!.status, "queued");
 // Nine replies went out from the TikTok app meanwhile (read fresh from Zernio): someone answered, nothing is sent.
@@ -670,5 +1850,37 @@ ttMessages = [ttIn("tm-10", at(-49 * 3600))];
 const late = await draftThread(tt9.id, "request", T0, "u1");
 assert.equal(late!.status, "failed");
 assert.match(late!.reason!, /48 hour TikTok reply window closed/);
+
+// 20i. No holding line and no thanks line on TikTok: a handoff stays quiet, a thanks sends nothing.
+ttReset();
+ttSettings({ enabledAt: at(-3600) });
+const tt10 = ttChat(at(-600));
+ttMessages = [ttIn("tm-11", at(-600))];
+answer = decision({ label: "booking", action: "handoff", handoff: "deal", bubbles: ["One sec, checking on that"], reason: "wants a deal" });
+await aiTick(T0);
+assert.deepEqual([db.drafts[0]!.status, db.drafts[0]!.bubbles, db.drafts[0]!.sendAt], ["handoff", [], null]);
+assert.equal(tt10.aiHandoffReason, "deal: wants a deal");
+const tt11 = ttChat(at(-600));
+tt11.externalId = "conv-2";
+answer = decision({ action: "thanks", bubbles: ["Appreciate you"] });
+await aiTick(T0);
+assert.deepEqual([db.drafts[1]!.status, db.drafts[1]!.reason], ["skipped", "No reply needed"]);
+await aiTick(at(3600));
+assert.equal(ttSends.length, 0, "nothing goes out for either");
+
+// 20j. No follow-up on TikTok (C9): a reply that asked something arms nothing there.
+ttReset();
+ttSettings({ enabledAt: at(-3600) });
+answer = decision({ label: "booking", bubbles: ["Which dates are you thinking?"], asked: true });
+ttChat(at(-600));
+ttMessages = [ttIn("tm-9", at(-600))];
+await aiTick(T0);
+await aiTick(at(5));
+assert.deepEqual([ttSends.length, db.drafts.map((d) => [d.kind, d.asked, d.status])], [1, [["reply", true, "sent"]]], "follow-ups are for native Instagram only");
+assert.equal(reads.length, 0, "and TikTok is never read through Instagram");
+
+// Security: whatever went wrong on the way, no token and no key was ever logged.
+assert.ok(logged.length > 0, "the failures above were logged");
+assert.doesNotMatch(logged.join("\n"), /IG-TOKEN|SRC-KEY|sk-ant-|not-a-key-blob|secretEcho/);
 
 console.log("aiReplies.check: ok");

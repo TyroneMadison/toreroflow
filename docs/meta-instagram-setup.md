@@ -71,7 +71,10 @@ nearest match on the same page.
 5. **Configure webhooks** (step 2 of the Instagram login setup page):
    callback URL and verify token from the table above, **Verify and save**.
    Then subscribe these fields: `messages`, `messaging_postbacks`,
-   `messaging_seen`, `message_reactions`, `comments`, `live_comments`.
+   `messaging_seen`, `message_reactions`, `message_echoes`, `comments`,
+   `live_comments`. Tick `message_echoes` before the accounts are connected
+   (or reconnect them after): the AI Responder reads it to see a reply typed
+   in the Instagram app and pause for 12 hours.
    (`message_edit` and `messaging_referral` are fine to add too; edits are
    understood.)
 6. **Set up Instagram business login** (unfold the section first; its button
@@ -131,6 +134,9 @@ days of expiry.
   server does not match the app that sends the webhooks (step 4).
 - Nothing arrives at all: the app is not Live (step 9), the webhook fields
   are not subscribed (step 5), or "Allow access to messages" is off.
+- The AI Responder does not pause when someone replies from the Instagram
+  app: `message_echoes` was not ticked when the account was connected (step
+  5). Tick it, then reconnect the account.
 - A token Instagram stops accepting (password change, app removed) marks the
   account revoked, raises an alert and the card asks to reconnect.
 

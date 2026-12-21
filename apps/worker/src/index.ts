@@ -19,6 +19,7 @@ import {
   persistProviderPosts,
   rehomeTargets,
   reschedule,
+  responderDocs,
   uploadPriority,
   scheduleCron,
   upsertExternalVideo,
@@ -27,7 +28,7 @@ import {
 import { conformSlide, extractThumbnail, instagramCopy, linkedinFileProblems, probe, probeDuration, type CropRect } from "@toreroflow/media";
 import { env } from "./env";
 import { runAnalysis } from "./analyze";
-import { extractKnowledgeFile } from "./knowledge";
+import { runKnowledgeJob, type KnowledgeJob } from "./siteReader";
 import { generateInsight } from "./insights";
 import { runSuperGenerate } from "./supergen";
 import { runIdeaGifs } from "./ideagifsJob";
@@ -43,7 +44,7 @@ import { drainAutomations } from "./automations";
 import { drainCommentReplies, pollCommentTriggers } from "./commentTriggers";
 import { detectLinkedInUploads, snapshotLinkedInMetrics, syncLinkedInAnalytics, uploadIds } from "./linkedin";
 import { installYouTubeMeter, rebindWaiting } from "@toreroflow/db";
-import { aiTick, draftThread } from "./aiReplies";
+import { draftQuietThreads, draftThread, sendDueDrafts, setAiKnowledge } from "./aiReplies";
 import { landingEmailTick } from "./landingEmail";
 import { sweepYouTubeEnrichment } from "./youtubeEnrich";
 import { sweepThumbnailTests } from "./abThumbs";
@@ -1318,19 +1319,27 @@ const tiktokDmTick = () => {
 setTimeout(tiktokDmTick, 45_000).unref();
 setInterval(tiktokDmTick, 60_000).unref();
 
-// AI replies (F5): autopilot sends that are due, then drafts for chats that
-// went quiet, every 15 seconds, one beat at a time. Nothing runs for an
-// account until a person turns AI replies on.
-let aiBusy = false;
-setInterval(() => {
-  if (aiBusy) return;
-  aiBusy = true;
-  void aiTick()
-    .catch((e: unknown) => console.error("[ai] tick", e instanceof Error ? e.message : e))
-    .finally(() => {
-      aiBusy = false;
-    });
-}, 15_000).unref();
+// AI replies (F5): autopilot sends that are due, and drafts for chats that
+// went quiet, every 5 seconds. Each has its own timer and runs one beat at a
+// time (C16): a slow model call or a voice note never holds up a send, and a
+// send's typing pause never holds up the writing. Nothing runs for an account
+// until a person turns AI replies on.
+const aiBeat = (name: string, run: () => Promise<unknown>): void => {
+  let busy = false;
+  setInterval(() => {
+    if (busy) return;
+    busy = true;
+    void run()
+      .catch((e: unknown) => console.error(`[ai] ${name}`, e instanceof Error ? e.message : e))
+      .finally(() => {
+        busy = false;
+      });
+  }, 5_000).unref();
+};
+// What a reply answers from besides the live sources: the brand's knowledge base, read for each turn.
+setAiKnowledge((clientId) => responderDocs(prisma, clientId));
+aiBeat("send", () => sendDueDrafts());
+aiBeat("draft", () => draftQuietThreads());
 
 // Landing page emails (K1): a torerone.com form saves the lead as queued and
 // answers at once; this sends the video's file every 10 seconds, one pass at a time.
@@ -1349,13 +1358,10 @@ void work<{ analysisId: string }>("analyze", { concurrency: 1 }, async ({ analys
   await runAnalysis(analysisId);
 });
 
-void work<{ knowledgeFileId: string }>(
-  "knowledge",
-  { concurrency: 1 },
-  async ({ knowledgeFileId }) => {
-    await extractKnowledgeFile(knowledgeFileId);
-  },
-);
+// Dropped files (Ideas, Studio and the AI Responder), and the AI Responder's links: one page or a whole
+// site read on request, and all of them again every day at 6:00 with the posted videos' transcripts.
+void work<KnowledgeJob>("knowledge", { concurrency: 1 }, (job) => runKnowledgeJob(job));
+void scheduleCron("knowledge", "0 6 * * *", { kind: "responder-refresh" }, { tz: env.BUSINESS_TIMEZONE, key: "responder-refresh" });
 
 void work(
   "analytics",

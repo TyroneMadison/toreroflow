@@ -116,9 +116,9 @@ function Overview({ client, summary, inboxNew, phone }: { client: ClientSummary;
     {
       id: "ai-replies",
       icon: "i-spark",
-      title: "AI replies",
-      line: s?.ai.on ? (s.ai.autopilot ? "Answers on its own where you chose it, and hands the chat to your team when it is not sure." : "Writes drafts for your team to send.") : "Off until you turn it on for an account.",
-      pill: s?.ai.on ? (s.ai.autopilot ? { cls: "ok", label: "Answering" } : { cls: "info", label: "Drafts only" }) : { cls: "", label: "Off" },
+      title: "AI Responder",
+      line: s?.ai.on ? (s.ai.autopilot ? "Answers Instagram DMs and story replies on its own, and hands off what it is not sure about." : "Writes drafts for your team to send.") : "Off until you deploy it for an account.",
+      pill: s?.ai.on ? (s.ai.autopilot ? { cls: "ok", label: "On" } : { cls: "info", label: "Drafts only" }) : { cls: "", label: "Off" },
     },
     {
       id: "auto-post",
@@ -193,7 +193,7 @@ export default function WorkflowsScreen() {
     const on = row?.querySelector<HTMLElement>(".on");
     if (row && on) row.scrollLeft = Math.max(0, on.offsetLeft - 48);
   }, [area, isPhone]);
-  // Contacts' "Open conversation" and AI replies' "Open" land on this thread in the Inbox.
+  // Contacts' "Open conversation" and the AI Responder's "Open" land on this thread in the Inbox.
   const [openThread, setOpenThread] = useState<string | null>(null);
   const openInInbox = useCallback((threadId: string) => {
     setOpenThread(threadId);

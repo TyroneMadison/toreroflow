@@ -22,3 +22,5 @@ export * from "./linkedinTag";
 export * from "./outbound";
 export * from "./ytQuota";
 export * from "./zernioDm";
+export * from "./dmAiWrite";
+export * from "./responderKnowledge";
