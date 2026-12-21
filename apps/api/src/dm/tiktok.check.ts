@@ -5,9 +5,9 @@
 // thread's newest messages, and every send rule checked before Zernio is
 // asked: viewers 403, text or one JPG/PNG never both, 6,000 characters, 3 MB,
 // the window, 10 replies, Zernio's refusals in plain English. AI replies list
-// TikTok OFF by default, and its settings route never turns it on (only
-// Deploy turns an account on). Instagram and Messenger through Zernio answer
-// exactly as before.
+// TikTok OFF by default and stamp when they are turned on: the Deploy gate
+// of the AI Responder is Instagram's, so TikTok keeps the switch the released
+// app gives it. Instagram and Messenger through Zernio answer exactly as before.
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -350,7 +350,7 @@ res = await call("POST", `/clients/c1/dm/threads/${igRow.id}/reply`, OWNER, { te
 assert.equal(res.statusCode, 400);
 assert.equal(res.json().reason, "text_too_long");
 
-// 9. AI replies: TikTok listed beside Instagram and Messenger, OFF by default. Its settings are saved here, yet nothing but Deploy turns an account on.
+// 9. AI replies: TikTok listed beside Instagram and Messenger, OFF by default, autopilot allowed, turning on stamps the time.
 res = await call("GET", "/clients/c1/dm/ai");
 assert.equal(res.statusCode, 200);
 const ai = res.json();
@@ -361,13 +361,20 @@ assert.equal(ttAi.canAutopilot, true, "TikTok can answer on its own through Zern
 assert.equal((ai.accounts as Row[]).find((a) => a.platform === "facebook")!.canAutopilot, false, "Messenger stays drafts only");
 res = await call("PUT", "/clients/c1/dm/ai/sa-tt", VIEWER, { enabled: true });
 assert.equal(res.statusCode, 403, "a viewer cannot turn AI replies on");
+// TikTok is switched on here, on autopilot, as in the released app: the Deploy gate is Instagram's alone.
 res = await call("PUT", "/clients/c1/dm/ai/sa-tt", OWNER, { enabled: true, mode: "autopilot" });
-assert.deepEqual([res.statusCode, res.json().reason], [400, "use_deploy"], "the settings route does not turn the AI on");
-assert.equal(db.settingsWrites.length, 0, "and nothing was saved");
-res = await call("PUT", "/clients/c1/dm/ai/sa-tt", OWNER, { mode: "autopilot", dailyCap: 20 });
-assert.equal(res.statusCode, 200, "its settings are saved");
-assert.deepEqual([res.json().account.settings.enabled, res.json().account.settings.dailyCap], [false, 20]);
-assert.ok(db.settingsWrites.every((w) => w.enabled === undefined && w.enabledAt === undefined), "still off, and never stamped as turned on");
+assert.equal(res.statusCode, 200);
+assert.deepEqual([res.json().account.settings.enabled, res.json().account.settings.mode], [true, "autopilot"]);
+assert.ok(db.settingsWrites.at(-1)!.enabledAt instanceof Date, "turning on stamps enabledAt");
+const stamped = db.settings.find((s) => s.dmAccountId === "dm-sa-tt")!.enabledAt;
+res = await call("PUT", "/clients/c1/dm/ai/sa-tt", OWNER, { enabled: true, dailyCap: 20 });
+assert.equal(res.statusCode, 200);
+assert.equal(db.settingsWrites.at(-1)!.enabledAt, undefined, "saving while on keeps the first time");
+assert.equal(db.settings.find((s) => s.dmAccountId === "dm-sa-tt")!.enabledAt, stamped);
+// The Instagram account beside it is not: that one is turned on with Deploy.
+const writesBefore = db.settingsWrites.length;
+res = await call("PUT", "/clients/c1/dm/ai/sa-ig", OWNER, { enabled: true });
+assert.deepEqual([res.statusCode, res.json().reason, db.settingsWrites.length], [400, "use_deploy", writesBefore], "Instagram is not turned on here, and nothing was saved");
 res = await call("PUT", "/clients/c1/dm/ai/sa-fb", OWNER, { mode: "autopilot" });
 assert.equal(res.statusCode, 400, "Messenger autopilot is refused as before");
 assert.equal(res.json().reason, "autopilot_needs_native");

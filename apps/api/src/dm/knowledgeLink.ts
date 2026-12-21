@@ -1,17 +1,16 @@
 import dns from "node:dns/promises";
 import { isIP } from "node:net";
 import { isPublicIp } from "@toreroflow/core";
+import { KB_NEVER_HOSTS } from "@toreroflow/db";
 
 /**
  * A link a person typed into the knowledge base (AI Responder). It is
  * untrusted: https only, a real site name on the default port, never a host
- * of KB_NEVER_HOSTS, and every address the name resolves to must be public.
+ * of KB_NEVER_HOSTS (the one list, in @toreroflow/db, that the worker reads
+ * too), and every address the name resolves to must be public.
  * The API only checks and stores the link. The worker reads it, and checks
  * again after DNS and on every redirect, because a name can move.
  */
-
-/** Sites the knowledge base never reads: the brand's private site (rates and ledgers live there). */
-export const KB_NEVER_HOSTS: readonly string[] = ["dudrents.biz"];
 
 type Lookup = (host: string) => Promise<Array<{ address: string }>>;
 let lookup: Lookup = (host) => dns.lookup(host, { all: true });

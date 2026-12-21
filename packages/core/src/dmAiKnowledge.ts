@@ -49,15 +49,16 @@ export const DM_AI_SOURCE_INFO: Record<DmAiSourceKind, { label: string; topic: R
     topic:
       /\b(cars?|rent|rental|renting|available|availability|book|booking|reserve|today|tomorrow|tonight|weekend|this week|next week|dates?|how much|prices?|rates?|per day|a day|budget|lambo|lamborghini|urus|huracan|ferrari|rolls|royce|ghost|cullinan|g[ -]wagon|mercedes|benz|amg|maybach|bmw|porsche|corvette|escalade|cadillac|mclaren|bentley|range rover|suv)\b/i,
   },
-  chauffeur: { label: "Chauffeur service", topic: /\b(chauffeurs?|drivers?|driven|sprinter|airports?|black car)\b/i },
-  yachts: { label: "Yacht charters", topic: /\b(yachts?|boats?|charters?)\b/i },
+  // Yachts, chauffeur and hotels are read into the prompt only on their own topic (ON_TOPIC), so their words are in English and Spanish.
+  chauffeur: { label: "Chauffeur service", topic: /\b(chauffeurs?|drivers?|driven|sprinter|airports?|black car|ch[o\u00F3]fer(?:es)?|conductor(?:es)?|aeropuertos?|traslados?)\b/i },
+  yachts: { label: "Yacht charters", topic: /\b(yachts?|boats?|charters?|yates?|barcos?|botes?|lanchas?|veleros?|embarcaci[o\u00F3]n(?:es)?)\b/i },
   tolls: { label: "Tolls and deposits", topic: /\b(tolls?|sunpass|deposits?)\b/i },
   articles: { label: "Articles", topic: null },
   promos: {
     label: "Specials and promo codes",
     topic: /\b(promos?|codes?|deals?|specials?|discounts?|sale|offers?|coupons?|holiday|black friday|cyber monday|christmas|thanksgiving|new year)\b/i,
   },
-  hotels: { label: "Hotels and concierge", topic: /\b(hotels?|concierge|resort|front desk)\b/i },
+  hotels: { label: "Hotels and concierge", topic: /\b(hotels?|concierge|resort|front desk|hoteles|hospedaje|alojamiento|conserje(?:r[i\u00ED]a)?|recepci[o\u00F3]n)\b/i },
   page: { label: "Web page", topic: null },
   // Where the text to the owner goes when a chat is handed off. It is written to, never read as knowledge.
   alert: { label: "Owner text alerts", topic: null },
@@ -523,8 +524,9 @@ const namesAgency = (bubbles: string[], email: string | null, name?: string | nu
   return DM_AI_NAMES_RE.test(text);
 };
 
-/** Words that send a reader to the guides: the articles source goes into the prompt only when one of them was written. */
-const ARTICLES_TOPIC = /\b(guides?|articles?|blog|tips?|recommend\w*|things to do|what to do|where (?:to|should|can)|itinerar\w+|restaurants?|beach(?:es)?|nightlife|events?|visit\w*|road ?trips?|routes?|scenic)\b/i;
+/** Words that send a reader to the guides, in English and Spanish: the articles source goes into the prompt only when one of them was written. */
+const ARTICLES_TOPIC =
+  /\b(guides?|articles?|blog|tips?|recommend\w*|things to do|what to do|where (?:to|should|can)|itinerar\w+|restaurants?|beach(?:es)?|nightlife|events?|visit\w*|road ?trips?|routes?|scenic|gu[i\u00ED]as?|art[i\u00ED]culos?|consejos?|recom(?:iend|end)\w+|qu[e\u00E9] hacer|d[o\u00F3]nde (?:ir|comer|manejar|pasear)|restaurantes?|playas?|vida nocturna|eventos?|rutas?|lugares)\b/i;
 /** The sources that are read into the prompt only on their own topic. Every other kind goes into every prompt. */
 const ON_TOPIC: Partial<Record<DmAiSourceKind, RegExp | null>> = {
   yachts: DM_AI_SOURCE_INFO.yachts.topic,
@@ -551,6 +553,15 @@ function tidyStored(s: string, name: string | null): string {
   if (who.length >= 3) t = t.replace(new RegExp(`(?<![\\p{L}\\d])${who.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\d])`, "giu"), "");
   return t.replace(/\s+/g, " ").trim();
 }
+
+/**
+ * The brand's business number: the first phone number in what the team itself
+ * wrote for the model (the pinned knowledge: corrections, then the study
+ * documents; then the account's notes and lessons). Never one from a website
+ * page, a file or a video, and never the customer's own.
+ */
+// ponytail: the first number the team's text holds. A field on DmAiBrand when a brand has more than one line.
+const brandPhone = (texts: ReadonlyArray<string>): string | null => texts.join("\n").match(PHONE_RE)?.[0] ?? null;
 
 /** What starts a turn: their message, or a follow-up to a question they did not answer. */
 export type DmAiEvent = "message" | "follow1" | "follow2" | "follow3";
@@ -652,7 +663,7 @@ export async function dmAiTurn<W extends { text: string; refused: boolean }>(i: 
   // The fleet, the promo codes, the tolls and the pages go into every prompt. Yachts, chauffeur, hotels and the
   // guides only when their topic is in what they wrote lately or in what the chat already knows: most chats
   // never touch them, and they are most of the uncached part of a call.
-  // ponytail: the topic words are English. A chat in another language about a yacht gets no yacht source and hands off: add the words when one shows up.
+  // ponytail: the topic words are English and Spanish. A chat in a third language about a yacht gets no yacht source and hands off: add its words when one shows up.
   const lately = [...inbound.slice(-5), ...Object.values(i.facts ?? {})].join(" ");
   const shown = sources.filter((r) => !(r.kind in ON_TOPIC) || !!ON_TOPIC[r.kind]?.test(lately));
   const priced = i.label === "booking" || DM_AI_TOPIC_INFO.price.re.test(theirs.join(" "));
@@ -681,8 +692,9 @@ export async function dmAiTurn<W extends { text: string; refused: boolean }>(i: 
     transcript: dmAiTranscript(i.name, i.lines),
   });
   // A model that fails does not undo a handoff the code already decided: the error carries it to the caller.
+  // Nothing is sent on that path, so "wants_person" (the owner is told the lead got the number) is carried as "other".
   const written = await i.write(prompt, i.brand.anthropicKey ?? undefined).catch((e: unknown) => {
-    throw force ? Object.assign(e instanceof Error ? e : new Error(String(e)), { forced: force }) : e;
+    throw force ? Object.assign(e instanceof Error ? e : new Error(String(e)), { forced: force.code === "wants_person" ? { ...force, code: "other" } : force }) : e;
   });
   let decision = written.refused ? dmAiNoAnswer("The AI declined to answer this chat", i.stage) : readDmAiDecision(written.text, i.settings, links);
   // The model read a request to stop messaging, in words or a language the pattern does not hold: the same stop
@@ -728,6 +740,15 @@ export async function dmAiTurn<W extends { text: string; refused: boolean }>(i: 
   } else if (namesAgency(decision.bubbles, i.brand.contactEmail, i.name)) stop("The reply named the agency or the software behind it");
   else if (decision.bubbles.some((b) => (b.match(EMAIL_RE) ?? []).some((e) => e.toLowerCase() !== mine))) stop("The reply held an email address that is not the brand's own");
   else if (dmAiDeniesBot(decision.bubbles, fresh.filter((l) => l.direction === "in").map((l) => l.text))) stop("The reply denied being automated");
+  // Q19: the owner's text for "wants_person" says the lead got the business number, so code makes that true. A
+  // handoff of that code that does not hold the brand's number gets it as its first message, before the holding
+  // line. With no number to give, or with nothing going out, the code is "other".
+  if (decision.action === "handoff" && decision.handoff === "wants_person") {
+    const phone = decision.bubbles.length ? brandPhone([pinned, i.settings.instructions, ...i.settings.lessons.map((l) => l.text)]) : null;
+    const digits = (s: string) => s.replace(/\D/g, "");
+    if (!phone) decision = { ...decision, handoff: "other" };
+    else if (!decision.bubbles.some((b) => digits(b).includes(digits(phone).slice(-10)))) decision = { ...decision, bubbles: [phone, decision.bubbles[decision.bubbles.length - 1]!] };
+  }
   // What earlier turns learned stays unless this one learned better. The note, the reason and the facts are kept
   // for the team, the note can become a correction in every later prompt and the facts go back into this chat's
   // prompts, so no email, phone number, handle, street address or document number stays in any of them (C14).

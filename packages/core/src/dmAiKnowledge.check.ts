@@ -164,6 +164,7 @@ assert.deepEqual(knowledgeGap("Do you have a G-Wagon this weekend?", down)?.kind
 assert.equal(knowledgeGap("what are your hours?", down), null, "a question that does not need it");
 assert.equal(knowledgeGap("is the Urus free tomorrow?", [fleet]), null, "the source was read");
 assert.equal(knowledgeGap("any yacht this weekend?", [res("yachts", null, false, "Yacht charters")])?.why, "Yacht charters could not be read just now");
+assert.equal(knowledgeGap("tienen un yate este fin de semana?", [res("yachts", null, false, "Yacht charters")])?.why, "Yacht charters could not be read just now", "the same question in Spanish");
 
 // ---- 8. opt-out ----
 for (const t of ["STOP", "Stop.", "stop", " stop!! ", "STOP \u{1F6D1}", "unsubscribe", "Opt out", "opt-out", "stop messaging me", "Stop texting me", "don't message me", "Don\u2019t message me", "do not message me", "Do not contact me.", "leave me alone", "remove me", "No more messages"]) {
@@ -343,7 +344,7 @@ const ruled = await turn("How much is the Urus this weekend?");
 assert.deepEqual([...sent(ruled), ruled.d.label, ruled.d.reason], ["handoff", "deal", [DM_AI_HOLDING], "booking", "Asked about price"], "no sources: the price topic hands off, and a normal reply is not a holding line");
 assert.match(ruled.prompt.volatile, /^About this turn: Asked about price\. A person takes over this chat: choose "handoff"\.$/m);
 assert.deepEqual(sent(await turn("Cuanto cuesta, hay discount?", {}, { action: "handoff", handoff: "other", bubbles: ["Dame un momento"] })), ["handoff", "deal", ["Dame un momento"]], "the model's own holding line is kept, in their language");
-assert.deepEqual(sent(await turn("Can I talk to a real person?")), ["handoff", "wants_person", [DM_AI_HOLDING]]);
+assert.deepEqual(sent(await turn("Can I talk to a real person?")), ["handoff", "other", [DM_AI_HOLDING]], "asked for a person and the knowledge holds no number: the owner is not told one was given");
 assert.deepEqual(sent(await turn("How much is the Urus this weekend?", { sources: [alertSource] })), ["handoff", "deal", [DM_AI_HOLDING]], "the alert source is not a live source: the price topic still hands off");
 assert.equal((await turn("How much is the Urus this weekend?", {}, {}, { rules: false })).d.action, "reply", "a person's own request skips the rules");
 const priced = await turn("How much is the Corvette this weekend?", withSources, { bubbles: ["Its 399 a day"] });
@@ -358,6 +359,31 @@ assert.equal((await dmAiTurn({ clientId: "turn", brandName: "Dud Rents", handle:
 const modelDown = { write: () => Promise.reject(new Error("529 overloaded_error")) };
 await assert.rejects(turn("Is it negotiable?", withSources, {}, modelDown), (e: { forced?: { code: string } }) => e.forced?.code === "deal", "a model error carries the forced handoff");
 await assert.rejects(turn("What are your hours?", withSources, {}, modelDown), (e: { forced?: unknown }) => e.forced === undefined, "and nothing when the code had not decided one");
+
+// Q19: the text to the owner for wants_person says the lead got the business number, so code makes that true.
+// The number is the one the team's own text holds (invented here). The model's holding line is kept after it.
+const numberDoc: DmAiDoc[] = [{ kind: "study", title: "Answers", text: "They want a person or a number: the business number is (555) 010-0199. It takes calls and texts." }];
+assert.deepEqual(sent(await turn("Can I talk to a real person?", {}, {}, { knowledge: numberDoc })), ["handoff", "wants_person", ["(555) 010-0199", DM_AI_HOLDING]], "a handoff rule: the number goes out first, in code");
+const asksCall = { action: "handoff", handoff: "wants_person" };
+assert.deepEqual(sent(await turn("Me pueden llamar", {}, { ...asksCall, bubbles: ["Dame un momento"] }, { knowledge: numberDoc })), ["handoff", "wants_person", ["(555) 010-0199", "Dame un momento"]], "the model forgot the number: code adds it");
+assert.deepEqual(sent(await turn("whats your number", {}, { ...asksCall, bubbles: ["Whats up", "Lemme check on that"] }, { knowledge: numberDoc })), ["handoff", "wants_person", ["(555) 010-0199", "Lemme check on that"]], "two messages at most");
+assert.deepEqual(sent(await turn("whats your number", {}, { ...asksCall, bubbles: ["Call or text 555.010.0199", "Lemme check on that"] }, { knowledge: numberDoc })), ["handoff", "wants_person", ["Call or text 555.010.0199", "Lemme check on that"]], "the model gave it: nothing is added");
+assert.deepEqual(sent(await turn("whats your number", { ...withSources }, { ...asksCall, bubbles: ["Lemme check on that"] }, { settings: { ...turnSettings, instructions: "Business line: 555-010-0199." } })), ["handoff", "wants_person", ["555-010-0199", "Lemme check on that"]], "a number in the account's own notes counts");
+// Another number in the reply (a page's) is not the business number: that one still goes out first.
+const deskPage: DmAiDoc = { kind: "page", title: "dudrents.com/hotels", text: "The hotel desk number is (555) 010-0142." };
+const deskLine = "Hotel desk is (555) 010-0142";
+assert.deepEqual(sent(await turn("whats the number for the hotel desk", {}, { ...asksCall, bubbles: [deskLine] }, { knowledge: [...numberDoc, deskPage] })), ["handoff", "wants_person", ["(555) 010-0199", deskLine]]);
+// Not known: the code is "other", so the owner is not told a number was given. A number on a website page or in a video is not the team's.
+assert.deepEqual(sent(await turn("whats the number for the hotel desk", {}, { ...asksCall, bubbles: [deskLine] }, { knowledge: [deskPage] })), ["handoff", "other", [deskLine]]);
+assert.deepEqual(sent(await turn("whats your number", {}, { ...asksCall, bubbles: ["Lemme check on that"] })), ["handoff", "other", ["Lemme check on that"]]);
+// Nothing goes out (the model failed or declined): no number was given, so the code is "other" there too.
+await assert.rejects(turn("Can I talk to a real person?", {}, {}, { ...modelDown, knowledge: numberDoc }), (e: { forced?: { code: string; why: string } }) => e.forced?.code === "other" && e.forced.why === "Asked for a person", "a model error: the person rule is carried as other");
+assert.deepEqual(sent(await turn("Can I talk to a real person?", {}, { text: "", refused: true }, { knowledge: numberDoc })), ["handoff", "other", []], "a refusal sends nothing");
+// Ordinary rental talk is not a revenue split, through the whole turn: a date, a payment on two cards, a figure of speech.
+for (const label of ["booking", "business"]) {
+  for (const b of ["Open 12/24 and 12/25", "Yea you can split it on two cards", "Its 50/50 chance its open"]) assert.deepEqual(sent(await turn("ok", withSources, { label, bubbles: [b] })), ["reply", "none", [b]], `${label}: ${b}`);
+  assert.deepEqual(sent(await turn("ok", withSources, { label, bubbles: ["Owners get 70/30"] })), ["handoff", "other", [DM_AI_HOLDING]], `${label}: a split with the owner in it still stops`);
+}
 
 // A number the model was never given never goes out (A3, C3).
 const invented = await turn("How much is the Corvette?", withSources, { bubbles: ["I can do 350 a day", "How many days?"], asked: true });
@@ -576,6 +602,15 @@ assert.equal(plain.sources.length, kinds.length, "every source is still read and
 assert.doesNotMatch(plain.prompt.volatile, /dudrents\.com\/yachts\/details|guides\/best-drives/, "and the links of a source that is not shown are not listed");
 assert.deepEqual(shownIn((await turn("do you have a yacht for saturday", every)).prompt), ["Fleet and availability", "Yacht charters", "Tolls and deposits", "Specials and promo codes"]);
 assert.ok(shownIn((await turn("any tips on where to drive it", every)).prompt).includes("Articles"), "the guides, when they ask for one");
+// The same in Spanish (the AI answers in their language): a yacht, a driver, a hotel or the guides brings its source.
+const enEspanol = [
+  ["tienen un yate para el sabado", "Yacht charters"], ["cuanto sale el barco por dia", "Yacht charters"],
+  ["necesito un ch\u00F3fer para el viernes", "Chauffeur service"], ["hacen traslados al aeropuerto", "Chauffeur service"],
+  ["trabajan con hoteles en miami", "Hotels and concierge"], ["lo pueden dejar en la recepci\u00F3n", "Hotels and concierge"],
+  ["tienen alguna gu\u00EDa de que hacer en miami", "Articles"], ["me recomiendan rutas o playas", "Articles"],
+] as const;
+for (const [q, label] of enEspanol) assert.ok(shownIn((await turn(q, every)).prompt).includes(label), `in Spanish, ${label}: ${q}`);
+assert.deepEqual(shownIn((await turn("hola, tienen el corvette disponible este fin de semana", every)).prompt), ["Fleet and availability", "Tolls and deposits", "Specials and promo codes"], "a Spanish rental question brings none of the four");
 // What the chat already knows counts, and so do their last few messages: the source stays while the chat is about it.
 assert.ok(shownIn((await turn("how much", every, {}, { facts: { car: "yacht day charter" } })).prompt).includes("Yacht charters"));
 assert.ok(shownIn((await turn("ok", every, {}, { lines: [{ direction: "in", text: "need a chauffeur friday" }, { direction: "out", text: "What time?" }, { direction: "in", text: "ok" }] })).prompt).includes("Chauffeur service"));

@@ -158,13 +158,43 @@ export const DEPLOY_REFUSAL: Record<DeployReason, string> = {
   tests_not_passed: "The test messages have to pass first. Run them in setup.",
   bot_still_on: "Switch the old keyword bot off first, then tick the box in setup.",
 };
-/** Reasons the setup wizard fixes, so the Home offers to open it. */
-export const NEEDS_SETUP: readonly string[] = ["no_knowledge", "tests_not_passed", "bot_still_on"];
+/** Reasons the setup wizard fixes, so the Home offers to open it. use_deploy: a settings save tried to turn an Instagram account on. */
+export const NEEDS_SETUP: readonly string[] = ["no_knowledge", "tests_not_passed", "bot_still_on", "use_deploy"];
 /** A refused deploy in plain words: the server's own sentence when it sent one (it names the source or the account), else ours for the code. */
 export const deployRefusal = (reason: string | null, said?: string | null): string =>
   said?.trim() || (reason && (DEPLOY_REFUSAL as Record<string, string>)[reason]) || "The server did not turn it on. Try again in a minute.";
 
-type BandAccount = { platform: string; handle: string; settings: { enabled: boolean } };
+/**
+ * The server's own sentence of a failed call (its `error`), for a toast that
+ * puts nothing in front of it. null when the failure has none: a dropped
+ * connection, or a short code such as "account not found" (the sentences the
+ * API writes for a person start with a capital, its codes do not).
+ */
+export const saidBy = (e: unknown): string | null => {
+  const x = e as { status?: unknown; body?: { error?: unknown } | null } | null;
+  const s = typeof x === "object" && x !== null && typeof x.status === "number" && typeof x.body?.error === "string" ? x.body.error.trim() : "";
+  return /^[A-Z]/.test(s) ? s : null;
+};
+
+type SwitchAccount = { platform: string; native?: boolean; canAutopilot?: boolean };
+/**
+ * How a press on an account's switch is carried out. Off is a plain settings
+ * save everywhere. On: Messenger and TikTok are a plain save too, as before
+ * the Responder. Instagram goes through Deploy, which makes every check, and
+ * first through the Instagram login when it is not connected that way.
+ */
+export const switchPath = (a: SwitchAccount, on: boolean): "save" | "deploy" | "connect" =>
+  !on || a.platform !== "instagram" ? "save" : (a.native ?? a.canAutopilot) ? "deploy" : "connect";
+/** The second line of a Home switch: what the account does now, or what it needs first. */
+export function switchNote(a: SwitchAccount & { sentToday: number; settings: { enabled: boolean; mode: string; dailyCap: number } }): string {
+  if (!a.settings.enabled) return switchPath(a, true) === "connect" ? "Connect Instagram first" : "Off. Chats wait for a person";
+  return a.settings.mode === "autopilot" ? `${a.sentToday} of ${a.settings.dailyCap} replies today` : "Writes drafts. A person sends each reply";
+}
+
+/** The Home's cost meter. It counts what the replies and drafts cost: test messages run on the same key and are not in it, so it is never called the key's spend. */
+export const REPLY_METER = { label: "Replies this month", note: "Test messages not counted", aria: "Cost of the replies this month" } as const;
+
+type BandAccount = { platform: string; handle: string; settings: { enabled: boolean; mode?: string } };
 const acctName = (a: BandAccount) => (a.platform === "facebook" ? "Messenger" : `@${a.handle}`);
 
 export interface ResponderBand {
@@ -186,6 +216,8 @@ export function responderBand(accounts: BandAccount[], killedAt: string | null):
   if (killedAt) return { state: "stopped", pill: { cls: "bad", label: "Stopped" }, line: "All AI sending is stopped. Nothing goes out until you start it again.", short: "Stopped. Nothing goes out" };
   const where =
     on.length === n ? (n === 1 ? `on ${acctName(on[0]!)}` : n === 2 ? "on both accounts" : `on all ${n} accounts`) : on.length === 1 ? `on ${acctName(on[0]!)} only` : `on ${on.length} of ${n} accounts`;
+  // Messenger never sends on its own, and TikTok starts on drafts: on, and nothing goes out without a person.
+  if (on.every((a) => a.settings.mode === "drafts")) return { state: "on", pill: { cls: "ok", label: "On" }, line: `Writing drafts ${where}. A person sends each reply.`, short: "Writes drafts. A person sends them" };
   return { state: "on", pill: { cls: "ok", label: "On" }, line: `Answering DMs and story replies ${where}.`, short: on.length === n ? "Answers DMs and story replies" : `Answering on ${on.length} of ${n} accounts` };
 }
 
@@ -197,6 +229,17 @@ export interface SetupCheck {
 }
 const DAY_MS = 24 * 3_600_000;
 
+/**
+ * POST brand/check, split for the checklist: the live sources that did not
+ * answer, by name, and the row of the address for text alerts (null: the
+ * brand has none saved). That row is the text endpoint, never a source that
+ * is down for reading.
+ */
+export function sourceProbe(results: Array<{ kind: string; label: string; ok: boolean; error: string | null }>): { down: string[]; alert: { ok: boolean; error: string | null } | null } {
+  const alert = results.find((r) => r.kind === "alert");
+  return { down: [...new Set(results.filter((r) => r.kind !== "alert" && !r.ok).map((r) => r.label))], alert: alert ? { ok: alert.ok, error: alert.error } : null };
+}
+
 /** The "Before it goes live" rows. Each one mirrors a check the deploy route makes, so a green list deploys. */
 export function setupChecks(i: {
   brand: Pick<DmAiBrandView, "hasAnthropicKey" | "anthropicKeyLast4" | "hasSourceKey" | "sources"> | null;
@@ -207,6 +250,8 @@ export function setupChecks(i: {
   tests: ResponderTests | null;
   /** The live sources the server could not read just now, by name (POST brand/check). Missing or null: not checked yet. */
   down?: string[] | null;
+  /** The address for text alerts as the server just tried it (sourceProbe). Missing or null: not tried yet. */
+  alert?: { ok: boolean; error: string | null } | null;
   now?: number;
 }): SetupCheck[] {
   const b = i.brand;
@@ -219,6 +264,8 @@ export function setupChecks(i: {
   const fresh = !!t && (i.now ?? Date.now()) - Date.parse(t.at) < DAY_MS;
   const ready = i.knowledge?.ready ?? 0;
   const down = i.down ?? [];
+  // Deploy tries the address too and refuses when it does not answer well, so a saved address alone stays green only until it was tried.
+  const tried = alert ? (i.alert ?? null) : null;
   return [
     { id: "key", label: "Claude key", ok: !!b?.hasAnthropicKey, note: b?.hasAnthropicKey ? `Saved, ends in ${b.anthropicKeyLast4 ?? "...."}` : "Not saved yet" },
     {
@@ -228,7 +275,13 @@ export function setupChecks(i: {
       ok: !!b?.hasSourceKey && live > 0 && !down.length,
       note: !b?.hasSourceKey ? "Not saved yet" : !live ? "Saved, but there is no live source yet" : down.length ? `Could not read ${down.join(", ")}. Check the key and the links` : `Saved. ${plural(live, "live source")}`,
     },
-    { id: "alert", label: "Text alerts", ok: alert, note: alert ? "Set. A handoff sends a text" : "No alert address in the live sources yet" },
+    {
+      id: "alert",
+      label: "Text alerts",
+      ok: alert && tried?.ok !== false,
+      // Not good: the server's own reason, as it comes.
+      note: !alert ? "No alert address in the live sources yet" : !tried ? "Set. A handoff sends a text" : tried.ok ? "Tested. A handoff sends a text" : tried.error?.trim() || "The test of the text alerts did not pass. Check the address in the live sources",
+    },
     {
       id: "accounts",
       label: "Accounts connected through Instagram",
@@ -249,8 +302,22 @@ export function setupChecks(i: {
 export const pickNote = (a: { native: boolean; enabled: boolean }, on: boolean): string =>
   !a.native && !on ? "Connect Instagram first" : on ? (a.enabled ? "Live now" : "Starts when you deploy") : "Stays quiet on this account";
 
-/** A failed test that wanted a link the reply did not hold. The cleaner removes every link that is not saved for the account or in a live source, so the fix is saving it. */
-export const missedLink = (why: string | null): boolean => !!why && /do not hold \/.*\\\.[a-z]+\\\//i.test(why);
+/**
+ * A failed test that wanted a link, with no link in the reply. The cleaner
+ * removes every link that is not saved for the account or in a live source,
+ * so the fix is saving it. The server's `why` is a sentence for a person and
+ * is never parsed here.
+ */
+// ponytail: a test "wants a link" when its name says link or page (and is not a "never told" case). A flag on the result row if the test list grows past that.
+export const missedLink = (r: { ok: boolean; name: string; bubbles: string[] }): boolean =>
+  !r.ok && /\b(link|page)\b/i.test(r.name) && !/\bnever\b/i.test(r.name) && r.bubbles.length > 0 && !r.bubbles.some((b) => /[a-z0-9-]\.[a-z]{2,}\/\S/i.test(b));
+
+/** The failed tests to list. When the run stopped (the key, its limit, its billing) that sentence shows once above the list, so the rows that only repeat it are left out. */
+export const failedTests = <T extends { ok: boolean; why: string | null }>(run: { stopped?: string | null; results?: T[] } | null | undefined): T[] =>
+  (run?.results ?? []).filter((r) => !r.ok && !(run?.stopped && r.why === run.stopped));
+
+/** Beside "Run the tests": the test messages and Try a test message run with the brand's saved assistant line, so its state is said there. Deploy does not refuse for it. */
+export const assistantLineNote = (disclose: boolean | null | undefined): string => (disclose ? "Assistant line on: each test reply opens with it" : "Assistant line off");
 
 /**
  * The Edit sheet's link rows as the settings route takes them: untouched rows
@@ -316,6 +383,39 @@ export function knowledgeLink(text: string): string | null {
     return null;
   }
 }
+
+/** What a drop of files came to, over all its calls: how many were stored, and each file that was not with the reason. */
+export interface UploadTally {
+  added: number;
+  refused: Array<{ name: string; error: string }>;
+}
+/**
+ * One call's answer added to the tally. body is the 201 answer, or the body
+ * of the 400 that says none of the call was stored: both hold `files` and
+ * `refused`. null when it is neither (a 413, "no file uploaded", a crash):
+ * that call failed as a whole. An older server sends no `refused`.
+ */
+export function uploadTally(t: UploadTally, body: unknown): UploadTally | null {
+  const b = body as { files?: unknown; refused?: unknown } | null;
+  if (typeof b !== "object" || b === null || !Array.isArray(b.files)) return null;
+  const refused = (Array.isArray(b.refused) ? b.refused : []).flatMap((r: unknown) => {
+    const x = r as { name?: unknown; error?: unknown } | null;
+    return typeof x?.name === "string" && typeof x.error === "string" ? [{ name: x.name, error: x.error }] : [];
+  });
+  return { added: t.added + b.files.length, refused: [...t.refused, ...refused] };
+}
+/** The toast after a drop: the number really added. null when none was, so nothing claims a file the server refused. */
+export const uploadDone = (t: UploadTally): string | null =>
+  t.added ? `${plural(t.added, "file")} added. The AI is reading ${t.added === 1 ? "it" : "them"} now.${t.refused.length ? ` ${plural(t.refused.length, "file")} could not be added.` : ""}` : null;
+
+/** Why the server keeps some rows of a group, so they have no Remove: each reason once, in its own words. */
+export const keptWhy = (rows: Array<{ removable?: boolean; removableWhy?: string }>): string[] => [
+  ...new Set(rows.flatMap((r) => (r.removable === false && r.removableWhy?.trim() ? [r.removableWhy.trim()] : []))),
+];
+
+/** After a thumbs-down: the AI reads the newest corrections, as many as fit. Said once some no longer fit, "" until then. */
+export const correctionsNote = (c: { saved: number; used: number } | null | undefined): string =>
+  c && c.used < c.saved ? `The AI reads only the newest ones: ${c.used} of your ${plural(c.saved, "correction")}.` : "";
 
 /** The Ask panel's chat so far as the test route's `lines`: oldest first, the newest DM_AI_HISTORY kept, each cut to the route's 1000 characters. */
 export function askLines(turns: Array<{ q: string; bubbles: string[] }>): Array<{ direction: "in" | "out"; text: string }> {

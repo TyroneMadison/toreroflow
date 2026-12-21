@@ -13,7 +13,9 @@ import { dmAiSettingsOf, dmAiSettingsPatchSchema, readDmAiDecision, type DmAiAcc
 import {
   aiBand,
   askLines,
+  assistantLineNote,
   chartGeo,
+  correctionsNote,
   delayChip,
   delayPreset,
   delaySummary,
@@ -21,10 +23,12 @@ import {
   deployRefusal,
   driveBand,
   durText,
+  failedTests,
   FOLLOW_TEXT,
   fmtPct,
   groupSources,
   handoffSummary,
+  keptWhy,
   kindTag,
   knowledgeLink,
   kpiText,
@@ -32,17 +36,25 @@ import {
   linkRows,
   metricsCsv,
   missedLink,
+  NEEDS_SETUP,
   needsLook,
   neverSummary,
   niceMax,
   pickNote,
   queueNote,
+  REPLY_METER,
   REPLY_WAIT_TEXT,
   responderBand,
   resumeLabel,
+  saidBy,
   setupChecks,
   sourcePill,
+  sourceProbe,
   sourcesSummary,
+  switchNote,
+  switchPath,
+  uploadDone,
+  uploadTally,
   VIDEO_PILL,
   waitText,
 } from "./aiMetrics";
@@ -120,8 +132,46 @@ const two = [acct({ handle: "one" }), acct({ accountId: "b", handle: "two" })];
 eq(responderBand(two, null), { state: "off", pill: { cls: "bad", label: "Off" }, line: "Off on both accounts. No replies or follow-ups go out.", short: "Off on both. Chats wait for a person" }, "nothing deployed: Off");
 const oneOn = responderBand([acct({ handle: "one" }, { enabled: true, mode: "autopilot" }), two[1]!], null);
 eq([oneOn.state, oneOn.pill, oneOn.line, oneOn.short], ["on", { cls: "ok", label: "On" }, "Answering DMs and story replies on @one only.", "Answering on 1 of 2 accounts"], "one of two on");
-eq(responderBand(two.map((a) => ({ ...a, settings: { ...a.settings, enabled: true } })), null).line, "Answering DMs and story replies on both accounts.", "both on");
+eq(responderBand(two.map((a) => ({ ...a, settings: { ...a.settings, enabled: true, mode: "autopilot" as const } })), null).line, "Answering DMs and story replies on both accounts.", "both on");
 eq(responderBand([acct({}, { enabled: true })], "2026-12-20T10:00:00Z").state, "stopped", "the kill switch wins over on");
+// Messenger switched on from the Home only writes drafts: the band never says it answers there.
+const msgr = acct({ accountId: "fb", platform: "facebook", handle: "Sample Page", transport: "zernio", canAutopilot: false }, { enabled: true });
+const draftsBand = responderBand([two[0]!, msgr], null);
+eq([draftsBand.pill.label, draftsBand.line, draftsBand.short], ["On", "Writing drafts on Messenger only. A person sends each reply.", "Writes drafts. A person sends them"], "on, and every account that is on writes drafts");
+eq(responderBand([acct({ handle: "one" }, { enabled: true, mode: "autopilot" }), msgr], null).line, "Answering DMs and story replies on both accounts.", "one account sends on its own: answering");
+
+// ---- The account switch: Instagram is deployed, Messenger and TikTok are saved, as in the released app ----
+const igNative = { platform: "instagram", native: true, canAutopilot: true };
+const igZernio = { platform: "instagram", native: false, canAutopilot: false };
+eq(
+  [switchPath(igNative, true), switchPath(igZernio, true), switchPath({ platform: "facebook" }, true), switchPath({ platform: "tiktok", canAutopilot: true }, true)],
+  ["deploy", "connect", "save", "save"],
+  "on: Instagram through Deploy, or the Instagram login first, Messenger and TikTok by a plain save",
+);
+eq([igNative, igZernio, { platform: "facebook" }, { platform: "tiktok" }].map((a) => switchPath(a, false)), ["save", "save", "save", "save"], "off is a plain save everywhere");
+// An older server sends no `native`: canAutopilot stands in for it.
+eq([switchPath({ platform: "instagram", canAutopilot: true }, true), switchPath({ platform: "instagram", canAutopilot: false }, true)], ["deploy", "connect"], "no native flag: canAutopilot decides");
+const sw = (a: object, set: object) => switchNote({ ...igNative, sentToday: 12, settings: { enabled: false, mode: "drafts", dailyCap: 50, ...set }, ...a });
+eq(
+  [sw(igZernio, {}), sw({}, {}), sw({}, { enabled: true, mode: "autopilot" }), sw({ platform: "facebook" }, { enabled: true }), sw({ platform: "facebook" }, {})],
+  ["Connect Instagram first", "Off. Chats wait for a person", "12 of 50 replies today", "Writes drafts. A person sends each reply", "Off. Chats wait for a person"],
+  "the Home switch notes",
+);
+if (!NEEDS_SETUP.includes("use_deploy")) throw new Error("a settings save refused with use_deploy must offer the setup");
+// The meter counts replies, never "the key's spend": test messages run on the key too and are not in it.
+if (/key|spend/i.test(REPLY_METER.label + REPLY_METER.aria) || !/repl/i.test(REPLY_METER.label) || !/test messages/i.test(REPLY_METER.note)) throw new Error("the cost meter must say it counts replies, and that test messages are not counted");
+// A failed call's own sentence stands alone in a toast; a short code or a dropped connection gets our words in front.
+class Failed extends Error {
+  constructor(public status: number, public body: unknown) {
+    super("x");
+  }
+}
+const modelDown = "Claude did not answer just now. Try again in a minute.";
+eq(
+  [saidBy(new Failed(502, { error: modelDown })), saidBy(new Failed(404, { error: "account not found" })), saidBy(new Failed(500, { error: "internal server error" })), saidBy(new Failed(502, {})), saidBy(new Error("Failed to fetch")), saidBy(null)],
+  [modelDown, null, null, null, null, null],
+  "the server's sentence, or nothing",
+);
 // Every reason the deploy route can refuse with has its own plain words, needs_alert included.
 for (const r of ["needs_key", "needs_source_key", "needs_alert", "autopilot_needs_native", "no_knowledge", "tests_not_passed", "bot_still_on"]) {
   if (deployRefusal(r) === deployRefusal(null) || /[_]/.test(deployRefusal(r))) throw new Error(`a refused deploy (${r}) has no plain words`);
@@ -159,6 +209,26 @@ eq(okOf({ knowledge: { total: 2, ready: 0, reading: 2, review: 0 } }, "knowledge
 const downRow = setupChecks({ ...full, down: ["Fleet", "Promo codes"] }).find((c) => c.id === "source")!;
 eq([downRow.ok, downRow.note], [false, "Could not read Fleet, Promo codes. Check the key and the links"], "a source that does not read turns the Website key row red and names it");
 eq([okOf({ down: [] }, "source"), okOf({ down: null }, "source")], [true, true], "every source read, or not checked yet: the saved key stays green");
+// The check's alert row is the text endpoint, not a source that is down for reading: it drives the Text alerts row.
+const alertWhy = "The website did not accept the key for text alerts. Check that the key may send them.";
+const probe = sourceProbe([
+  { kind: "fleet", label: "Fleet", ok: true, error: null },
+  { kind: "promos", label: "Promo codes", ok: false, error: "404" },
+  { kind: "promos", label: "Promo codes", ok: false, error: "404" },
+  { kind: "alert", label: "Owner text alerts", ok: false, error: alertWhy },
+]);
+eq(probe, { down: ["Promo codes"], alert: { ok: false, error: alertWhy } }, "the alert row never joins the sources that are down");
+eq(sourceProbe([{ kind: "fleet", label: "Fleet", ok: true, error: null }]).alert, null, "no alert row: no alert source saved");
+const alertRow = (alert: { ok: boolean; error: string | null } | null) => {
+  const c = setupChecks({ ...full, alert }).find((x) => x.id === "alert")!;
+  return [c.ok, c.note];
+};
+eq(alertRow({ ok: true, error: null }), [true, "Tested. A handoff sends a text"], "the address for text alerts was tried and is good");
+eq(alertRow(probe.alert), [false, alertWhy], "a failed test of the text alerts turns its row red with the server's own reason");
+eq(alertRow(null), [true, "Set. A handoff sends a text"], "saved and not tried yet");
+eq(setupChecks({ ...full, down: probe.down, alert: probe.alert }).find((c) => c.id === "source")!.note, "Could not read Promo codes. Check the key and the links", "the Website key row names the sources only");
+// No alert source saved: a stale check row cannot turn the row green.
+eq(setupChecks({ ...full, brand: { ...full.brand, sources: [srcOf("fleet")] }, alert: { ok: true, error: null } }).find((c) => c.id === "alert")!.ok, false, "no alert source saved stays red");
 // Step 2: an account not connected through Instagram cannot be picked, and says why (DESIGN 4.6).
 eq(
   [pickNote({ native: false, enabled: false }, false), pickNote({ native: true, enabled: false }, false), pickNote({ native: true, enabled: false }, true), pickNote({ native: true, enabled: true }, true)],
@@ -182,7 +252,27 @@ eq(
   [["its right here"], ["its right here shop.example.store/guide"]],
   "a link is sent only once it is saved for the account",
 );
-eq([missedLink("the messages do not hold /example\\.com\\/invest/i"), missedLink("the messages do not hold /\\?/"), missedLink("label is none, expected ebook"), missedLink(null)], [true, false, false, false], "a failed test that wanted a link");
+// A failed test that wanted a link, with none in the reply. The server's `why` is a sentence for a person and is not parsed.
+const tested = (patch: object) => ({ id: "t", name: "The ebook link, no price", ok: false, why: "The reply leaves out what this test looks for.", bubbles: ["its right here"], ...patch });
+eq(
+  [
+    missedLink(tested({})),
+    missedLink(tested({ bubbles: ["its right here shop.example.store/guide"] })),
+    missedLink(tested({ ok: true })),
+    missedLink(tested({ name: "Asks the next thing only" })),
+    missedLink(tested({ name: "What is behind the page is never told" })),
+    missedLink(tested({ bubbles: [] })),
+  ],
+  [true, false, false, false, false, false],
+  "a failed test that wanted a link",
+);
+// A run that stopped (the key, its limit, its billing) says why once: the rows that only repeat it are not listed.
+const stopWhy = "The Claude key has no credit left. Add credit in the Claude Console.";
+const stoppedRun = { stopped: stopWhy, results: [tested({ id: "a", ok: true, why: null }), tested({ id: "b", why: "The reply asks a question, and this test wants none." }), tested({ id: "c", why: stopWhy }), tested({ id: "d", why: stopWhy })] };
+eq(failedTests(stoppedRun).map((r) => r.id), ["b"], "a stopped run lists what failed before it stopped");
+// An older stored run has no stopped key.
+eq([failedTests({ results: stoppedRun.results }).map((r) => r.id), failedTests(null)], [["b", "c", "d"], []], "a run that ran through lists every failed test");
+eq([assistantLineNote(true), assistantLineNote(false), assistantLineNote(undefined)], ["Assistant line on: each test reply opens with it", "Assistant line off", "Assistant line off"], "the assistant line's state beside Run the tests");
 // The line beside Deploy (mockup PhoneSetup).
 const green = setupChecks(full);
 eq(deployHint(green, 0, false, false), "Turn on an account and tick the box", "nothing picked, box empty");
@@ -202,6 +292,24 @@ eq(knowledgeLink(" example.com/faq "), "https://example.com/faq", "a bare host g
 eq(knowledgeLink("http://example.com"), "https://example.com/", "http is upgraded");
 eq(["", "not a link", "ftp://example.com", "javascript:alert(1)", "https://localhost", "https://user:pw@example.com"].map(knowledgeLink), [null, null, null, null, null, null], "only a public https link goes to the server");
 eq(askLines([{ q: " How much is it? ", bubbles: ["It depends on the days", ""] }]), [{ direction: "in", text: "How much is it?" }, { direction: "out", text: "It depends on the days" }], "the chat so far, as the test route's lines");
+// A drop is answered per file: what was stored and what was refused, over every call of it. One refused file never hides the ones added.
+const noFiles: { added: number; refused: Array<{ name: string; error: string }> } = { added: 0, refused: [] };
+const cannotRead = "The AI cannot read this kind of file. Save it as PDF or text.";
+const call1 = uploadTally(noFiles, { files: [{ id: "1" }, { id: "2" }], refused: [{ name: "Fleet.xlsx", error: cannotRead }] })!;
+eq(call1, { added: 2, refused: [{ name: "Fleet.xlsx", error: cannotRead }] }, "two stored, one refused with its reason");
+// The 400 of a call where none was stored holds the same list, and the files of the call before stay added.
+const call2 = uploadTally(call1, { error: "This file is empty.", files: [], refused: [{ name: "Notes.txt", error: "This file is empty." }] })!;
+eq([call2.added, call2.refused.map((r) => r.name)], [2, ["Fleet.xlsx", "Notes.txt"]], "a call with nothing stored adds its refused files only");
+eq(uploadDone(call2), "2 files added. The AI is reading them now. 2 files could not be added.", "the toast counts what was really added");
+eq([uploadDone({ added: 1, refused: [] }), uploadDone({ added: 0, refused: call2.refused })], ["1 file added. The AI is reading it now.", null], "nothing added: nothing claims a file");
+// A call that failed as a whole (413, no file, a crash) has no per-file list. An older server sends no refused list.
+eq([uploadTally(noFiles, { error: "no file uploaded" }), uploadTally(noFiles, { error: "Each file can be up to 25 MB." }), uploadTally(noFiles, null), uploadTally(noFiles, { files: [{ id: "1" }] })], [null, null, null, { added: 1, refused: [] }], "only a per-file answer is tallied");
+// Rows the server keeps have no Remove, and their group says why once, in the server's words.
+const keptText = "This comes from a posted video, and the daily read adds it back.";
+eq(keptWhy([{ removable: false, removableWhy: keptText }, { removable: false, removableWhy: keptText }, { removable: true }, {}]), [keptText], "the reason once, however many rows");
+eq(keptWhy([{ removable: true, removableWhy: keptText }, {}]), [], "a removable row, or an older server's row, has no reason to show");
+// After a thumbs-down: said only once more corrections are saved than the AI reads.
+eq([correctionsNote({ saved: 55, used: 40 }), correctionsNote({ saved: 3, used: 3 }), correctionsNote(undefined)], ["The AI reads only the newest ones: 40 of your 55 corrections.", "", ""], "the corrections note");
 const longChat = askLines(Array.from({ length: 40 }, (_, i) => ({ q: `q${i}`, bubbles: ["x".repeat(1200)] })));
 eq([longChat.length, longChat[longChat.length - 1]!.text.length, longChat[longChat.length - 2]!.text], [30, 1000, "q39"], "30 lines of 1000 characters at most, the newest kept");
 
@@ -258,9 +366,16 @@ for (const t of ["Says so if someone asks whether it is a bot", "Needs you", "Re
 }
 // The Edit sheet saves each account's allowed links and its daily cap (Q5, Q2): without them two launch tests can never pass.
 for (const t of ["Links it can send", "links: clean", "Most replies a day", "dailyCap: most", "export function AnswersDialog("]) if (!ai.includes(t)) throw new Error(`How it answers lost "${t}"`);
-// The page never turns anything on by itself: on goes through the deploy route, which checks everything again.
-if (/enabled:\s*true/.test(ai)) throw new Error("AiReplies sends enabled: true: turning on goes through the deploy route only");
-if (!ai.includes("aiResponder.deploy(")) throw new Error("the account switch must turn on through the deploy route");
+// An Instagram account is turned on through the deploy route, which checks everything again. Messenger and TikTok are
+// switched by a plain save, as in the released app: switchPath picks the way, so no literal "enabled: true" is in the page.
+if (/enabled:\s*true/.test(ai)) throw new Error("AiReplies sends enabled: true: the switch goes through switchPath, and Instagram through the deploy route");
+if (!ai.includes("aiResponder.deploy(")) throw new Error("the account switch must turn Instagram on through the deploy route");
+for (const t of ["switchPath(a, on)", 'path === "deploy"', 'path === "connect"', "{ enabled: on }", "startInstagramConnect(a.accountId", "note={switchNote(a)}", "const accounts = data?.accounts ?? [];"]) {
+  if (!ai.includes(t)) throw new Error(`the account switch lost "${t}"`);
+}
+// The meter counts replies and says test messages are not in it. A failed test message shows the server's sentence alone.
+for (const t of ["REPLY_METER.label", "REPLY_METER.note", "REPLY_METER.aria", "saidBy(e)", "checked ?? null"]) if (!ai.includes(t)) throw new Error(`AiReplies lost "${t}"`);
+if (/Claude key spend|<div className="k">Claude key<\/div>/.test(ai)) throw new Error("the cost meter is called the key's spend again");
 const setup = read("src/components/ai/AiResponderSetup.tsx");
 if (/enabled:\s*true/.test(setup)) throw new Error("the setup sends enabled: true: turning on goes through the deploy route only");
 for (const t of ["aiResponder.deploy(", "The old keyword bot is switched off", "Deployed", "ai.setup.deploy", "What should it know?", "Where should it answer?", "Ready to deploy"]) {
@@ -268,9 +383,15 @@ for (const t of ["aiResponder.deploy(", "The old keyword bot is switched off", "
 }
 // The wizard reads the live sources the way Deploy does, shows the server's own refusal, keeps the keys button on a green
 // Website key row, sends a non-native account to Connect Instagram, and opens the allowed links when a link test fails.
-for (const t of [".checkSources(client.id)", "refusalText(e)", 'c.ok && c.id !== "source"', "pickNote(", "startInstagramConnect(a.accountId", "missedLink(r.why)", "<AnswersDialog "]) {
+for (const t of [".checkSources(client.id)", "refusalText(e)", 'c.ok && c.id !== "source"', "pickNote(", "startInstagramConnect(a.accountId", "missedLink(r)", "<AnswersDialog "]) {
   if (!setup.includes(t)) throw new Error(`the AI Responder setup lost "${t}"`);
 }
+// The Text alerts row is driven by the check's alert row, a refused deploy for it checks again, a stopped run says why
+// once above the failed tests, the assistant line's state sits beside the tests, and the keys sheet opens on what the check found.
+for (const t of ["sourceProbe(probed)", "alert: found?.alert", 'reason === "needs_alert"', "tests.stopped", "failedTests(tests)", "assistantLineNote(data.brand.disclose)", "checked={probed}"]) {
+  if (!setup.includes(t)) throw new Error(`the AI Responder setup lost "${t}"`);
+}
+if (setup.includes("Instagram only for now")) throw new Error("Messenger and TikTok are switched on the Home: the setup must not say Instagram only");
 // The knowledge base and Sent by AI are real screens: Home mounts both, and setup step 1 mounts the knowledge base.
 for (const t of ["<AiKnowledge ", "<AiSent "]) if (!ai.includes(t)) throw new Error(`AiReplies does not mount ${t.trim()}`);
 if (!setup.includes("<AiKnowledge ") || !setup.includes("embedded")) throw new Error("setup step 1 does not mount the knowledge base");
@@ -278,8 +399,15 @@ const kb = read("src/components/ai/AiKnowledge.tsx");
 for (const t of ["Drop files here", "Choose files", "Add files", "Read the whole site", "Add link", "Read now", "Use it", "Remove this source?", "Ask the knowledge base", "Live from the website, never stored:", "Never read:", "aiResponder.addFiles(", "aiResponder.addLink(", "aiResponder.readNow", "aiResponder.accept", "aiResponder.removeSource(", "aiResponder.test(", "onDrop=", 'type="file"']) {
   if (!kb.includes(t)) throw new Error(`the knowledge base lost "${t}"`);
 }
+// A drop is tallied per file and the refused ones are listed, a kept row has no Remove and its group says why, the
+// picker takes any file (the server reads the bytes), and a failed question shows the server's sentence alone.
+for (const t of ["uploadTally(tally, body)", "uploadTally(tally, e.body)", "uploadDone(tally)", "ai.knowledge.refused", "keptWhy(g.rows)", "s.removable !== false", "saidBy(e)"]) {
+  if (!kb.includes(t)) throw new Error(`the knowledge base lost "${t}"`);
+}
+if (/accept=/.test(kb)) throw new Error("the file picker filters by extension: the server decides from the bytes");
+for (const [f, src] of [["AiReplies", ai], ["AiKnowledge", kb]] as const) if (src.includes("The AI could not answer")) throw new Error(`${f} puts its own words in front of the server's sentence again`);
 const sent = read("src/components/ai/AiSent.tsx");
-for (const t of ["When", "They asked", "It replied", "Right?", "What should it have said?", "Teach it", "Taught. Now it says", "No replies match these filters", "Show all replies", "Needs you: ", "get no reply", "onOpenThread(r.threadId", "contactName", "aiResponder.sent(", "aiResponder.rate(", "maxLength={500}"]) {
+for (const t of ["When", "They asked", "It replied", "Right?", "What should it have said?", "Teach it", "Taught. Now it says", "No replies match these filters", "Show all replies", "Needs you: ", "get no reply", "onOpenThread(r.threadId", "contactName", "aiResponder.sent(", "aiResponder.rate(", "maxLength={500}", "correctionsNote(r?.corrections)"]) {
   if (!sent.includes(t)) throw new Error(`Sent by AI lost "${t}"`);
 }
 // Neither screen can switch the AI on, and neither names a person or a brand.
@@ -292,8 +420,14 @@ const client = read("src/lib/aiResponder.ts");
 for (const t of ["/dm/ai/tests/run", "/dm/ai/deploy", "/dm/ai/sent", "/rate", "/dm/ai/knowledge", "/knowledge/files", "/knowledge/links", "/read", "/accept", "/dm/ai/brand/check", "needs_alert", "aiLabel"]) {
   if (!client.includes(t)) throw new Error(`the AI Responder client lost ${t}`);
 }
+// Every reason and field the final routes send that a screen reads is in the client's types.
+for (const t of ["use_deploy", "one_alert", "private_source", "private_path", "key_in_use", "alert_in_use", "not_removable", "removableWhy", "refused?:", "corrections?:", "stopped?:", "note?:"]) {
+  if (!client.includes(t)) throw new Error(`the AI Responder client does not know ${t}`);
+}
 const inbox = read("src/components/inbox/Inbox.tsx");
 for (const t of ["dm-ai-draft", "dm-ai-send", "dm-ai-ask", "dm-ai-toggle", "draftId"]) if (!inbox.includes(t)) throw new Error(`the Inbox lost the AI draft piece ${t}`);
+// Draft with AI is on request, also while the AI is off for the account.
+if (!inbox.includes('{ai && !ready && draft?.status !== "writing" && (') || inbox.includes("ai?.enabled && !ready")) throw new Error("Draft with AI must show while the AI is off for the account");
 const met = read("src/components/ai/Metrics.tsx");
 for (const t of ["Where people drop off", "What started", "Top automations", "not delivered", "Export CSV", "Compare with the period before"]) if (!met.includes(t)) throw new Error(`Metrics lost "${t}"`);
 // No em dashes in anything these screens say.

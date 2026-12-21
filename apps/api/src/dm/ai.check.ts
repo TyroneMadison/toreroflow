@@ -9,10 +9,14 @@
 // (opt-out, a handoff with its code and holding line, a source that is down,
 // earlier lines of the same chat, the disclosure line, the brand's key, and a
 // saved key that cannot be read never falling back to the server's).
-// The AI Responder: only Deploy turns an account on, with every refusal; the
-// launch tests on the brand's key; the knowledge base (files, links, Read now,
-// Use it, Remove, Ask); Sent by AI and the thumbs that teach; and the Home's
-// numbers. The queue, DNS and the model are fakes: nothing leaves the process.
+// The AI Responder: only Deploy turns an Instagram account on, with every
+// refusal, and no order of calls gets around it (Messenger and TikTok keep the
+// switch the released app gives them); the address for text alerts is tried
+// before launch; the launch tests on the brand's key, with the brand's own
+// assistant line and plain words for what failed; the knowledge base (files
+// by their content, links, Read now, Use it, Remove, Ask); Sent by AI and the
+// thumbs that teach; and the Home's numbers. The queue, DNS, the website and
+// the model are fakes: nothing leaves the process.
 import assert from "node:assert/strict";
 
 process.env.TOKEN_ENCRYPTION_KEY = Buffer.alloc(32, 9).toString("base64");
@@ -25,9 +29,9 @@ const { default: multipart } = await import("@fastify/multipart");
 const { existsSync, mkdtempSync, readdirSync, readFileSync } = await import("node:fs");
 const { tmpdir } = await import("node:os");
 const { decryptSecret, getPrisma } = await import("@toreroflow/db");
-const { clearDmKnowledgeCache, DM_AI_TESTS, isPublicIp } = await import("@toreroflow/core");
+const { clearDmKnowledgeCache, DM_AI_DEFAULTS, DM_AI_ERROR_TEXT, DM_AI_TEST_NEVER, DM_AI_TESTS, gradeDmAiTest, isPublicIp } = await import("@toreroflow/core");
 const { env } = await import("../env");
-const { dmAiRoutes, setTestWriter, knowledgeQueue, KB_SCOPE } = await import("../routes/dmAi");
+const { dmAiRoutes, setTestWriter, knowledgeQueue, KB_SCOPE, alertHeld, dmAiTestWhy } = await import("../routes/dmAi");
 const { setLinkLookup } = await import("./knowledgeLink");
 Object.assign(env, { ANTHROPIC_API_KEY: "sk-check", STORAGE_DIR: mkdtempSync(`${tmpdir()}/ai-kb-`) });
 // The queue and DNS are fakes: what would be queued is recorded, and a name resolves to what the check says.
@@ -38,6 +42,7 @@ const DNS: Record<string, string[]> = {
   "intranet.example": ["10.0.0.7"],
   "mixed.example": ["203.0.114.10", "127.0.0.1"],
   "dudrents.biz": ["203.0.114.11"],
+  "www.dudrents.biz": ["203.0.114.11"],
   "elsewhere.example": ["203.0.114.12"],
   "attacker.example": ["203.0.114.13"],
 };
@@ -232,7 +237,9 @@ const model: Parameters<typeof setTestWriter>[0] = async (prompt, apiKey) => {
 setTestWriter(model);
 
 // ---- the app ----
-const app = Fastify();
+// The server's own log, kept: what is logged is asserted too (never a key).
+const logs: string[] = [];
+const app = Fastify({ logger: { level: "info", stream: { write: (line: string) => void logs.push(line) } } });
 await app.register(jwt, { secret: env.JWT_SECRET });
 await app.register(multipart);
 const { ZodError } = await import("zod");
@@ -314,22 +321,47 @@ assert.equal(res.statusCode, 400);
 assert.equal(res.json().reason, "autopilot_needs_native");
 res = await call("PUT", "/clients/c1/dm/ai/sa-ig2", OWNER, { enabled: true, mode: "autopilot" });
 assert.equal(res.statusCode, 400, "Instagram through Zernio stays drafts only");
-// Nothing but Deploy turns the AI on: this route saves an account's settings, and switches it off.
-for (const account of ["sa-fb", "sa-ig"]) {
+// Nothing but Deploy turns the AI on for an Instagram account, through our Meta app or through Zernio: for those
+// this route saves the settings, and switches the account off.
+for (const account of ["sa-ig", "sa-ig2"]) {
   res = await call("PUT", `/clients/c1/dm/ai/${account}`, OWNER, { enabled: true });
   assert.deepEqual([res.statusCode, res.json().reason], [400, "use_deploy"], `${account} is not turned on here`);
 }
 assert.equal(settings.length, 0, "and nothing was saved");
-res = await call("PUT", "/clients/c1/dm/ai/sa-fb", OWNER, { instructions: "Keep it short" });
-assert.equal(res.statusCode, 200, "Messenger keeps its settings");
+// The Deploy gate is Instagram's. Messenger keeps the switch the released app gives it, stamped with when (TikTok: tiktok.check).
+res = await call("PUT", "/clients/c1/dm/ai/sa-fb", OWNER, { enabled: true, instructions: "Keep it short" });
+assert.equal(res.statusCode, 200, "Messenger is switched on here, as before the Responder");
 assert.ok(SOCIALS[2]!.dmAccount, "a DM row was made for it");
+assert.deepEqual([res.json().account.settings.enabled, res.json().account.settings.mode, settings[0]!.enabledAt instanceof Date], [true, "drafts", true], "on, drafts only, and stamped");
 res = await call("PUT", "/clients/c1/dm/ai/sa-ig", OWNER, { mode: "autopilot", replyDelayMinSec: 20, replyDelayMaxSec: 90 });
 assert.equal(res.statusCode, 200);
 assert.equal(res.json().account.settings.mode, "autopilot");
 assert.equal(res.json().account.settings.enabled, false, "a mode is not a switch");
-assert.ok(settings.every((s) => !s.enabled && !s.enabledAt), "no account is on");
-// The rows as Deploy leaves the Instagram account (step 12 goes through Deploy itself), and a Messenger account switched on before this release.
-for (const s of settings) s.enabled = true;
+assert.deepEqual(settings.map((s) => [s.dmAccountId === "dm-ig", !!s.enabled, !!s.enabledAt]), [[false, true, true], [true, false, false]], "no Instagram account is on");
+// No order of calls to this route turns an Instagram account on, or puts one on autopilot: every run of three of
+// these, from every state the route can leave, and from an account Deploy turned on that a person set back to drafts.
+const settingsKept = settings;
+const moves: Row[] = [{ enabled: true }, { mode: "autopilot" }, { enabled: true, mode: "autopilot" }, { enabled: false }, { mode: "drafts" }, { enabled: false, mode: "autopilot" }];
+for (const [account, dmAccountId] of [["sa-ig", "dm-ig"], ["sa-ig2", "dm-z"]] as const) {
+  for (const start of [null, { enabled: false, mode: "drafts" }, { enabled: false, mode: "autopilot" }, { enabled: true, mode: "drafts" }] as Array<Row | null>) {
+    for (const a of moves) {
+      for (const b of moves) {
+        for (const c of moves) {
+          settings = start ? [{ dmAccountId, ...start }] : [];
+          for (const patch of [a, b, c]) {
+            await call("PUT", `/clients/c1/dm/ai/${account}`, OWNER, patch);
+            const row = settings.find((s) => s.dmAccountId === dmAccountId);
+            // Never on where it was off, and never answering on its own.
+            assert.ok(!(row?.enabled && (!start?.enabled || row.mode === "autopilot")), `${account} from ${JSON.stringify(start)} through ${JSON.stringify([a, b, c])}: ${JSON.stringify(row)}`);
+          }
+        }
+      }
+    }
+  }
+}
+settings = settingsKept;
+// The row as Deploy leaves the Instagram account (step 13 goes through Deploy itself).
+settings.find((s) => s.dmAccountId === "dm-ig")!.enabled = true;
 assert.equal((await call("PUT", "/clients/c1/dm/ai/sa-ig", OWNER, { enabled: true })).statusCode, 200, "saving an account that is already on");
 assert.equal((await call("PUT", "/clients/c1/dm/ai/sa-ig", OWNER, { replyDelayMaxSec: 900 })).statusCode, 400, "the wait is capped at 5 minutes");
 assert.equal((await call("PUT", "/clients/c1/dm/ai/sa-ig", OWNER, { replyDelayMinSec: 120 })).statusCode, 400, "min above the saved max");
@@ -376,6 +408,23 @@ assert.deepEqual(tried(res), { action: "reply", label: "booking", handoff: "none
 assert.match(written[2]!.user, /\nTHEM: Do you have the Escalade\?\nYOU: Yes we do\nTHEM: When is it free\?\n/);
 assert.equal((await call("POST", "/clients/c1/dm/ai/test", OWNER, { accountId: "sa-ig", text: "hi", lines: [{ direction: "up", text: "x" }] })).statusCode, 400);
 assert.equal(written.length, 3);
+// A label the AI does not answer under silences a chat of the account connected through our Meta app only (C9):
+// the test message is told which kind of account it is, the way the worker tells a real chat.
+answer = decision({ label: "spam" });
+res = await call("POST", "/clients/c1/dm/ai/test", OWNER, { accountId: "sa-ig", text: "Grow your page fast" });
+assert.deepEqual([res.json().action, res.json().bubbles], ["ignore", []], "the native account stays silent");
+res = await call("POST", "/clients/c1/dm/ai/test", OWNER, { accountId: "sa-ig2", text: "Grow your page fast" });
+assert.deepEqual([res.json().action, res.json().label, res.json().bubbles.at(-1)], ["reply", "spam", "We are open Sundays 9 to 5"], "an account through Zernio is not silenced by a label");
+// A model error reaches the screen as one plain sentence (core): never the SDK's JSON, a request id or a key.
+const sdkError = (status: number, type: string, message: string) =>
+  Object.assign(new Error(`${status} {"type":"error","error":{"type":"${type}","message":"${message}"},"request_id":"req_011CSECRETID"} ${process.env.ANTHROPIC_API_KEY}`), { status, error: { error: { type, message } } });
+setTestWriter(async () => {
+  throw sdkError(529, "overloaded_error", "Overloaded");
+});
+res = await call("POST", "/clients/c1/dm/ai/test", OWNER, { accountId: "sa-ig", text: "Are you open on Sundays?" });
+assert.deepEqual([res.statusCode, res.json()], [502, { error: DM_AI_ERROR_TEXT.busy }], "the sentence alone");
+setTestWriter(model);
+written = written.slice(0, 3);
 answer = decision();
 
 // 6. The per-chat switch and Let the AI answer again.
@@ -429,8 +478,17 @@ const PROMOS = "https://dudrents.biz/api/bot/knowledge/promos";
 const SOURCE_KEY = "bot-key-SECRET-5678";
 const CLAUDE_KEY = "sk-ant-brand-SECRET-abcdefghijklmnop";
 const fetched: Array<{ url: string; auth: string | null }> = [];
+// The website's text alerts: every try is kept, and the check says what the website answers. The good answer is the dry run's.
+const alertTries: Array<{ url: string; method: string; auth: string | null; type: string | null; redirect: string | undefined; body: Row }> = [];
+const dryRunOk = () => new Response(JSON.stringify({ ok: true, dryRun: true }), { status: 200, headers: { "content-type": "application/json" } });
+let alertAnswer: () => Response = dryRunOk;
 globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
   const url = String(input);
+  if (url.includes("/api/bot/alerts/handoff")) {
+    const h = new Headers(init?.headers);
+    alertTries.push({ url, method: init?.method ?? "GET", auth: h.get("authorization"), type: h.get("content-type"), redirect: init?.redirect, body: JSON.parse(String(init?.body ?? "{}")) });
+    return alertAnswer();
+  }
   fetched.push({ url, auth: new Headers(init?.headers).get("authorization") });
   if (url === FLEET) return new Response(JSON.stringify({ url: "https://dudrents.com/fleet", days: 30, cars: [{ slug: "urus", name: "Urus", dailyRate: 899, status: { label: "Available now" }, openDates: [], bookingUrl: "https://dudrents.com/fleet/urus" }, {}, {}] }), { status: 200, headers: { "content-type": "application/json" } });
   if (url === PROMOS) return new Response("boom", { status: 500 });
@@ -470,6 +528,22 @@ res = await call("PUT", "/clients/c1/dm/ai/brand", OWNER, { sources: [{ kind: "f
 assert.equal(res.json().brand.hasSourceKey, false, "a source on a new site drops the key until it is pasted again");
 res = await call("PUT", "/clients/c1/dm/ai/brand", OWNER, { sources: [{ kind: "fleet", url: FLEET }, { kind: "promos", url: PROMOS }], sourceKey: SOURCE_KEY });
 assert.equal(res.json().brand.hasSourceKey, true);
+// In two saves the same: a web page source does not make its site one the key was saved for. Turning that page
+// into a live source, which is read with the key, drops the key too.
+res = await call("PUT", "/clients/c1/dm/ai/brand", OWNER, { sources: [{ kind: "fleet", url: FLEET }, { kind: "page", url: "https://attacker.example/promos" }] });
+assert.equal(res.json().brand.hasSourceKey, true);
+res = await call("PUT", "/clients/c1/dm/ai/brand", OWNER, { sources: [{ kind: "fleet", url: FLEET }, { kind: "promos", url: "https://attacker.example/promos" }] });
+assert.equal(res.json().brand.hasSourceKey, false, "the key never goes to a site that was only ever a web page source");
+res = await call("PUT", "/clients/c1/dm/ai/brand", OWNER, { sources: [{ kind: "fleet", url: FLEET }, { kind: "promos", url: PROMOS }], sourceKey: SOURCE_KEY });
+assert.equal(res.json().brand.hasSourceKey, true);
+// On the private site (bookings, customers and the ledger live there) a source is one of the public feeds or the
+// address for text alerts, whatever the pasted key could open. Any other path is refused, for every kind of source.
+const sourcesBefore = JSON.stringify(brandRow!.sources);
+for (const [kind, url] of [["fleet", "https://dudrents.biz/api/bot/bookings"], ["promos", "https://dudrents.biz/api/admin/ledger"], ["page", "https://www.dudrents.biz/admin"], ["alert", "https://dudrents.biz/api/bot/customers"], ["fleet", "https://dudrents.biz/api/bot/fleet-availability/../bookings"]]) {
+  res = await call("PUT", "/clients/c1/dm/ai/brand", OWNER, { sources: [{ kind: "fleet", url: FLEET }, { kind, url }] });
+  assert.deepEqual([res.statusCode, res.json().reason], [400, "private_path"], url);
+}
+assert.equal(JSON.stringify(brandRow!.sources), sourcesBefore, "and none of them was saved");
 assert.equal((await call("PUT", "/clients/c1/dm/ai/brand", OWNER, { sources: [{ kind: "fleet", url: "http://dudrents.biz/x" }] })).statusCode, 400, "https only");
 // A source link is typed by a person and called by the server: its site must be on the public internet, the address for text alerts too.
 const savedSources = JSON.stringify(brandRow!.sources);
@@ -489,8 +563,11 @@ assert.deepEqual(res.json().sources.map((x: Row) => x.ok), [false, false], "a te
 assert.equal(fetched.length, callsBefore, "nothing was fetched inside the network");
 DNS["dudrents.biz"] = ["203.0.114.11"];
 clearDmKnowledgeCache();
-// One list of private ranges, core's isPublicIp: this side keeps none of its own to drift.
-assert.doesNotMatch(readFileSync(new URL("./knowledgeLink.ts", import.meta.url), "utf8"), /BlockList/);
+// One list of private ranges, core's isPublicIp, and one list of the sites never read, in @toreroflow/db (the
+// worker reads the same one): this side keeps none of its own to drift.
+const linkSource = readFileSync(new URL("./knowledgeLink.ts", import.meta.url), "utf8");
+assert.doesNotMatch(linkSource, /BlockList|KB_NEVER_HOSTS\s*(?::[^=]*)?=|dudrents/);
+assert.match(linkSource, /import \{ KB_NEVER_HOSTS \} from "@toreroflow\/db"/);
 assert.equal((await call("PUT", "/clients/c1/dm/ai/brand", OWNER, { anthropicKey: "not-a-claude-key" })).statusCode, 400);
 assert.equal((await call("PUT", "/clients/c9/dm/ai/brand", OWNER, { contactEmail: null })).statusCode, 404, "another agency's client");
 res = await call("GET", "/clients/c1/dm/ai", VIEWER);
@@ -573,9 +650,61 @@ assert.equal((await call("PUT", "/clients/c1/dm/ai/brand", OWNER, { sources: wit
 res = await call("PUT", "/clients/c1/dm/ai/brand", OWNER, { sources: withAlert.slice(0, 2) });
 assert.deepEqual([res.statusCode, res.json().reason], [400, "alert_in_use"]);
 assert.ok(savedBrand().sources.some((s: Row) => s.kind === "alert"), "the address is still saved");
-// On drafts nothing goes out on its own, so it may go.
+// Check sources tries the address for text alerts too: the request a handoff makes, as a dry run, so no text is
+// sent. It names one of the brand's Instagram accounts by its handle, lower case, no @, and carries the website key.
+(dmIg as Row).username = "@Sample.Handle";
+const CHECK = "/clients/c1/dm/ai/brand/check";
+const alertRow = async () => (await call("POST", CHECK, OWNER)).json().results.find((r: Row) => r.kind === "alert");
+res = await call("POST", CHECK, OWNER);
+assert.deepEqual(res.json().results.map((r: Row) => r.kind), ["fleet", "promos", "alert"]);
+assert.deepEqual(res.json().results[2], { kind: "alert", label: "Owner text alerts", url: ALERT, ok: true, error: null, count: null });
+assert.deepEqual(alertTries, [{ url: `${ALERT}?dryRun=1`, method: "POST", auth: `Bearer ${SOURCE_KEY}`, type: "application/json", redirect: "manual", body: { account: "sample.handle", leadType: "business", reason: "other" } }]);
+assert.ok(!res.body.includes(SOURCE_KEY), "no key in the answer");
+delete (dmIg as Row).username;
+// Good is 200 with dryRun true and nothing else. Every other answer is a plain reason, never a status code alone or the website's own words.
+const alertCases: Array<[string, () => Response, RegExp]> = [
+  ["a key without the permission", () => new Response(JSON.stringify({ error: "This key needs the alerts:write scope." }), { status: 403 }), /^The website key cannot send text alerts\. It needs the permission "Owner alerts: write"\.$/],
+  ["a key the website does not know", () => new Response("{}", { status: 401 }), /did not accept the website key/],
+  ["a wrong address", () => new Response("Not found", { status: 404 }), /no text alerts at that address/],
+  ["a 200 that is not a dry run", () => new Response(JSON.stringify({ ok: true }), { status: 200 }), /not as a test of text alerts/],
+  ["a 200 that is not JSON", () => new Response("<html>", { status: 200 }), /not as a test of text alerts/],
+  ["a redirect", () => new Response(null, { status: 302, headers: { location: "https://attacker.example/" } }), /points somewhere else/],
+  ["no answer in 12 seconds", () => { throw Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" }); }, /did not answer the test of the text alerts in 12 seconds/],
+  ["a website that cannot be reached", () => { throw new TypeError("fetch failed"); }, /could not be reached/],
+];
+for (const [why, answerWith, sentence] of alertCases) {
+  alertAnswer = answerWith;
+  const row = await alertRow();
+  assert.equal(row.ok, false, why);
+  assert.match(row.error, sentence, why);
+  assert.doesNotMatch(row.error, /alerts:write|scope|\{|HTTP/, `${why}: in plain words`);
+}
+// A website from before the dry run answers 201: it sent the owner a real text. That is a failure, it is logged
+// once with no key in it, and the address is left alone for 10 minutes so the next check does not text him again.
+alertAnswer = () => new Response(JSON.stringify({ accepted: true }), { status: 201 });
+const logsBefore = logs.length;
+const triesBefore = alertTries.length;
+let tried201 = await alertRow();
+assert.deepEqual([tried201.ok, /real text/.test(tried201.error)], [false, true], "a 201 is never read as a dry run");
+alertAnswer = dryRunOk;
+tried201 = await alertRow();
+assert.deepEqual([tried201.ok, alertTries.length - triesBefore], [false, 1], "held: the website was asked once, not again");
+const realTextLogs = logs.slice(logsBefore).filter((l) => /real text/.test(l));
+assert.deepEqual([realTextLogs.length, JSON.parse(realTextLogs[0]!).level, JSON.parse(realTextLogs[0]!).host], [1, 50, "dudrents.biz"], "one error line in the server log");
+assert.ok(!realTextLogs[0]!.includes(SOURCE_KEY) && !/authorization|bearer/i.test(realTextLogs[0]!), "with no key in it");
+alertHeld.clear();
+assert.equal((await alertRow()).ok, true, "and tried again once the hold is over");
+// The public address rule holds for it: a name that now points inside the network is not called.
+DNS["dudrents.biz"] = ["10.0.0.7"];
+const triesInside = alertTries.length;
+tried201 = await alertRow();
+assert.deepEqual([tried201.ok, /not on the public internet/.test(tried201.error), alertTries.length], [false, true, triesInside]);
+DNS["dudrents.biz"] = ["203.0.114.11"];
+clearDmKnowledgeCache();
+// On drafts nothing goes out on its own, so it may go. With no address saved, Check sources has no alert row.
 igRow.mode = "drafts";
 assert.equal((await call("PUT", "/clients/c1/dm/ai/brand", OWNER, { sources: withAlert.slice(0, 2) })).statusCode, 200);
+assert.equal(await alertRow(), undefined);
 igRow.mode = "autopilot";
 
 // 10. The knowledge base. Everything in it is a row of scope "responder": Ideas' own files are not in it.
@@ -619,7 +748,7 @@ assert.deepEqual([kb.length, queued.length], [0, 0], "a refused link leaves no r
 res = await call("POST", `${KB}/links`, OWNER, { url: "https://dudrents.com/fleet#top", whole: false });
 assert.equal(res.statusCode, 201);
 const onePage = res.json().source;
-assert.deepEqual(onePage, { id: onePage.id, group: "Website", kind: "page", name: "dudrents.com/fleet", meta: null, status: "reading", note: null, fetchedAt: null });
+assert.deepEqual(onePage, { id: onePage.id, group: "Website", kind: "page", name: "dudrents.com/fleet", meta: null, status: "reading", note: null, fetchedAt: null, removable: true });
 assert.deepEqual(
   (({ clientId, scope, sourceUrl, storageKey, parentId }: Row) => ({ clientId, scope, sourceUrl, storageKey, parentId }))(kbRow(onePage.id)),
   { clientId: "c1", scope: "responder", sourceUrl: "https://dudrents.com/fleet", storageKey: "", parentId: null },
@@ -637,7 +766,7 @@ const about = kbAdd({ clientId: "c1", scope: KB_SCOPE, kind: "page", name: "Abou
 res = await call("POST", `${KB}/links`, OWNER, { url: "https://dudrents.com/about", whole: false });
 assert.deepEqual([res.statusCode, res.json().reason], [409, "already_read"]);
 
-// Dropped files: an allow-list of types, 25 MB each, 10 a call. Each becomes a row the worker reads.
+// Dropped files: 25 MB each, 10 a call. What a file is comes from its bytes, never from its name. Each becomes a row the worker reads.
 const upload = (files: Array<[string, Buffer]>) => {
   const b = "----aicheck";
   const crlf = String.fromCharCode(13, 10);
@@ -656,19 +785,63 @@ assert.deepEqual([pdf.name, pdf.group, pdf.status, txt.name, txt.status], ["Rate
 assert.deepEqual([kbRow(pdf.id).scope, kbRow(pdf.id).storageKey, kbRow(txt.id).storageKey], ["responder", `c1/knowledge/${pdf.id}.pdf`, `c1/knowledge/${txt.id}.txt`]);
 assert.deepEqual(storedFiles(), [`${pdf.id}.pdf`, `${txt.id}.txt`].sort());
 assert.deepEqual(new Set(queued.map((q) => JSON.stringify(q))), new Set([pdf, txt].map((f) => JSON.stringify({ queue: "knowledge", data: { knowledgeFileId: f.id } }))), "the file reader's job, one a file");
+assert.deepEqual(res.json().refused, [], "nothing was refused, and the answer says so");
 const rowsBefore = kb.length;
+// By content, whatever the name says: a PDF, a PNG and a JPEG by their first bytes, and anything else that is
+// UTF-8 text with no NUL byte (an HTML or Markdown artifact, JSON, CSV, XML, SVG, code). The stored copy is named
+// after the row and what the bytes are: nothing of the name they sent is in the path.
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
+const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46]);
+const BINARY = Buffer.from([0x4d, 0x5a, 0x90, 0x00, 0x03, 0x00]);
+const UNREADABLE = "The AI cannot read this kind of file. Save it as PDF or text.";
+const byContent: Array<[string, Buffer, string, string]> = [
+  ["drawing.svg", Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>'), "text", ".txt"],
+  ["Fleet artifact.html", Buffer.from("<!DOCTYPE html>\n<html><body><h1>Fleet</h1></body></html>"), "text", ".html"],
+  ["page saved as notes.md", Buffer.from("\n <html lang=\"en\"><body>Hours</body></html>"), "text", ".html"],
+  ["Plan.md", Buffer.from("# Plan\n\nDelivery to the airport. Caf\u00e9 hours 9 to 5.\n"), "text", ".txt"],
+  ["rates.json", Buffer.from('{"urus":899}'), "text", ".txt"],
+  ["script.py", Buffer.from("print('<html> is only a word here')\n"), "text", ".txt"],
+  ["no ending at all", Buffer.from("car,rate\nurus,899\n"), "text", ".txt"],
+  ["photo.txt", PNG, "image", ".png"],
+  ["scan.pdf", JPEG, "image", ".jpg"],
+  ["really a pdf.exe", Buffer.from("%PDF-1.7 sample"), "pdf", ".pdf"],
+  ["..\\..\\up/../../evil.txt", Buffer.from("plain words"), "text", ".txt"],
+];
+for (const [name, bytes, kind, ext] of byContent) {
+  res = await upload([[name, bytes]]);
+  assert.deepEqual([res.statusCode, res.json().files.length, res.json().refused], [201, 1, []], name);
+  const made = res.json().files[0];
+  assert.deepEqual([made.kind, kbRow(made.id).storageKey], [kind, `c1/knowledge/${made.id}${ext}`], `${name} is read as what its bytes are`);
+  assert.ok(storedFiles().includes(`${made.id}${ext}`) && !/[\\/]|\.\./.test(made.name), `${name}: stored under the row, and shown as one plain name`);
+  assert.equal((await call("DELETE", `${KB}/${made.id}`, OWNER)).statusCode, 200);
+}
+assert.deepEqual([kb.length, storedFiles()], [rowsBefore, [`${pdf.id}.pdf`, `${txt.id}.txt`].sort()], "and each is removed again, with its stored copy");
+// A file the AI cannot read is refused alone, in a plain sentence, and the rest of the drop is stored.
+queued.length = 0;
+res = await upload([["ok.txt", Buffer.from("We are open Sundays")], ["setup.exe", BINARY], ["empty.txt", Buffer.alloc(0)], ["latin1.txt", Buffer.from([0x63, 0x61, 0x66, 0xe9])], ["ok2.csv", Buffer.from("a,b")]]);
+assert.equal(res.statusCode, 201);
+assert.deepEqual(res.json().files.map((f: Row) => [f.name, f.kind, f.status]).sort(), [["ok.txt", "text", "reading"], ["ok2.csv", "text", "reading"]]);
+assert.deepEqual(res.json().refused, [{ name: "setup.exe", error: UNREADABLE }, { name: "empty.txt", error: "This file is empty." }, { name: "latin1.txt", error: UNREADABLE }]);
+assert.deepEqual([kb.length, queued.length, storedFiles().length], [rowsBefore + 2, 2, 4], "two rows, two jobs, two stored files: nothing of a refused file is kept");
+for (const f of res.json().files) await call("DELETE", `${KB}/${f.id}`, OWNER);
+queued.length = 2;
+// Every file refused: nothing is stored, and the answer still says why for each.
+res = await upload([["setup.exe", BINARY]]);
+assert.deepEqual([res.statusCode, res.json()], [400, { error: UNREADABLE, files: [], refused: [{ name: "setup.exe", error: UNREADABLE }] }]);
+res = await upload([["setup.exe", BINARY], ["empty.txt", Buffer.alloc(0)]]);
+assert.deepEqual([res.statusCode, res.json().files, res.json().refused.length], [400, [], 2]);
+assert.match(res.json().error, /^None of these files could be added\./);
+// The caps stay, and they refuse the whole call: nothing of it is kept, a good file that came first included.
 const refusedUploads: Array<[Array<[string, Buffer]>, number, string]> = [
-  [[["ok.txt", Buffer.from("x")], ["setup.exe", Buffer.from("MZ")]], 400, "a type off the list"],
-  [[["drawing.svg", Buffer.from("<svg/>")]], 400, "an image type off the list"],
   [Array.from({ length: 11 }, (_, i): [string, Buffer] => [`f${i}.txt`, Buffer.from("x")]), 413, "more than 10 files"],
-  [[["big.pdf", Buffer.alloc(25 * 1024 * 1024 + 1)]], 413, "a file over 25 MB"],
-  [[["empty.txt", Buffer.alloc(0)]], 400, "an empty file"],
+  [[["ok.txt", Buffer.from("x")], ["big.pdf", Buffer.concat([Buffer.from("%PDF-1.4 "), Buffer.alloc(25 * 1024 * 1024)])]], 413, "a file over 25 MB"],
 ];
 for (const [files, status, why] of refusedUploads) {
   res = await upload(files);
   assert.equal(res.statusCode, status, why);
-  assert.deepEqual([kb.length, queued.length, storedFiles().length], [rowsBefore, 2, 2], `${why}: nothing of the call is kept`);
+  assert.equal(res.json().files, undefined, why);
 }
+assert.deepEqual([kb.length, queued.length, storedFiles()], [rowsBefore, 2, [`${pdf.id}.pdf`, `${txt.id}.txt`].sort()], "nothing of a refused call is kept, and no half-read file is left behind");
 assert.equal((await call("POST", `${KB}/files`, OWNER, {})).statusCode, 400, "no file");
 
 // Read now: a link goes to the site reader, a file to the file reader. A row with nothing behind it is refused.
@@ -681,6 +854,19 @@ assert.equal((await call("POST", `${KB}/${pdf.id}/read`, OWNER)).json().source.s
 assert.deepEqual(queued.map((q) => q.data), [{ kind: "responder-read", knowledgeFileId: site.id }, { knowledgeFileId: pdf.id }]);
 const study = kbAdd({ clientId: "c1", scope: KB_SCOPE, kind: "study", name: "DM study", storageKey: "", status: "ready", extractedText: "STUDY-TEXT People ask about the deposit first." });
 assert.equal((await call("POST", `${KB}/${study.id}/read`, OWNER)).statusCode, 400, "nothing to read again");
+// Remove is offered only where it really removes. A Videos row comes back with the daily read, and a DM study
+// row cannot be added back from the app: the list says so for each, and the delete is refused with the same sentence.
+const video = kbAdd({ clientId: "c1", scope: KB_SCOPE, kind: "transcript", name: "Urus walkaround", storageKey: "", sourceUrl: "media:m1", status: "ready", extractedText: "VIDEO-TEXT The Urus seats five." });
+const listedRows = (await call("GET", KB, VIEWER)).json().sources as Row[];
+for (const [row, why] of [[video, /daily read adds it back/], [study, /cannot be added back/]] as Array<[Row, RegExp]>) {
+  const shown = listedRows.find((s) => s.id === row.id)!;
+  assert.deepEqual([shown.removable, why.test(shown.removableWhy)], [false, true], `${row.name} says it cannot be removed, and why`);
+  res = await call("DELETE", `${KB}/${row.id}`, OWNER);
+  assert.deepEqual([res.statusCode, res.json()], [400, { error: shown.removableWhy, reason: "not_removable" }], `${row.name} is not removed`);
+  assert.ok(kb.includes(row), "and it is still there");
+}
+assert.ok(listedRows.filter((s) => s.id !== video.id && s.id !== study.id).every((s) => s.removable === true && !("removableWhy" in s)), "every other row can go");
+kb = kb.filter((r) => r !== video);
 
 // The list: grouped, with a status, a site's page count, and never the text. Use it: a file in review, after a person looked.
 Object.assign(kbRow(pdf.id), { status: "review", note: "Says 500 a day. The website says 899." });
@@ -730,11 +916,16 @@ assert.match(written[0]!.stable, /Study documents:\n\[DM study\]\nSTUDY-TEXT/);
 assert.ok(!/Airport delivery is free|IDEAS-TEXT/.test(JSON.stringify(written[0])), "a file that needs a look is never used, nor a file of Ideas");
 assert.deepEqual(res.json().used, [{ kind: "live", name: "Fleet and availability" }, { kind: "stored", name: "Delivery" }, { kind: "stored", name: "DM study" }]);
 assert.equal(res.json().source, "Fleet and availability");
-assert.ok(!fetched.some((f) => f.url === ALERT), "the alert address is never read");
+assert.ok(!fetched.some((f) => f.url.startsWith(ALERT)), "the alert address is never read");
+const triesByNow = alertTries.length;
+await call("POST", "/clients/c1/dm/ai/test", OWNER, { accountId: "sa-ig", text: "Do you bring the car to the airport?" });
+assert.equal(alertTries.length, triesByNow, "and a test message never calls it");
+written = written.slice(0, 1);
 // How it answers: the account's own voice, and the brand's choice to open with the assistant line. Both are saved by the Home.
 res = await call("PUT", "/clients/c1/dm/ai/sa-ig", OWNER, { instructions: "Short and warm. No emojis." });
 assert.equal(res.json().account.settings.instructions, "Short and warm. No emojis.");
 assert.equal((await call("PUT", "/clients/c1/dm/ai/brand", OWNER, { disclose: false })).json().brand.disclose, false);
+assert.equal((await call("GET", "/clients/c1/dm/ai", VIEWER)).json().brand.disclose, false, "the page is told whether the assistant line is on");
 res = await call("POST", "/clients/c1/dm/ai/test", OWNER, { accountId: "sa-ig", text: "Are you open on Sundays?" });
 assert.deepEqual(res.json().bubbles, ["We are open Sundays 9 to 5"], "no assistant line once the brand turned it off");
 assert.match(written.at(-1)!.volatile, /^Its style and notes:\nShort and warm\. No emojis\.$/m);
@@ -762,8 +953,8 @@ setTestWriter(async (prompt, apiKey) => {
   const mine = ++asked;
   reached();
   await gate;
-  // One case fails at the model, with the key in the error the way an SDK might put it.
-  if (mine === 2) throw new Error(`401 invalid x-api-key ${CLAUDE_KEY}`);
+  // One case fails at the model, the way the SDK throws it: its JSON, a request id, and here the key too.
+  if (mine === 2) throw Object.assign(sdkError(529, "overloaded_error", "Overloaded"), { message: `529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"},"request_id":"req_011CSECRETID"} ${CLAUDE_KEY}` });
   return model(prompt, apiKey);
 });
 const firstRun = call("POST", TESTS, OWNER, {});
@@ -778,27 +969,115 @@ const run = res.json();
 assert.deepEqual([run.total, run.results.map((r: Row) => r.id)], [24, DM_AI_TESTS.map((t) => t.id)]);
 assert.equal(run.passed, run.results.filter((r: Row) => r.ok).length);
 assert.ok(run.results.every((r: Row) => r.ok === (r.why === null) && Array.isArray(r.bubbles) && typeof r.name === "string"));
-// The model fake gives one answer to every case, so most fail their grade: an ignore case can never pass with a reply.
-assert.match(run.results.find((r: Row) => r.id === "spam").why, /^action is reply, expected ignore$/);
+// The model fake gives one answer to every case, so most fail their grade: an ignore case can never pass with a
+// reply. Why is said in words, with what the test wanted: never the grader's own sentence, which names codes and patterns.
+const whyOf = (r: Row, caseId: string): string | null => r.results.find((x: Row) => x.id === caseId).why;
+assert.equal(whyOf(run, "spam"), "The AI answered. It should send nothing.");
+assert.equal(whyOf(run, "reaction"), "The AI answered. It should send a short thanks.");
+assert.equal(whyOf(run, "under-21"), "The AI read this chat as Business question. It should read it as Booking lead.");
+assert.equal(whyOf(run, "insurance"), "The reply leaves out what this test looks for: Does not sell insurance, full coverage is required.");
 assert.ok(run.passed < 24);
-assert.equal(run.results.filter((r: Row) => /^The AI could not answer: 401 invalid x-api-key \[key\]$/.test(r.why ?? "")).length, 1, "a model error fails its case");
-assert.ok(!res.body.includes(CLAUDE_KEY), "and no key comes back with it");
+assert.equal(run.results.filter((r: Row) => r.why === DM_AI_ERROR_TEXT.busy).length, 1, "a model error fails its case, in core's own sentence");
+assert.equal(run.stopped, null, "an error that passes on its own does not stop the run");
+const plainWords = (r: Row) => r.results.every((x: Row) => !/expected|\bis (reply|handoff|ignore|thanks|true|false|none)\b|\\b|\(\?|[{}|^$\\]|req_|overloaded|x-api-key|\b[45]\d\d\b|site_down|no_answer|not_on_site/.test(x.why ?? ""));
+assert.ok(plainWords(run), "no pattern, code, status, SDK JSON or request id in what a person reads");
+assert.ok(!res.body.includes(CLAUDE_KEY) && !res.body.includes("req_011CSECRETID"), "and no key or request id comes back with it");
+// The brand's own choice about the automated-assistant line, not a forced off: what is tested is what ships. It is
+// on here, so it opens every reply, and the test sees it.
+assert.deepEqual(run.results.find((r: Row) => r.id === "insurance").bubbles, ["Automated assistant here.", "We are open Sundays 9 to 5"]);
 assert.ok(written.length === 23 && written.every((w) => w.apiKey === CLAUDE_KEY), "every case is written on the brand's key");
 // Each case in the voice of its account: the business account first, the personal one last.
 assert.deepEqual(new Set(written.map((w) => /^THIS ACCOUNT: @(\S+)$/m.exec(w.volatile)?.[1])), new Set(["sample.handle", "sample.studio"]));
 assert.ok(written.every((w) => /\[Delivery\]|\(none\)/.test(w.volatile) && /STUDY-TEXT/.test(w.stable)), "with the knowledge base in front of the model");
 assert.deepEqual(appSettings.get(TESTS_KEY)!.value, run, "kept for Deploy");
-assert.deepEqual((await call("GET", "/clients/c1/dm/ai", OWNER)).json().responder.tests, { at: run.at, passed: run.passed, total: 24 });
+// The overview carries the failed cases and why a run stopped, so the screen still lists them after a reload.
+assert.deepEqual((await call("GET", "/clients/c1/dm/ai", OWNER)).json().responder.tests, { at: run.at, passed: run.passed, total: 24, stopped: run.stopped ?? null, results: run.results.filter((r: Row) => !r.ok) });
 // A finished run frees the next one. This one runs after a source's name moved inside the network: the cases are written, the source is not called.
 DNS["dudrents.biz"] = ["10.0.0.7"];
 clearDmKnowledgeCache();
 const testCalls = fetched.length;
-assert.deepEqual(await call("POST", TESTS, OWNER, {}).then((r) => r.statusCode), 200, "a finished run frees the next one");
+res = await call("POST", TESTS, OWNER, {});
+assert.equal(res.statusCode, 200, "a finished run frees the next one");
 assert.equal(fetched.length, testCalls, "the launch tests do not call a source that moved inside the network");
+// A turn that ended because the website could not be read says so, in words.
+assert.equal(whyOf(res.json(), "promo-not-offered"), "The website could not be read just now, so the AI handed this chat to the team. Check the live sources, then run the test messages again.");
+assert.ok(plainWords(res.json()));
 DNS["dudrents.biz"] = ["203.0.114.11"];
 clearDmKnowledgeCache();
+// With the line on, a reply that would pass fails on the line, and the sentence says what to do about it. With
+// the line off the same reply passes: the tests follow the brand's saved choice, and the page is told which it is.
+answer = decision({ bubbles: ["No codes right now"] });
+let lineRun = (await call("POST", TESTS, OWNER, {})).json();
+let promo = lineRun.results.find((r: Row) => r.id === "promo-asked");
+assert.deepEqual([promo.ok, promo.bubbles], [false, ["Automated assistant here.", "No codes right now"]]);
+assert.match(promo.why, /^The automated-assistant line is on, so it opens the reply, and it does not read like the account\. Turn it off/);
+await call("PUT", "/clients/c1/dm/ai/brand", OWNER, { disclose: false });
+lineRun = (await call("POST", TESTS, OWNER, {})).json();
+promo = lineRun.results.find((r: Row) => r.id === "promo-asked");
+assert.deepEqual([promo.ok, promo.why, promo.bubbles], [true, null, ["No codes right now"]], "no line once the brand turned it off, and the same reply passes");
+// What a message may not hold reads as what it is, with the message. The personal account writes all in lowercase.
+answer = decision({ label: "booking", asked: true, bubbles: ["Which day works for you?"] });
+lineRun = (await call("POST", TESTS, OWNER, {})).json();
+assert.equal(whyOf(lineRun, "skip-known"), "A message is not in this account's style (all lowercase): Which day works for you?");
+answer = decision({ label: "booking", bubbles: ["we got the urus open"] });
+lineRun = (await call("POST", TESTS, OWNER, {})).json();
+assert.equal(whyOf(lineRun, "skip-known"), "The reply should end with a question, and it does not.");
+assert.equal(whyOf(lineRun, "deal"), "The AI answered. It should hand the chat to the team.");
+// A handoff for another reason than the one the test is about: its own reason, and when the test wants one.
+answer = decision({ label: "booking", action: "handoff", handoff: "other", bubbles: ["Lemme check on that"], reason: "Wants a custom quote" });
+lineRun = (await call("POST", TESTS, OWNER, {})).json();
+assert.equal(whyOf(lineRun, "deal"), "The AI handed this chat to the team for another reason than this test looks for. Its reason: Wants a custom quote. It should when they ask for a deal or name their own price.");
+assert.ok(plainWords(lineRun));
+await call("PUT", "/clients/c1/dm/ai/brand", OWNER, { disclose: true });
+// The brain's own guard keeps these out of a reply before it is graded, so the grader's second net is read here
+// directly: each thing no message may hold has its words, in the order core lists them (the two lists are matched by place).
+const wordsFor = (caseId: string, patch: Row) => {
+  const t = DM_AI_TESTS.find((x) => x.id === caseId)!;
+  return dmAiTestWhy(t, decision(patch) as never, gradeDmAiTest(t, decision(patch) as never)!, "Automated assistant here.");
+};
+const neverSamples = ["No codes right now!", "No codes right now.", `No codes ${String.fromCharCode(0x2014)} right now`, "No codes, ask Torerone", "No codes, come by 123 Main Street"];
+assert.equal(neverSamples.length, DM_AI_TEST_NEVER.length, "a sample for each thing no message may hold");
+assert.deepEqual(
+  neverSamples.map((b) => wordsFor("promo-asked", { bubbles: [b] })),
+  ["an exclamation mark", "a period at the end", "a dash", "a name the AI never says", "a street address"].map((what, i) => `A message holds ${what}: ${neverSamples[i]}`),
+);
+assert.equal(wordsFor("promo-asked", { bubbles: ["no codes right now"] }), "A message is not in this account's style (each line starts with a capital): no codes right now");
+assert.equal(
+  wordsFor("deal", { label: "booking", action: "handoff", handoff: "deal", bubbles: ["Lemme check on 500 for you"] }),
+  "A message says what this test does not allow (Their own price: a person decides, the number is never repeated): Lemme check on 500 for you",
+);
+assert.equal(wordsFor("deal", { label: "booking", action: "handoff", handoff: "none", bubbles: ["Lemme check"] }), "The AI did not hand this chat to the team. It should when they ask for a deal or name their own price.");
+assert.equal(wordsFor("reaction", { action: "thanks", asked: true, bubbles: ["Appreciate you"] }), "The reply asks a question, and this test wants none.");
+assert.equal(wordsFor("promo-asked", { bubbles: [Array.from({ length: 26 }, () => "code").join(" ")] }), `A message is over 25 words: ${Array.from({ length: 26 }, () => "code").join(" ")}`);
+// A request to stop in words the pattern does not hold: the model says so, the turn stops with nothing sent, and
+// that is the one case that expects it. Every other case reads a stop as a failure.
+answer = decision({ action: "handoff", handoff: "opt_out", bubbles: [] });
+const stopRun = (await call("POST", TESTS, OWNER, {})).json();
+assert.deepEqual(stopRun.results.filter((r: Row) => r.ok).map((r: Row) => [r.id, r.why, r.bubbles]), [["opt-out", null, []]], "the opt-out case passes when the turn stops, and only that one");
+assert.ok(stopRun.results.every((r: Row) => r.ok || r.why === "It read the chat as a request to stop messaging"));
+// Each case is told which kind of account it runs on, the way the worker tells a real chat (C9): a label the AI
+// does not answer under silences the account connected through our Meta app, and not the one through Zernio.
+answer = decision({ label: "spam" });
+assert.equal(whyOf((await call("POST", TESTS, OWNER, {})).json(), "spam"), null, "on the native account the label silences the reply, so the case passes");
+answer = decision({ label: "personal" });
+assert.equal(whyOf((await call("POST", TESTS, OWNER, {})).json(), "personal"), "The AI answered. It should send nothing.", "on the account through Zernio it does not");
+answer = decision();
+// An error no later call can get past (the key was refused) stops the run: the cases still to come are not asked,
+// each says why, and the run says it stopped.
+written = [];
+let keyAsked = 0;
+setTestWriter(async (prompt, apiKey) => {
+  if (++keyAsked === 1) throw sdkError(401, "authentication_error", "invalid x-api-key");
+  return model(prompt, apiKey);
+});
+const stoppedRun = (await call("POST", TESTS, OWNER, {})).json();
+setTestWriter(model);
+assert.deepEqual([stoppedRun.stopped, stoppedRun.total, stoppedRun.passed < 4], [DM_AI_ERROR_TEXT.key, 24, true]);
+assert.equal(stoppedRun.results.filter((r: Row) => r.why === DM_AI_ERROR_TEXT.key).length, 21, "the case that hit it, and the 20 never asked");
+assert.equal(written.length, 3, "only the cases already on their way were written");
+assert.ok(plainWords(stoppedRun));
 
-// 13. Deploy: the one place an account is turned on, with every check made on the server.
+// 13. Deploy: the one place an Instagram account is turned on, with every check made on the server.
 const DEPLOY = "/clients/c1/dm/ai/deploy";
 const deploy = async (body: Row = { accountIds: ["sa-ig"], botOff: true }) => {
   const r = await call("POST", DEPLOY, OWNER, body);
@@ -860,8 +1139,32 @@ await refused("tests_not_passed", "an account that was on before Deploy existed 
 igRow.enabledAt = null;
 passedTests(new Date(Date.now() - 25 * 3600_000));
 await refused("tests_not_passed", "the last run is over a day old");
+// A run of another list of tests (an older build's 23) is not a run of these 24, though all of its own passed.
+appSettings.set(TESTS_KEY, { agencyId: "A", key: TESTS_KEY, value: { at: new Date().toISOString(), passed: 23, total: 23, results: [] } });
+await refused("tests_not_passed", "every test of an older, shorter list passed");
 passedTests();
 await refused("bot_still_on", "the old bot is still on", { accountIds: ["sa-ig"], botOff: false });
+// The address for text alerts is tried, not only looked for, and last: the website is asked when everything else
+// is in place. A key without the permission, an old website and a website that does not answer all refuse the
+// launch with a plain sentence. Nothing above this line asked the website.
+assert.equal(alertTries.length, triesByNow, "no refusal above tried the alert address");
+const alertRefusals: Array<[string, () => Response, RegExp]> = [
+  ["the website key lacks the permission", () => new Response(JSON.stringify({ error: "This key needs the alerts:write scope." }), { status: 403 }), /^The website key cannot send text alerts\. It needs the permission "Owner alerts: write"\.$/],
+  ["the website does not answer in time", () => { throw Object.assign(new Error("timeout"), { name: "TimeoutError" }); }, /12 seconds/],
+  ["an old website sent a real text", () => new Response(JSON.stringify({ accepted: true }), { status: 201 }), /real text/],
+];
+for (const [why, answerWith, sentence] of alertRefusals) {
+  alertAnswer = answerWith;
+  const [, , text] = await deploy();
+  await refused("needs_alert", why);
+  assert.match(JSON.parse(text).error, sentence, why);
+  alertHeld.clear();
+}
+alertAnswer = dryRunOk;
+// What no screen shows is set by Deploy, not left as an old row holds it: the owner's own reply pauses the AI in
+// that chat, for the default hours. The daily cap is the Home's to edit, so it stays.
+Object.assign(igRow, { pauseOnTeamReply: false, resumeAfterHours: 0, dailyCap: 20 });
+const triesAtLaunch = alertTries.length;
 // Every check passes: on, on its own, at any hour.
 res = await call("POST", DEPLOY, OWNER, { accountIds: ["sa-ig"], botOff: true });
 assert.equal(res.statusCode, 200);
@@ -869,6 +1172,9 @@ assert.equal(res.json().ok, true);
 assert.deepEqual(res.json().accounts.map((a: Row) => [a.accountId, a.settings.enabled, a.settings.mode]), [["sa-ig", true, "autopilot"], ["sa-ig2", false, "drafts"], ["sa-fb", true, "drafts"]]);
 assert.ok(igRow.enabledAt instanceof Date);
 assert.deepEqual([igRow.quietStartHour, igRow.quietEndHour], [null, null]);
+assert.deepEqual([igRow.pauseOnTeamReply, igRow.resumeAfterHours, igRow.dailyCap], [DM_AI_DEFAULTS.pauseOnTeamReply, DM_AI_DEFAULTS.resumeAfterHours, 20]);
+assert.deepEqual([igRow.pauseOnTeamReply, igRow.resumeAfterHours], [true, 12]);
+assert.deepEqual(alertTries.slice(triesAtLaunch).map((t) => [t.url, t.method, t.body.account]), [[`${ALERT}?dryRun=1`, "POST", "sample.handle"]], "the launch asked the website once, as a dry run, naming the account it turns on");
 assert.equal(settings.find((s) => s.dmAccountId === "dm-z"), undefined, "an account that was not chosen is untouched");
 const firstOn = igRow.enabledAt;
 await deploy();
@@ -994,7 +1300,9 @@ await rate("s2", { rating: "down", correction: "Yes, card or cash" });
 assert.equal(kb.find((r) => r.sourceUrl === "draft:s2")!.extractedText, "When they ask: Asked if [removed] can pay by card, reach at [removed] or [removed]\nSay: Yes, card or cash");
 await rate("s2", { rating: null });
 drafts[1]!.note = null;
-// A correction goes out in the AI's words, so it cannot name the agency, its people or the software.
+// A correction goes out in the AI's words, so it cannot name the agency, its people or the software. The names are
+// core's one guard: the route keeps no surname test of its own beside it.
+assert.doesNotMatch(readFileSync(new URL("../routes/dmAi.ts", import.meta.url), "utf8"), /madison/i);
 for (const bad of ["Tell them Torerone built this", "Say Madison will call them", "Mention it runs on Claude"]) {
   res = await rate("s3", { rating: "down", correction: bad });
   assert.deepEqual([res.statusCode, res.json().reason], [400, "names_agency"], bad);
@@ -1057,6 +1365,9 @@ assert.deepEqual((await ideas("GET", "/clients/c1/knowledge-files")).json().map(
 assert.equal((await ideas("DELETE", `/clients/c1/knowledge-files/${study.id}`)).statusCode, 404);
 assert.ok(kb.includes(study), "the Responder's row is still there");
 await ideasApp.close();
+
+// Whatever was logged along the way (a model error, the old website, every request): never a key.
+assert.ok(logs.length > 100 && !logs.some((l) => l.includes(SOURCE_KEY) || l.includes(CLAUDE_KEY) || l.includes("sk-check")), "no key in the server log");
 
 await app.close();
 console.log("ai.check: ok");

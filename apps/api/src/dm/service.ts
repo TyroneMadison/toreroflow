@@ -256,14 +256,39 @@ export function threadAiInfo(t: AiThread, rows: AiRow[], sending: boolean, now =
   };
 }
 
-/** The AI's own messages of a chat, by their words: the kind of the row that sent each ("reply", "follow1", "handoff", "thanks"). */
-export const aiBubbleKinds = (rows: AiRow[]): Map<string, string> =>
-  new Map(rows.filter((r) => r.status === "sent" && r.sentHow === "auto").flatMap((r) => r.bubbles.map((b) => [b.trim(), r.kind] as const)));
+/** How far a message's own time may sit outside its row's: the messages go out one by one, on Meta's clock and on ours. */
+const AI_ROW_SLACK_MS = 5 * 60_000;
+/**
+ * Whether a message of that time went out with this AI row: no sooner than
+ * the row was written and no later than it was stamped sent. A time that is
+ * not known holds, so the words alone decide.
+ */
+export const aiRowHolds = (r: Pick<AiRow, "createdAt" | "sentAt">, at: Date | string | null | undefined): boolean => {
+  const t = at ? new Date(at).getTime() : NaN;
+  return Number.isNaN(t) || !r.sentAt || (t >= r.createdAt.getTime() - AI_ROW_SLACK_MS && t <= r.sentAt.getTime() + AI_ROW_SLACK_MS);
+};
 
-/** The message with the AI tag, when the AI wrote it: an outgoing message no person pressed Send on, whose words are one of the AI's sent bubbles. */
-export const tagAi = (m: DmMessageView, kinds: Map<string, string>, byPerson = false): DmMessageView => {
-  const kind = !byPerson && m.direction === "out" ? kinds.get((m.text ?? "").trim()) : undefined;
-  return kind ? { ...m, ai: kind } : m;
+/** The AI's own messages of a chat, by their words: the rows that sent each, newest first (its kind is the tag: "reply", "follow1", "handoff", "thanks"). */
+// ponytail: matched by words and time, not by id: a row keeps the id of its first message only, and a message keeps no row id
+// (the schema has no column for either). The owner sending the AI's exact words from the Instagram app in the same minutes still
+// gets the tag, and a message older than the newest 200 rows loses it. Keep every message id on the row and match by id if that matters.
+export const aiBubbleKinds = (rows: AiRow[]): Map<string, AiRow[]> => {
+  const by = new Map<string, AiRow[]>();
+  for (const r of rows) {
+    if (r.status !== "sent" || r.sentHow !== "auto") continue;
+    for (const b of r.bubbles) by.set(b.trim(), [...(by.get(b.trim()) ?? []), r]);
+  }
+  return by;
+};
+
+/**
+ * The message with the AI tag, when the AI wrote it: an outgoing message no
+ * person pressed Send on, whose words are a bubble of an AI row sent at that
+ * time. The same words on another day are the owner's own.
+ */
+export const tagAi = (m: DmMessageView, kinds: Map<string, AiRow[]>, byPerson = false): DmMessageView => {
+  const row = !byPerson && m.direction === "out" ? kinds.get((m.text ?? "").trim())?.find((r) => aiRowHolds(r, m.sentAt)) : undefined;
+  return row ? { ...m, ai: row.kind } : m;
 };
 
 /**

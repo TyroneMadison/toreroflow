@@ -8,8 +8,9 @@ import { api, ApiError } from "./api";
  *
  * Every field the Responder adds is optional in these types, so a server that
  * does not have a route or a field yet gives an empty state and never a crash.
- * Turning an account on goes through deploy() only: nothing in the desktop
- * switches the AI on with a plain settings save.
+ * An Instagram account is turned on through deploy() only. Messenger and
+ * TikTok are switched by a plain settings save, as before the Responder
+ * (switchPath in aiMetrics.ts picks the way).
  */
 
 // -----------------------------------------------------------------------------
@@ -23,11 +24,20 @@ export interface ResponderToday {
   followUps: number;
   sent: number;
 }
-/** The last run of the test messages. null: never run. */
+/**
+ * The last run of the test messages. null: never run. POST tests/run answers
+ * all of it. The overview sends the three numbers only, so after a reload the
+ * list of failed tests is gone until the next run (and shows again by itself
+ * should the overview ever send `results`).
+ */
 export interface ResponderTests {
   at: string;
   passed: number;
   total: number;
+  /** Why the run stopped before the end (the key, its limit, its billing), in words. null or missing: it ran through. */
+  stopped?: string | null;
+  /** why: a plain sentence from the server, printed as it comes. */
+  results?: Array<{ id: string; name: string; ok: boolean; why: string | null; bubbles: string[] }>;
 }
 export interface KnowledgeCounts {
   total: number;
@@ -37,7 +47,7 @@ export interface KnowledgeCounts {
 }
 export interface ResponderInfo {
   today: ResponderToday;
-  /** The month's Claude budget in cents (5000). */
+  /** The month's budget in cents (5000). The overview's monthCostCents beside it counts replies and drafts, not the test messages. */
   budgetCents: number;
   tests: ResponderTests | null;
   knowledge: KnowledgeCounts;
@@ -66,6 +76,8 @@ export interface TestResult {
   action: string;
   bubbles: string[];
   reason: string;
+  /** The AI's own note about the chat, for the team. */
+  note?: string | null;
   rule?: boolean;
   optOut?: boolean;
   sources?: Array<{ kind: string; label: string; ok: boolean }>;
@@ -81,12 +93,38 @@ export interface TestResult {
 // POST /clients/:id/dm/ai/tests/run and /deploy (new)
 // -----------------------------------------------------------------------------
 
-export interface TestRun extends ResponderTests {
-  results: Array<{ id: string; name: string; ok: boolean; why: string | null; bubbles: string[] }>;
-}
+/** What POST tests/run answers: the run with every test in it. */
+export type TestRun = ResponderTests & { results: NonNullable<ResponderTests["results"]> };
 
-/** Why the server refused to deploy (400 `reason`). */
+/** Why the server refused to deploy (400 `reason`). needs_alert also comes when the address for text alerts was tried and did not answer well. */
 export type DeployReason = "needs_key" | "needs_source_key" | "needs_alert" | "autopilot_needs_native" | "no_knowledge" | "tests_not_passed" | "bot_still_on";
+/**
+ * Every other `reason` the Responder's routes send beside their `error`
+ * sentence. The screens print the sentence (refusalText): a code is matched
+ * only to pick what to offer next.
+ *   PUT /dm/ai/:accountId    use_deploy, autopilot_needs_native
+ *   PUT /dm/ai/brand         one_alert, private_source, private_path, key_in_use, alert_in_use
+ *   POST /dm/ai/test         ai_key_unreadable, ai_not_configured
+ *   POST /dm/ai/tests/run    ai_key_unreadable, needs_key, no_account, tests_running
+ *   POST /drafts/:id/rate    names_agency
+ *   the knowledge base       bad_link, already_read, not_removable
+ */
+export type RefusalReason =
+  | DeployReason
+  | "use_deploy"
+  | "one_alert"
+  | "private_source"
+  | "private_path"
+  | "key_in_use"
+  | "alert_in_use"
+  | "ai_key_unreadable"
+  | "ai_not_configured"
+  | "no_account"
+  | "tests_running"
+  | "names_agency"
+  | "bad_link"
+  | "already_read"
+  | "not_removable";
 export interface DeployBody {
   accountIds: string[];
   /** The person ticked "The old keyword bot is switched off". */
@@ -106,7 +144,13 @@ export function refusalText(e: unknown): string | null {
   return typeof b.reason === "string" && typeof b.error === "string" && b.error.trim() ? b.error.trim() : null;
 }
 
-/** One live source read just now (POST /dm/ai/brand/check): whether it answered, never its data or a key. */
+/**
+ * One live source read just now (POST /dm/ai/brand/check): whether it
+ * answered, never its data or a key. A brand with an address for text alerts
+ * gets one more row, kind "alert": the address was tried (no text is sent),
+ * and `error` says why when it is not good. It is not a source the AI reads
+ * (sourceProbe in aiMetrics.ts keeps the two apart).
+ */
 export interface SourceCheck {
   kind: string;
   label: string;
@@ -154,6 +198,12 @@ export interface RateBody {
   /** Needed with "down": what it should have said, 1 to 500 characters. */
   correction?: string;
 }
+export interface RateAnswer {
+  rating: Rating;
+  taught: string | null;
+  /** After a thumbs-down: the corrections saved for the brand, and how many of them the AI reads now (the newest ones). */
+  corrections?: { saved: number; used: number };
+}
 
 // -----------------------------------------------------------------------------
 // The knowledge base (new)
@@ -172,10 +222,19 @@ export interface KnowledgeSource {
   note: string | null;
   fetchedAt: string | null;
   pages?: number;
+  /** false: the server keeps this row (a video's transcript, the DM study), and DELETE answers 400 not_removable. Missing on an older server: removable. */
+  removable?: boolean;
+  /** With removable false: why, in the server's words. */
+  removableWhy?: string;
 }
 export interface KnowledgeList {
   sources: KnowledgeSource[];
   counts: KnowledgeCounts;
+}
+/** One call of POST /knowledge/files, answered per file: what was stored, and each file the AI cannot read with the reason. */
+export interface FilesAnswer {
+  files: KnowledgeSource[];
+  refused?: Array<{ name: string; error: string }>;
 }
 
 // -----------------------------------------------------------------------------
@@ -233,16 +292,20 @@ export const aiResponder = {
   runTests: (clientId: string) => api.post<TestRun>(`/clients/${clientId}/dm/ai/tests/run`, {}),
   /** Reads every live source now, the same read Deploy makes before it turns anything on. */
   checkSources: (clientId: string) => api.post<{ results: SourceCheck[] }>(`/clients/${clientId}/dm/ai/brand/check`),
-  /** The only way an account is switched on. Refused with a DeployReason (see refusalOf). */
+  /** The only way an Instagram account is switched on. Refused with a DeployReason (see refusalOf). It also tries the address for text alerts, so it can take some seconds. */
   deploy: (clientId: string, body: DeployBody) => api.post<{ ok: true; accounts: ResponderAccount[] }>(`/clients/${clientId}/dm/ai/deploy`, body),
   sent: (clientId: string, q: SentQuery = {}) => api.get<SentPage>(`/clients/${clientId}/dm/ai/sent${queryOf(q)}`),
-  rate: (clientId: string, draftId: string, body: RateBody) => api.post<{ rating: Rating; taught: string | null }>(`/clients/${clientId}/dm/ai/drafts/${draftId}/rate`, body),
+  rate: (clientId: string, draftId: string, body: RateBody) => api.post<RateAnswer>(`/clients/${clientId}/dm/ai/drafts/${draftId}/rate`, body),
   knowledge: (clientId: string) => api.get<KnowledgeList>(`/clients/${clientId}/dm/ai/knowledge`),
-  /** 1 to 10 files, 25 MB each, in the multipart field "files". */
+  /**
+   * 1 to 10 files, 25 MB each, in the multipart field "files". 201 when at
+   * least one was stored. 400 with the same body (files empty) when none was:
+   * the ApiError's body holds `refused`. 413 refuses the whole call.
+   */
   addFiles: (clientId: string, files: File[]) => {
     const form = new FormData();
     for (const f of files) form.append("files", f, f.name);
-    return api.postForm<{ files: KnowledgeSource[] }>(`/clients/${clientId}/dm/ai/knowledge/files`, form);
+    return api.postForm<FilesAnswer>(`/clients/${clientId}/dm/ai/knowledge/files`, form);
   },
   /** whole: read the whole site, not only this page. */
   addLink: (clientId: string, url: string, whole: boolean) => api.post<{ source: KnowledgeSource }>(`/clients/${clientId}/dm/ai/knowledge/links`, { url, whole }),

@@ -1,5 +1,5 @@
 import path from "node:path";
-import { dmAiBrandOf, fetchDmKnowledge, htmlToText, knowledgeLinks, skipAsLive, transcriptFromSegments } from "@toreroflow/core";
+import { dmAiBrandOf, fetchDmKnowledge, htmlToText, knowledgeLinks, skipAsLive, transcriptFromSegments, type DmAiSourceKind } from "@toreroflow/core";
 import { decryptSecret, enqueue, getPrisma, KB_NEVER_HOSTS, KB_SCOPE, Prisma } from "@toreroflow/db";
 import { env } from "./env";
 import { extractKnowledgeFile, MAX_EXTRACTED_CHARS } from "./knowledge";
@@ -235,8 +235,10 @@ const locsOf = (xml: string): string[] => [...xml.matchAll(/<loc>\s*([^<\s]+)\s*
 async function listedUrls(origin: URL, site: string): Promise<URL[]> {
   const out: Array<URL | null> = [];
   const read = (u: URL) => get(u, site, false).then((r) => r.body, () => "");
-  const llms = await read(new URL("/llms.txt", origin));
-  for (const m of llms.matchAll(/\]\(([^)\s]+)\)|\bhttps:\/\/[^\s<>"')\]]+/g)) out.push(pageUrl(m[1] ?? m[0], origin, site));
+  // One pass over the text, however it is written: a link is 500 characters at most (pageUrl takes none longer),
+  // so a file of "](" with no closing bracket cannot make every one of them scan to its end.
+  const llms = (await read(new URL("/llms.txt", origin))).slice(0, 200_000);
+  for (const m of llms.matchAll(/\]\(([^)\s]{1,500})\)|\bhttps:\/\/[^\s<>"')\]]+/g)) out.push(pageUrl(m[1] ?? m[0], origin, site));
   const sitemap = await read(new URL("/sitemap.xml", origin));
   const maps = /<sitemapindex\b/i.test(sitemap) ? locsOf(sitemap).slice(0, 5) : [];
   for (const loc of maps.length ? [] : locsOf(sitemap)) out.push(pageUrl(loc, origin, site));
@@ -252,14 +254,40 @@ async function listedUrls(origin: URL, site: string): Promise<URL[]> {
   return out.filter((u): u is URL => !!u);
 }
 
-/** The links the brand's live sources give. A source that cannot be read refuses the whole read: the live pages cannot be told from the rest, and a rate page must never be stored. */
+/**
+ * The sources whose facts are live: availability, rates, deposits and promo
+ * codes are read at reply time, so the pages they link to (a car's booking
+ * page) are never stored. Every other source only names pages of the site
+ * (the tolls source its FAQ, the articles source the blog and each article),
+ * and those are read and stored like the rest of it.
+ */
+const LIVE_KINDS: readonly DmAiSourceKind[] = ["fleet", "chauffeur", "yachts", "promos"];
+
+/**
+ * The links the brand's live sources give. One that cannot be read refuses
+ * the whole read: the live pages cannot be told from the rest, and a rate page
+ * must never be stored. The note says the real reason, so the person knows
+ * what to fix: no website key saved, a key the website refused, or a source
+ * that did not answer.
+ */
 async function liveLinksOf(clientId: string): Promise<string[]> {
   const row = await prisma.dmAiBrand.findUnique({ where: { clientId } });
   const brand = dmAiBrandOf(row as unknown as Record<string, unknown> | null, decryptSecret);
   if (!brand.sources.length) return [];
   const { results } = await fetchDmKnowledge(clientId, brand, { fetchImpl: seams.fetch });
-  if (results.some((r) => !r.ok)) throw new Refused("The live sources could not be read just now, so the website was not read. Press Read now to try again.");
-  return knowledgeLinks(results);
+  const live = results.filter((r) => LIVE_KINDS.includes(r.kind));
+  const down = live.find((r) => !r.ok);
+  if (down) {
+    const keyRefused = /^HTTP 40[13]$/.test(down.error ?? "");
+    throw new Refused(
+      keyRefused && !brand.sourceKey
+        ? "The website key is not saved yet, so the live sources could not be read and the website was not read. Save it in Keys and live sources, then press Read now."
+        : keyRefused
+          ? "The website refused the saved website key, so the live sources could not be read and the website was not read. Check it in Keys and live sources, then press Read now."
+          : `The live sources could not be read just now (${down.label}: ${down.error ?? "no answer"}), so the website was not read. Press Read now to try again.`,
+    );
+  }
+  return knowledgeLinks(live);
 }
 
 // --- rows ------------------------------------------------------------------

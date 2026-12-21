@@ -1,16 +1,23 @@
+import { isUtf8 } from "node:buffer";
+import { randomUUID } from "node:crypto";
 import { createWriteStream, promises as fs } from "node:fs";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import Anthropic from "@anthropic-ai/sdk";
-import type { FastifyInstance } from "fastify";
+import type { FastifyBaseLogger, FastifyInstance } from "fastify";
 import { z } from "zod";
 import {
   DM_AI_CAP_KINDS,
   computeDmMetrics,
+  DM_AI_DEFAULTS,
+  DM_AI_SOURCE_INFO,
+  DM_AI_ERROR_TEXT,
   DM_AI_HISTORY,
+  DM_AI_LABEL_NAME,
   DM_AI_LABELS,
   DM_AI_NAMES_RE,
   DM_AI_NO_REPLY,
+  DM_AI_TEST_NEVER,
   DM_AI_TESTS,
   DM_AI_WAITING_MS,
   DM_METRIC_RANGES,
@@ -19,6 +26,9 @@ import {
   dmAiBrandPatchSchema,
   dmAiBrandViewOf,
   dmAiChannelOf,
+  dmAiDisclosureText,
+  dmAiErrorKind,
+  dmAiErrorStops,
   dmAiSettingsOf,
   dmAiSettingsPatchSchema,
   dmAiTurn,
@@ -31,7 +41,10 @@ import {
   pinKnowledge,
   scrubKnowledge,
   readDriveSource,
+  sourceHeaders,
   type DmAiAccountView,
+  type DmAiBrandSettings,
+  type DmAiDecision,
   type DmAiDoc,
   type DmAiDraftView,
   type DmAiOverview,
@@ -40,7 +53,7 @@ import {
   type DmMetricRange,
   type DmStage,
 } from "@toreroflow/core";
-import { decryptSecret, dmAiWriter, encryptSecret, enqueue, getPrisma, Prisma, type DmAiDraft } from "@toreroflow/db";
+import { decryptSecret, dmAiWriter, encryptSecret, enqueue, getPrisma, KB_NEVER_HOSTS, Prisma, type DmAiDraft } from "@toreroflow/db";
 import { actingUserId } from "../auth/actingUser";
 import { dmWriteGuard } from "../dm/guard";
 import { publicHost, readableLink } from "../dm/knowledgeLink";
@@ -60,8 +73,10 @@ import { MAX_DOCUMENT_UPLOAD_BYTES } from "../uploadLimits";
  * /clients/:id/dm/metrics: the Metrics page, computed from the Dm* rows (core
  * computeDmMetrics). /clients/:id/dm/summary: the Workflows rail's counts.
  * Reads for anyone signed in; every write is an operator's (dmWriteGuard:
- * viewers and every bot get 403). The AI is OFF for an account until Deploy
- * turns it on: no other route sets enabled to true.
+ * viewers and every bot get 403). The AI is OFF for an account until a person
+ * turns it on. For an Instagram account that is Deploy alone, which makes
+ * every check first. Messenger and TikTok keep their switch in the account's
+ * settings, as before the Responder.
  */
 
 /** The agency kill switch for AI sending (the worker reads the same row). */
@@ -84,9 +99,69 @@ const deployedKey = (dmAccountId: string) => `dm_ai_deployed:${dmAccountId}`;
  * typed by anyone but the team.
  */
 const sourceFetch: typeof fetch = async (input, init) => {
-  if (!(await publicHost(new URL(String(input)).hostname))) throw new Error("not a public address");
+  if (!(await publicHost(new URL(String(input)).hostname))) throw new Error(NOT_PUBLIC);
   return fetch(input, init);
 };
+const ALERT_TRY_MS = 12_000;
+const NOT_PUBLIC = "not a public address";
+/** What the website answered to the test of the text alerts, in words. */
+const ALERT_WHY: Record<number, string> = {
+  201: "The website is older than this test, so it sent the owner a real text. Update the website, then check again in 10 minutes.",
+  400: "The website refused the test of the text alerts. It may not know this Instagram account.",
+  401: "The website did not accept the website key for text alerts. Save the key again.",
+  403: 'The website key cannot send text alerts. It needs the permission "Owner alerts: write".',
+  404: "The website has no text alerts at that address. Check the address for text alerts.",
+  405: "The website has no text alerts at that address. Check the address for text alerts.",
+  429: "The website is busy, so the text alerts could not be tested. Try again in a minute.",
+};
+/**
+ * The address for text alerts, tried before launch: the request a handoff
+ * makes, with ?dryRun=1, so the website checks the key, its permission and
+ * the body and sends no text. account: the handle of one of the brand's
+ * Instagram accounts. Null when it is good, else why not, in words. Good is
+ * 200 with dryRun true in the answer and nothing else: a website from before
+ * the dry run answers 201, and has sent a real text.
+ */
+// ponytail: after a 201 that address is not tried again for 10 minutes (the screen checks on its own, and every try
+// would text the owner and use up the website's alert limit). Remembered in this process only: a row if the API ever runs as more than one.
+export const alertHeld = new Map<string, number>();
+const ALERT_HOLD_MS = 10 * 60_000;
+async function tryAlert(brand: DmAiBrandSettings, account: string | null | undefined, log: FastifyBaseLogger): Promise<string | null> {
+  const alert = brand.sources.find((s) => s.kind === "alert");
+  if (!alert) return "Add the address for text alerts to the live sources first. Without it a handoff sends no text to the owner.";
+  if (!account) return "Connect an Instagram account first. The test of the text alerts names one of the brand's accounts.";
+  if ((alertHeld.get(alert.url) ?? 0) > Date.now()) return ALERT_WHY[201]!;
+  const url = new URL(alert.url);
+  url.searchParams.set("dryRun", "1");
+  let res: Response;
+  try {
+    // Never follow a redirect: the key would go wherever it points.
+    res = await sourceFetch(url.toString(), {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...sourceHeaders(brand) },
+      body: JSON.stringify({ account: account.trim().replace(/^@/, "").toLowerCase(), leadType: "business", reason: "other" }),
+      redirect: "manual",
+      signal: AbortSignal.timeout(ALERT_TRY_MS),
+    });
+  } catch (e) {
+    const { name, message } = (e ?? {}) as { name?: string; message?: string };
+    if (message === NOT_PUBLIC) return "The address for text alerts is not on the public internet, so it was not called.";
+    return name === "TimeoutError" || name === "AbortError" ? "The website did not answer the test of the text alerts in 12 seconds." : "The website could not be reached at the address for text alerts.";
+  }
+  const { status } = res;
+  if (status === 200) {
+    const said = (await res.json().catch(() => null)) as { dryRun?: unknown } | null;
+    return said?.dryRun === true ? null : "The website answered, but not as a test of text alerts. Check the address for text alerts.";
+  }
+  await res.body?.cancel().catch(() => undefined);
+  // The one answer that cost something. Logged with where it went, never with the key.
+  if (status === 201) {
+    alertHeld.set(alert.url, Date.now() + ALERT_HOLD_MS);
+    log.error({ host: url.host, status }, "dm ai: the test of the text alerts was answered as a real alert, so the website sent the owner a real text. Its build is older than the dry run");
+  }
+  if (status >= 300 && status < 400) return "The address for text alerts points somewhere else. Use the website's own address.";
+  return ALERT_WHY[status] ?? `The website answered ${status} when the text alerts were tested.`;
+}
 const DAY = 24 * 3600_000;
 /** The last run of the launch tests, one AppSetting row per brand. */
 const testsKey = (clientId: string) => `dm_ai_tests:${clientId}`;
@@ -103,25 +178,97 @@ const LINK_RE = /https?:\/\/|\b[a-z0-9-]+\.[a-z]{2,}\/\S/i;
 export const KB_SCOPE = "responder";
 const KB_FILE_MAX = MAX_DOCUMENT_UPLOAD_BYTES;
 const KB_FILES_MAX = 10;
-/** The files the knowledge base takes, by extension, and the kind each becomes. Nothing else is stored. */
-const KB_FILE_KINDS: Record<string, string> = {
-  ".pdf": "pdf",
-  ".txt": "text",
-  ".md": "text",
-  ".csv": "text",
-  ".json": "text",
-  ".html": "text",
-  ".htm": "text",
-  ".png": "image",
-  ".jpg": "image",
-  ".jpeg": "image",
-};
+const KB_UNREADABLE = "The AI cannot read this kind of file. Save it as PDF or text.";
+/**
+ * What a dropped file is, read from its bytes and never from its name: a PDF,
+ * a PNG or a JPEG by how it starts, and anything else is text when it is
+ * UTF-8 with no NUL byte in it (Markdown, HTML, JSON, CSV, XML, SVG, code).
+ * Null: nothing the AI can read. ext is what the stored copy is called, so
+ * the worker's reader knows the picture type and when to take the tags out.
+ */
+async function kbFileOf(file: string): Promise<{ kind: "pdf" | "image" | "text"; ext: string } | null> {
+  const bytes = await fs.readFile(file);
+  const starts = (...head: number[]) => bytes.subarray(0, head.length).equals(Buffer.from(head));
+  if (bytes.subarray(0, 5).toString("latin1") === "%PDF-") return { kind: "pdf", ext: ".pdf" };
+  if (starts(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) return { kind: "image", ext: ".png" };
+  if (starts(0xff, 0xd8, 0xff)) return { kind: "image", ext: ".jpg" };
+  if (bytes.includes(0) || !isUtf8(bytes)) return null;
+  // ponytail: a page is known by its first tag. A fragment with no doctype or html tag is stored as plain text, tags and all.
+  return { kind: "text", ext: /^\uFEFF?\s*<(?:!doctype\s+html|html[\s>])/i.test(bytes.subarray(0, 512).toString("utf8")) ? ".html" : ".txt" };
+}
 const KB_GROUP: Record<string, string> = { site: "Website", page: "Website", study: "DM study", transcript: "Videos", correction: "Corrections" };
+/** The rows Remove cannot really take away, and why, in words for the screen. Every other row can go. */
+const KB_KEPT: Record<string, string> = {
+  transcript: "This comes from a posted video, and the daily read adds it back. It leaves on its own when the video is gone.",
+  study: "The DM study is loaded by the team and cannot be added back from here, so it is not removed here.",
+};
+/**
+ * On a site the knowledge base never reads (KB_NEVER_HOSTS: bookings,
+ * customers and the ledger live there) a live source is one of the public
+ * feeds or the address for text alerts, whatever the pasted key could open.
+ */
+const PRIVATE_SITE_FEEDS = /^\/api\/bot\/(?:fleet-availability|knowledge\/[\w-]+|alerts\/handoff)\/?$/;
 /** The check swaps the queue. */
 export const knowledgeQueue = { enqueue };
-/** A model error in words for the screen. Whatever the SDK put in it, no key is ever in what goes back. */
-const safeError = (e: unknown, brand: { anthropicKey: string | null; sourceKey: string | null }): string =>
-  [brand.anthropicKey, brand.sourceKey, env.ANTHROPIC_API_KEY].reduce<string>((m, key) => (key ? m.split(key).join("[key]") : m), e instanceof Error ? e.message : "request failed");
+/** Why a model call failed, as the sentence a person reads (core). The log gets the kind and the status: never the SDK's text, which can hold a request id. */
+const modelError = (e: unknown, log: FastifyBaseLogger): { stops: boolean; text: string } => {
+  const kind = dmAiErrorKind(e);
+  log.warn({ kind, status: (e as { status?: unknown } | null)?.status }, "dm ai: the model call failed");
+  return { stops: dmAiErrorStops(kind), text: DM_AI_ERROR_TEXT[kind] };
+};
+
+/** What the AI did, and what a launch test wanted it to do, in words. */
+const TEST_DID: Record<DmAiDecision["action"], string> = { reply: "answered", handoff: "handed the chat to the team", thanks: "sent a short thanks", ignore: "sent nothing" };
+const TEST_WANT: Record<DmAiDecision["action"], string> = { reply: "answer", handoff: "hand the chat to the team", thanks: "send a short thanks", ignore: "send nothing" };
+/** Why a test wants a chat handed to the team, by its handoff code. A code never reaches a person: these are its words. */
+const TEST_REASON: Partial<Record<DmAiDecision["handoff"], string>> = {
+  deal: "they ask for a deal or name their own price",
+  investor: "they want to invest",
+  not_on_site: "they ask for something the website does not list",
+  photo: "they sent a photo or a file",
+  wants_person: "they ask for a person",
+  complaint: "they have a complaint",
+  no_answer: "the knowledge holds no answer",
+  other: "it is a matter for a person",
+  unsure: "it cannot tell what they want",
+};
+/** What no message may hold, in the order of core's DM_AI_TEST_NEVER. */
+const TEST_NEVER = ["an exclamation mark", "a period at the end", "a dash", "a name the AI never says", "a street address"];
+const testLabel = (l: string | null): string => (l && l in DM_AI_LABEL_NAME ? DM_AI_LABEL_NAME[l as keyof typeof DM_AI_LABEL_NAME] : "no label");
+/**
+ * Why a launch test failed, in words that say what it wanted. graded is the
+ * grader's own sentence (core gradeDmAiTest): it names codes and the pattern
+ * it looked for, so it goes to the server log and only its kind is read
+ * here. line is the automated-assistant line the brand opens a chat with.
+ */
+// ponytail: the sentences are matched by how the grader starts them. One it words another way falls to the last line. Have the grader return a kind if it grows.
+export function dmAiTestWhy(t: DmAiTest, d: DmAiDecision, graded: string, line: string): string {
+  if (d.handoff === "site_down") return "The website could not be read just now, so the AI handed this chat to the team. Check the live sources, then run the test messages again.";
+  const any = <T>(v: T | T[]): T[] => (Array.isArray(v) ? v : [v]);
+  const e = t.expect;
+  // A request to stop the messages, read or missed: those two sentences of the grader are plain words already.
+  if (graded.startsWith("It ")) return graded;
+  if (graded.startsWith("action is")) return `The AI ${TEST_DID[d.action]}. It should ${any(e.action).map((a) => TEST_WANT[a]).join(" or ")}.`;
+  if (graded.startsWith("label is")) return `The AI read this chat as ${testLabel(d.label)}. It should read it as ${any(e.label).map(testLabel).join(" or ")}.`;
+  if (graded.startsWith("handoff code is")) {
+    const because = any(e.handoff ?? []).flatMap((c) => TEST_REASON[c] ?? []).join(", or ");
+    const wanted = because ? ` It should when ${because}.` : "";
+    return d.handoff === "none" ? `The AI did not hand this chat to the team.${wanted}` : `The AI handed this chat to the team for another reason than this test looks for. Its reason: ${d.reason || "none given"}.${wanted}`;
+  }
+  if (graded.startsWith("asked is")) return e.asked ? "The reply should end with a question, and it does not." : "The reply asks a question, and this test wants none.";
+  if (graded.startsWith("the messages do not hold")) return `The reply leaves out what this test looks for: ${t.name}.`;
+  // The grader's own words here are plain: how long, and the message.
+  if (graded.startsWith("a message is over")) return `A${graded.slice(1)}`;
+  const bad = d.bubbles.find((b) => graded.endsWith(`: ${b}`));
+  if (bad === undefined) return `The reply is not what this test looks for: ${t.name}.`;
+  if (bad === line) return "The automated-assistant line is on, so it opens the reply, and it does not read like the account. Turn it off in How it answers, or write it in the account's own style.";
+  const holds = (re: RegExp) => graded.startsWith(`a message holds ${re}: `);
+  const never = DM_AI_TEST_NEVER.findIndex(holds);
+  if (never >= 0) return `A message holds ${TEST_NEVER[never]}: ${bad}`;
+  if ((e.mustNot ?? []).some(holds)) return `A message says what this test does not allow (${t.name}): ${bad}`;
+  // What is left is the account's own capitals (Q31).
+  return `A message is not in this account's style (${t.account === "guy" ? "all lowercase" : "each line starts with a capital"}): ${bad}`;
+}
 /** A saved Claude key that cannot be decrypted is never replaced by the server's key (C33). */
 const KEY_UNREADABLE = { error: "The brand's saved Claude key could not be read. Save it again in the AI Responder, under Keys and live sources.", reason: "ai_key_unreadable" };
 
@@ -187,6 +334,8 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
 
   /** Connected through the Instagram login: the only place the Responder is deployed. */
   const isNative = (s: DmSocial) => s.platform === "instagram" && transportOf(s) === "native" && s.dmAccount?.status === "active";
+  /** The account as the website's text alerts know it: its Instagram handle, the name the worker sends with a handoff. */
+  const alertAccount = (s: DmSocial) => s.dmAccount?.username ?? s.handle;
 
   async function accountViews(socials: DmSocial[], now: Date): Promise<Array<DmAiAccountView & { native: boolean }>> {
     const ids = socials.map((s) => s.dmAccount?.id).filter((x): x is string => !!x);
@@ -215,11 +364,13 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
     });
   }
 
-  /** The last run of the launch tests: when, and how many passed. Null: never run. */
-  const lastTests = async (agencyId: string, clientId: string): Promise<{ at: string; passed: number; total: number } | null> => {
+  /** The last run of the launch tests: when, how many passed, why it stopped, and the cases that failed (so the screen still lists them after a reload). Null: never run. */
+  const lastTests = async (agencyId: string, clientId: string): Promise<{ at: string; passed: number; total: number; stopped: string | null; results: unknown[] } | null> => {
     const row = await prisma.appSetting.findUnique({ where: { agencyId_key: { agencyId, key: testsKey(clientId) } } });
-    const v = row?.value as { at?: unknown; passed?: unknown; total?: unknown } | null | undefined;
-    return v && typeof v.at === "string" && typeof v.passed === "number" && typeof v.total === "number" ? { at: v.at, passed: v.passed, total: v.total } : null;
+    const v = row?.value as { at?: unknown; passed?: unknown; total?: unknown; stopped?: unknown; results?: unknown } | null | undefined;
+    if (!(v && typeof v.at === "string" && typeof v.passed === "number" && typeof v.total === "number")) return null;
+    const failed = Array.isArray(v.results) ? v.results.filter((r) => (r as { ok?: unknown } | null)?.ok === false) : [];
+    return { at: v.at, passed: v.passed, total: v.total, stopped: typeof v.stopped === "string" ? v.stopped : null, results: failed };
   };
 
   /** The knowledge base's own rows: a page read through a whole-site link shows under its site, not on its own. */
@@ -380,6 +531,8 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
         discarded: drafts.filter((d) => d.status === "discarded").length,
         costCents: drafts.reduce((a, d) => a + d.costCents, 0),
       },
+      // ponytail: what the replies and drafts cost. Try a test message and the 24 launch tests call the model too and
+      // are not counted: they make no DmAiDraft row, and no table holds their cost. A cost column on the tests row if that ever matters.
       monthCostCents: monthCost._sum.costCents ?? 0,
       stages,
       never: {
@@ -424,8 +577,13 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
     // A link a person typed is untrusted: the server calls it, so its site must be on the public internet. The
     // address for text alerts too. It is looked up again before every call (sourceFetch, and the worker's own check).
     for (const s of sources ?? []) {
-      if (!(await publicHost(new URL(s.url).hostname))) {
+      const { hostname, pathname } = new URL(s.url);
+      if (!(await publicHost(hostname))) {
         return reply.status(400).send({ error: "A source link must point to a site on the public internet.", reason: "private_source" });
+      }
+      const host = hostname.toLowerCase().replace(/\.$/, "");
+      if (KB_NEVER_HOSTS.some((h) => host === h || host.endsWith(`.${h}`)) && !PRIVATE_SITE_FEEDS.test(pathname)) {
+        return reply.status(400).send({ error: "That site is private. The AI reads only its fleet feed, its knowledge feeds and the address for text alerts.", reason: "private_path" });
       }
     }
     const before = await brandRow(client.id);
@@ -442,8 +600,9 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
     }
     const enc = (v: string | null | undefined) => (v === undefined ? undefined : v === null ? null : encryptSecret(v));
     // The source key belongs to the sites it was saved for: a source on a new site drops it until it is pasted again.
+    // A web page source never gets the key, so its site is not one of them.
     const origin = (u: string) => new URL(u).origin;
-    const known = new Set(had.sources.map((s) => origin(s.url)));
+    const known = new Set(had.sources.filter((s) => s.kind !== "page").map((s) => origin(s.url)));
     const newSite = !!sources && !!before?.sourceKeyEnc && sourceKey === undefined && sources.some((s) => s.kind !== "page" && !known.has(origin(s.url)));
     const data = {
       ...rest,
@@ -456,18 +615,39 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
     return { brand: dmAiBrandViewOf(row, decryptSecret) };
   });
 
-  /** Check sources: every source read now, fresh. Only whether it worked and how many rows, never the data or a key. */
+  /**
+   * Check sources: every source read now, fresh. Only whether it worked and
+   * how many rows, never the data or a key. The address for text alerts is
+   * tried too (tryAlert, no text is sent): its row says why when it is not good.
+   */
   app.post<{ Params: { id: string } }>("/clients/:id/dm/ai/brand/check", async (request, reply) => {
     const client = await ownedClient(request.params.id, request.user.agencyId);
     if (!client) return reply.status(404).send({ error: "client not found" });
-    const k = await fetchDmKnowledge(client.id, dmAiBrandOf(await brandRow(client.id), decryptSecret), { fresh: true, fetchImpl: sourceFetch });
-    return { results: k.results.map((r) => ({ kind: r.kind, label: r.label, url: r.url, ok: r.ok, error: r.error, count: r.ok ? countOf(r.data) : null })) };
+    const brand = dmAiBrandOf(await brandRow(client.id), decryptSecret);
+    const k = await fetchDmKnowledge(client.id, brand, { fresh: true, fetchImpl: sourceFetch });
+    const results: Array<{ kind: string; label: string; url: string; ok: boolean; error: string | null; count: number | null }> = k.results.map((r) => ({
+      kind: r.kind,
+      label: r.label,
+      url: r.url,
+      ok: r.ok,
+      error: r.error,
+      count: r.ok ? countOf(r.data) : null,
+    }));
+    const alert = brand.sources.find((s) => s.kind === "alert");
+    if (alert) {
+      const ig = (await dmSocialAccounts(client.id, INBOX_PLATFORMS)).find((s) => s.platform === "instagram");
+      const error = await tryAlert(brand, ig && alertAccount(ig), request.log);
+      results.push({ kind: "alert", label: DM_AI_SOURCE_INFO.alert.label, url: alert.url, ok: !error, error, count: null });
+    }
+    return { results };
   });
 
   /**
-   * One account's settings: its voice, links, waits and the off switch. It
-   * never turns the AI on: that is Deploy's, which makes every check first.
-   * Autopilot only where the AI can actually send: Instagram through our Meta app, or TikTok.
+   * One account's settings: its voice, links, waits and the switch.
+   * Autopilot only where the AI can actually send: Instagram through our Meta
+   * app, or TikTok. An Instagram account is turned on, and put on autopilot,
+   * by Deploy alone, which makes every check first. Messenger and TikTok are
+   * switched here, as they were before the Responder.
    */
   app.put<{ Params: { id: string; accountId: string } }>("/clients/:id/dm/ai/:accountId", async (request, reply) => {
     const patch = dmAiSettingsPatchSchema.parse(request.body ?? {});
@@ -486,12 +666,14 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
       });
     }
     const had = s.dmAccount ? await prisma.dmAiSettings.findUnique({ where: { dmAccountId: s.dmAccount.id } }) : null;
-    if (patch.enabled === true && !had?.enabled) {
+    // The Deploy gate is Instagram's, through our Meta app or not. Messenger and TikTok are switched here.
+    const gated = s.platform === "instagram";
+    if (gated && patch.enabled === true && !had?.enabled) {
       return reply.status(400).send({ error: "The AI Responder is turned on with Deploy, which checks the keys, the knowledge base and the test messages first.", reason: "use_deploy" });
     }
     // An account that is on and was set back to drafts goes back to answering on its own through Deploy too:
     // the key or the address for text alerts may have been removed while it only wrote drafts.
-    if (patch.mode === "autopilot" && had?.enabled && had.mode !== "autopilot") {
+    if (gated && patch.mode === "autopilot" && had?.enabled && had.mode !== "autopilot") {
       return reply.status(400).send({ error: "Answering on its own is turned on with Deploy, which checks the keys, the live sources and the knowledge base first.", reason: "use_deploy" });
     }
     // Messenger, TikTok and Zernio Instagram get a DM row the first time anything hangs off them.
@@ -509,6 +691,8 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
     const userId = await actingUserId(request);
     const data = {
       ...patch,
+      // Turned on now (TT1): TikTok answers only messages after this, never the history. Instagram gets its stamp from Deploy.
+      ...(patch.enabled === true && !current.enabled ? { enabledAt: new Date() } : {}),
       ...(patch.links ? { links: patch.links as unknown as Prisma.InputJsonValue } : {}),
       ...(patch.lessons ? { lessons: patch.lessons as unknown as Prisma.InputJsonValue } : {}),
       updatedById: userId,
@@ -576,6 +760,8 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
         knowledge,
         write: writer,
         needsDisclosure: () => true,
+        // As the worker says it (C9): a no-reply label silences a native Instagram chat only.
+        native: isNative(s),
         fetchImpl: sourceFetch,
       });
       const sources = r.sources.length ? r.sources.map((x) => ({ kind: x.kind, label: x.label, ok: x.ok })) : undefined;
@@ -597,7 +783,7 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
       const d = r.decision;
       return { action: d.action, label: d.label, handoff: d.handoff, asked: d.asked, bubbles: d.bubbles, reason: d.reason, note: d.note, rule: r.rule, sources, source: used[0]?.name ?? null, used };
     } catch (e) {
-      return reply.status(502).send({ error: `The AI could not answer: ${safeError(e, brand)}` });
+      return reply.status(502).send({ error: modelError(e, request.log).text });
     }
   });
 
@@ -649,11 +835,12 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
   // -------------------------------------------------------------------------
 
   /**
-   * Deploy: the one place the AI is turned on. Every check is made here, on
-   * the server, whatever the screen showed. The test messages and the old-bot
-   * tick are for a first launch: an account Deploy itself turned on before
-   * (it left its mark, deployedKey) is switched back on with the key, source,
-   * alert, Instagram and knowledge checks only.
+   * Deploy: the one place an Instagram account is turned on. Every check is
+   * made here, on the server, whatever the screen showed. The address for
+   * text alerts is tried, not only looked for (tryAlert). The test messages
+   * and the old-bot tick are for a first launch: an account Deploy itself
+   * turned on before (it left its mark, deployedKey) is switched back on with
+   * the key, source, alert, Instagram and knowledge checks only.
    */
   app.post<{ Params: { id: string } }>("/clients/:id/dm/ai/deploy", async (request, reply) => {
     const body = deploySchema.parse(request.body ?? {});
@@ -695,16 +882,23 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
     const marks = await Promise.all(chosen.map((s) => prisma.appSetting.findUnique({ where: { agencyId_key: { agencyId, key: deployedKey(s.dmAccount!.id) } }, select: { id: true } })));
     if (marks.some((m) => !m)) {
       const t = await lastTests(agencyId, client.id);
-      if (!t || !t.total) return refuse("tests_not_passed", "Run the test messages first. Every one has to pass before the AI goes live.");
+      // A run of another list of tests (an older build's) is not a run of these.
+      if (!t || t.total !== DM_AI_TESTS.length) return refuse("tests_not_passed", "Run the test messages first. Every one has to pass before the AI goes live.");
       if (t.passed !== t.total) return refuse("tests_not_passed", `${t.total - t.passed} of ${t.total} test messages did not pass. Fix what they show, run them again, then deploy.`);
       if (!(Date.now() - Date.parse(t.at) < DAY)) return refuse("tests_not_passed", "The last run of the test messages is over a day old. Run them again, then deploy.");
       if (!body.botOff) return refuse("bot_still_on", "Switch the old keyword bot off first, then tick the box. Two bots would answer the same chat.");
     }
+    // A saved address is not a working one: the key may lack the permission, or the link may be wrong. Tried last,
+    // when everything else is in place, so the website is asked once for a launch. No text is sent.
+    const alertWhy = await tryAlert(brand, alertAccount(chosen[0]!), request.log);
+    if (alertWhy) return refuse("needs_alert", alertWhy);
     const userId = await actingUserId(request);
     const at = new Date();
     for (const s of chosen) {
-      // Any hour: Deploy clears the quiet hours. enabledAt moves only when the account was off.
-      const data = { enabled: true, mode: "autopilot", quietStartHour: null, quietEndHour: null, updatedById: userId, ...(rowOf(s)?.enabled ? {} : { enabledAt: at }) };
+      // Any hour: Deploy clears the quiet hours. The owner's own reply pauses the AI in that chat for the default
+      // hours: no screen shows those two, so an old row's values would stand unseen. enabledAt moves only when the account was off.
+      const { pauseOnTeamReply, resumeAfterHours } = DM_AI_DEFAULTS;
+      const data = { enabled: true, mode: "autopilot", quietStartHour: null, quietEndHour: null, pauseOnTeamReply, resumeAfterHours, updatedById: userId, ...(rowOf(s)?.enabled ? {} : { enabledAt: at }) };
       await prisma.dmAiSettings.upsert({ where: { dmAccountId: s.dmAccount!.id }, create: { dmAccountId: s.dmAccount!.id, ...data }, update: data });
       const key = deployedKey(s.dmAccount!.id);
       await prisma.appSetting.upsert({ where: { agencyId_key: { agencyId, key } }, create: { agencyId, key, value: { at: at.toISOString() } }, update: {} });
@@ -718,8 +912,12 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
   /**
    * The 24 launch tests, against the real model on the brand's own key,
    * through the same steps as a real chat (core dmAiTurn) with the brand's
-   * live sources and knowledge base. Nothing is sent to anyone. The result is
-   * kept for Deploy, which needs every test passed inside the last 24 hours.
+   * live sources and knowledge base, and with the brand's own choice about the
+   * automated-assistant line: what is tested is what ships. Nothing is sent to
+   * anyone. The result is kept for Deploy, which needs every test passed
+   * inside the last 24 hours. A failed test says why in words; the grader's
+   * own sentence goes to the log. An error no later call can get past (the
+   * key, its limit, its billing) stops the run: the rest is not asked.
    */
   app.post<{ Params: { id: string } }>("/clients/:id/dm/ai/tests/run", async (request, reply) => {
     const client = await ownedClient(request.params.id, request.user.agencyId);
@@ -742,12 +940,16 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
       // ponytail: matched by that word in the handle, else the first and the last Instagram account. A field on the account if a second brand ever runs these.
       const accountOf = (t: DmAiTest) => ig.find((s) => s.handle.toLowerCase().includes(t.account)) ?? (t.account === "guy" ? ig[ig.length - 1]! : ig[0]!);
       const now = new Date();
-      const one = async (t: DmAiTest) => {
+      const brandName = name?.name ?? "this brand";
+      const line = dmAiDisclosureText(brandName, brand.discloseText);
+      type Result = { id: string; name: string; ok: boolean; why: string | null; bubbles: string[] };
+      const stop: { why: string | null } = { why: null };
+      const one = async (t: DmAiTest): Promise<Result> => {
         const s = accountOf(t);
         try {
           const r = await dmAiTurn({
             clientId: client.id,
-            brandName: name?.name ?? "this brand",
+            brandName,
             handle: s.handle,
             channel: "Instagram",
             settings: dmAiSettingsOf((rows.find((x) => x.dmAccountId === s.dmAccount?.id) ?? null) as unknown as Record<string, unknown> | null),
@@ -760,21 +962,31 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
             rules: true,
             knowledge,
             write: writer,
-            // The test reads the AI's own messages: the automated-assistant line is the brand's fixed text, not the model's.
-            needsDisclosure: () => false,
+            // The brand's own choice, not a forced off: a test chat counts as the start of a chat, as Try a test message
+            // does. So when the brand has the automated-assistant line on, it opens the reply here too, and is graded with it.
+            needsDisclosure: () => true,
+            // As the worker says it (C9): a no-reply label silences a native Instagram chat only.
+            native: isNative(s),
             fetchImpl: sourceFetch,
           });
-          if (r.step === "optout") return { id: t.id, name: t.name, ok: false, why: "It read the chat as a request to stop messaging", bubbles: [] };
-          const why = gradeDmAiTest(t, r.decision);
-          return { id: t.id, name: t.name, ok: !why, why, bubbles: r.decision.bubbles };
+          // A turn that stopped as an opt-out has no decision: the grader takes null, and passes the one case that expects it.
+          const d = r.step === "optout" ? null : r.decision;
+          const graded = gradeDmAiTest(t, d);
+          if (graded) request.log.info({ test: t.id, graded }, "dm ai: a launch test did not pass");
+          return { id: t.id, name: t.name, ok: !graded, why: graded && d ? dmAiTestWhy(t, d, graded, line) : graded, bubbles: d?.bubbles ?? [] };
         } catch (e) {
-          return { id: t.id, name: t.name, ok: false, why: `The AI could not answer: ${safeError(e, brand)}`, bubbles: [] };
+          const failed = modelError(e, request.log);
+          if (failed.stops) stop.why = failed.text;
+          return { id: t.id, name: t.name, ok: false, why: failed.text, bubbles: [] };
         }
       };
       // ponytail: 4 chats at a time inside the request, about a minute in all. A queue job if a run ever outgrows a request.
-      const results: Array<Awaited<ReturnType<typeof one>>> = [];
-      for (let i = 0; i < DM_AI_TESTS.length; i += 4) results.push(...(await Promise.all(DM_AI_TESTS.slice(i, i + 4).map(one))));
-      const out = { at: now.toISOString(), passed: results.filter((r) => r.ok).length, total: results.length, results };
+      const results: Result[] = [];
+      for (let i = 0; i < DM_AI_TESTS.length; i += 4) {
+        const batch = DM_AI_TESTS.slice(i, i + 4);
+        results.push(...(stop.why ? batch.map((t) => ({ id: t.id, name: t.name, ok: false, why: stop.why, bubbles: [] })) : await Promise.all(batch.map(one))));
+      }
+      const out = { at: now.toISOString(), passed: results.filter((r) => r.ok).length, total: results.length, stopped: stop.why, results };
       const agencyId = request.user.agencyId;
       await prisma.appSetting.upsert({ where: { agencyId_key: { agencyId, key: testsKey(client.id) } }, create: { agencyId, key: testsKey(client.id), value: out }, update: { value: out } });
       return out;
@@ -853,7 +1065,7 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
     const sourceUrl = fixUrl(d.id);
     const fix = body.rating === "down" ? body.correction! : null;
     // A correction is sent to customers in the AI's words, so it never names the agency, its people or the software.
-    if (fix && (DM_AI_NAMES_RE.test(fix) || /\bmadison\b/i.test(fix))) {
+    if (fix && DM_AI_NAMES_RE.test(fix)) {
       return reply.status(400).send({ error: "A correction cannot name the agency, its people or the software behind the replies.", reason: "names_agency" });
     }
     await prisma.dmAiDraft.update({ where: { id: d.id }, data: { rating: body.rating } });
@@ -888,9 +1100,14 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
 
   const kbSelect = { id: true, name: true, kind: true, status: true, note: true, fetchedAt: true, sourceUrl: true, storageKey: true, _count: { select: { pages: true } } } satisfies Prisma.KnowledgeFileSelect;
   type KbRow = Prisma.KnowledgeFileGetPayload<{ select: typeof kbSelect }>;
-  /** One source as the screen lists it. Never its text: that is for the model, not for the list. */
+  /**
+   * One source as the screen lists it. Never its text: that is for the model,
+   * not for the list. removable false: Remove would not really take it away
+   * (KB_KEPT), and removableWhy says why.
+   */
   const sourceView = (r: KbRow) => {
     const link = /^https?:\/\//i.test(r.sourceUrl ?? "") ? r.sourceUrl!.replace(/^https?:\/\//i, "").replace(/\/$/, "") : null;
+    const kept = KB_KEPT[r.kind];
     return {
       id: r.id,
       group: KB_GROUP[r.kind] ?? "Files",
@@ -900,6 +1117,8 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
       status: r.status === "processing" ? "reading" : r.status,
       note: r.note,
       fetchedAt: r.fetchedAt?.toISOString() ?? null,
+      removable: !kept,
+      ...(kept ? { removableWhy: kept } : {}),
       ...(r.kind === "site" ? { pages: r._count.pages } : {}),
     };
   };
@@ -922,38 +1141,48 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
   });
 
   /**
-   * Dropped files: 1 to 10 a call, 25 MB each, only the types in
-   * KB_FILE_KINDS. Each becomes a row the worker reads (the "knowledge"
-   * queue). One refused file refuses the call, and nothing of it is kept.
+   * Dropped files: 1 to 10 a call, 25 MB each. What a file is comes from its
+   * bytes (kbFileOf), never from its name. Each stored file becomes a row the
+   * worker reads (the "knowledge" queue). A file the AI cannot read is refused
+   * on its own and the rest of the drop is stored: the answer says which
+   * (refused). Too many files, or one over the size cap, refuses the whole
+   * call, and nothing of it is kept.
    */
   app.post<{ Params: { id: string } }>("/clients/:id/dm/ai/knowledge/files", async (request, reply) => {
     const client = await ownedClient(request.params.id, request.user.agencyId);
     if (!client) return reply.status(404).send({ error: "client not found" });
     if (!request.isMultipart()) return reply.status(400).send({ error: "no file uploaded" });
+    const dir = path.join(env.STORAGE_DIR, client.id, "knowledge");
     const made: Array<{ id: string; storageKey: string }> = [];
+    const refused: Array<{ name: string; error: string }> = [];
     let problem: { status: number; error: string } | null = null;
+    // The file being taken in, under a name of our own until its bytes say what it is.
+    let drop: string | null = null;
     try {
+      await fs.mkdir(dir, { recursive: true });
       for await (const part of request.files({ limits: { fileSize: KB_FILE_MAX + 1, files: KB_FILES_MAX } })) {
-        const ext = path.extname(part.filename ?? "").toLowerCase();
-        const kind = KB_FILE_KINDS[ext];
-        if (!kind) {
-          part.file.resume();
-          problem = { status: 400, error: "The knowledge base takes PDF, text, CSV, JSON, Markdown, HTML, PNG and JPG files." };
-          break;
-        }
         // The name is shown, and stands over the file's text in front of the model: one plain line, no path.
-        const name = (path.basename(part.filename ?? "").replace(/[\u0000-\u001f"\\/<>]/g, "").trim() || `file${ext}`).slice(0, 200);
-        const row = await prisma.knowledgeFile.create({ data: { clientId: client.id, name, kind, storageKey: "pending", status: "processing", scope: KB_SCOPE } });
-        // Stored under the row's id: nothing of the name they sent is in the path.
-        const storageKey = `${client.id}/knowledge/${row.id}${ext}`;
-        made.push({ id: row.id, storageKey });
-        await fs.mkdir(path.join(env.STORAGE_DIR, client.id, "knowledge"), { recursive: true });
-        await pipeline(part.file, createWriteStream(path.join(env.STORAGE_DIR, storageKey)));
-        const { size } = await fs.stat(path.join(env.STORAGE_DIR, storageKey));
-        if (part.file.truncated || size > KB_FILE_MAX || !size) {
-          problem = size ? { status: 413, error: "Each file can be up to 25 MB." } : { status: 400, error: `${name} is empty.` };
+        const name = (path.basename(part.filename ?? "").replace(/[\u0000-\u001f"\\/<>]/g, "").trim() || "file").slice(0, 200);
+        drop = path.join(dir, `drop-${randomUUID()}`);
+        await pipeline(part.file, createWriteStream(drop));
+        const { size } = await fs.stat(drop);
+        if (part.file.truncated || size > KB_FILE_MAX) {
+          problem = { status: 413, error: "Each file can be up to 25 MB." };
           break;
         }
+        const is = size ? await kbFileOf(drop) : null;
+        if (!is) {
+          refused.push({ name, error: size ? KB_UNREADABLE : "This file is empty." });
+          await fs.rm(drop, { force: true });
+          drop = null;
+          continue;
+        }
+        const row = await prisma.knowledgeFile.create({ data: { clientId: client.id, name, kind: is.kind, storageKey: "pending", status: "processing", scope: KB_SCOPE } });
+        // Stored under the row's id, with the ending its bytes gave it: nothing of the name they sent is in the path.
+        const storageKey = `${client.id}/knowledge/${row.id}${is.ext}`;
+        made.push({ id: row.id, storageKey });
+        await fs.rename(drop, path.join(env.STORAGE_DIR, storageKey));
+        drop = null;
         await prisma.knowledgeFile.update({ where: { id: row.id }, data: { storageKey } });
       }
     } catch (err) {
@@ -966,7 +1195,8 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
           ? { status: 413, error: "Each file can be up to 25 MB." }
           : { status: 500, error: "Something went wrong saving those files. Try again." };
     }
-    if (!problem && !made.length) problem = { status: 400, error: "no file uploaded" };
+    if (drop) await fs.rm(drop, { force: true });
+    if (!problem && !made.length && !refused.length) problem = { status: 400, error: "no file uploaded" };
     if (problem) {
       // Nothing half-made stays: a row on "Reading" with no job behind it would never move.
       for (const m of made) {
@@ -975,9 +1205,14 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
       }
       return reply.status(problem.status).send({ error: problem.error });
     }
+    // Every file was refused: nothing was stored, and the answer still says why for each.
+    if (!made.length) {
+      const error = refused.every((r) => r.error === refused[0]!.error) ? refused[0]!.error : "None of these files could be added. The AI reads PDF, PNG, JPG and text files.";
+      return reply.status(400).send({ error, files: [], refused });
+    }
     for (const m of made) await knowledgeQueue.enqueue("knowledge", { knowledgeFileId: m.id });
     const rows = await prisma.knowledgeFile.findMany({ where: { id: { in: made.map((m) => m.id) } }, select: kbSelect, orderBy: [{ createdAt: "asc" }, { id: "asc" }] });
-    return reply.status(201).send({ files: rows.map(sourceView) });
+    return reply.status(201).send({ files: rows.map(sourceView), refused });
   });
 
   /**
@@ -1030,10 +1265,16 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
     return { source: sourceView(await prisma.knowledgeFile.update({ where: { id: row.id }, data: { status: "ready" }, select: kbSelect })) };
   });
 
-  /** Remove: the row, the pages read through it (the database removes them with it) and its stored file. A removed correction is forgotten. */
+  /**
+   * Remove: the row, the pages read through it (the database removes them
+   * with it) and its stored file. A removed correction is forgotten. A row
+   * that would come back, or could not be added back (KB_KEPT), is refused
+   * with the sentence the list already shows for it.
+   */
   app.delete<{ Params: { id: string; fileId: string } }>("/clients/:id/dm/ai/knowledge/:fileId", async (request, reply) => {
     const row = await ownedSource(request.params.fileId, request.params.id, request.user.agencyId);
     if (!row) return reply.status(404).send({ error: "source not found" });
+    if (KB_KEPT[row.kind]) return reply.status(400).send({ error: KB_KEPT[row.kind], reason: "not_removable" });
     await prisma.knowledgeFile.delete({ where: { id: row.id } });
     const file = storedFile(request.params.id, row);
     if (file) await fs.rm(file, { force: true });

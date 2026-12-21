@@ -844,17 +844,14 @@ export function numbersGuard(bubble: string, allowed: ReadonlySet<string>, price
   return null;
 }
 
-// ponytail: a date written 12/24 reads as a split too, and that chat goes to a person. Narrow it if the tests show misses.
-const FIGURE = String.raw`(?!24\s?\/\s?7\b)\b\d+\s?\/\s?\d+`;
 const MONEY_RE = /[$%\d]|\b(?:split|percent|por ciento|dollars?|bucks|grand)\b/i;
 // A percent the website states with its own word after it (a promo code's "15% off", the card fee) is not a split.
 const PCT_OK = String.raw`(?!\s*(?:off|(?:card |tarjeta )?fee|discount|de descuento|descuento)\b)`;
-const SPLIT_RE = new RegExp(String.raw`(?:%|\bpercent\b|\bpor ciento\b)${PCT_OK}|\bsplit\b|${FIGURE}(?!\d|\s*(?:days?|d[i\u00ED]as?)\b)`, "i");
+const PCT_RE = new RegExp(String.raw`(?:%|\bpercent\b|\bpor ciento\b)${PCT_OK}`, "i");
 const PHONE_SHAPE = /\(?\b\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}\b/g;
-/** Two small numbers close together that add up to 100 are a split however they are joined: 70-30, 60:40, "keep 70 and we keep 30". */
-// ponytail: "50 a day and 50 deposit" with no $ adds up to 100 too, and that business chat goes to a person. Narrow it if the tests show misses.
-const splitPair = (bubble: string): boolean =>
-  [...bubble.matchAll(/(?<![\d.])(\d{1,2})(?=(?!\d)[^\d$.]{1,15}(\d{1,2})(?![\d.]))/g)].some((m) => Number(m[1]) + Number(m[2]) === 100);
+/** Two small numbers close together that add up to 100, however they are joined: "keep 70 and we keep 30", "50 to 50". With `uneven`, 50 and 50 do not count. */
+const splitPair = (bubble: string, uneven = false): boolean =>
+  [...bubble.matchAll(/(?<![\d.])(\d{1,2})(?=(?!\d)[^\d$.]{1,15}(\d{1,2})(?![\d.]))/g)].some((m) => Number(m[1]) + Number(m[2]) === 100 && !(uneven && m[1] === m[2]));
 /** "Card adds 7%" is the card fee, not a split: the percent is taken out of a bubble that names a card and no share. */
 const cardFee = (bubble: string): string =>
   /\bcards?\b|\btarjetas?\b/i.test(bubble) && !/\b(?:keeps?|owners?|split\w*|profits?|revenue|earn\w*|income)\b/i.test(bubble)
@@ -869,10 +866,9 @@ const QTY = String.raw`(?:\d[\d,.]*\s?k?\b|\b(?:${WORD_N}|hundred|thousand|milli
 const BIG = String.raw`(?:\d+(?:\.\d+)?\s?k\b|\b\d{1,3},\d{3}\b|\b(?:${WORD_N}|a|a few|several)\s(?:hundred|thousand|grand|million|mil)\b|\b${WORD_N}\sfigures\b)`;
 const EARN = String.raw`\b(?:(?<!\b(?:that|which)\s)makes?(?!\s(?:it|sure|sense)\b)|made|making|earns?|earned|earning|clears?|cleared|brings? in|brought in|gross(?:es|ed)?|nets?|netted|pulls? in|pulled in|generates?|generated|pays? out|paid out)\b`;
 const SHARE = String.raw`(?:half(?!\s?(?:off|a day|day|tank|an hour|hour|price|way)\b)|a third|two thirds|a quarter(?!\s(?:tank|mile)\b)|most of (?:it|the (?:money|revenue|profit|income|earnings|rental))|the majority|(?:\d{1,2}|\b${WORD_N}(?:[ -]${WORD_N})?)\s?(?:%|percent\b|por ciento\b)${PCT_OK})`;
+const WHOSE = "(?:owners?|profits?|revenue|earnings?|income)";
 const EARNINGS = [
-  // 70/30, 60:40, 50-50
-  /(?<![\d.\/-])(\d{1,2})\s?%?\s?[\/:-]\s?(\d{1,2})\s?%?(?![\d\/-])/g,
-  new RegExp(String.raw`\bsplit\w*\b[^.?!\n]*\b(?:owners?|profits?|revenue|earnings?|income|even|evenly|middle|half|fifty)\b|\b(?:owners?|profits?|revenue|earnings?|income)\b[^.?!\n]*\bsplit\w*\b`, "i"),
+  new RegExp(String.raw`\bsplit\w*\b[^.?!\n]*\b${WHOSE}\b|\b${WHOSE}\b[^.?!\n]*\bsplit\w*\b`, "i"),
   new RegExp(String.raw`\b(?:keep|take|get|take home|pocket|receive|earn|make)s?\b[^.?!\n]{0,24}?\b${SHARE}`, "i"),
   new RegExp(String.raw`\b(?:revenue|profits?|(?<!proof of )income|earnings?|payouts?|roi|cash ?flow|ganancias?|ingresos)\b[^.?!\n]{0,40}?${QTY}|${QTY}[^.?!\n]{0,40}?\b(?:revenue|profits?|(?<!proof of )income|earnings?|payouts?|roi|cash ?flow|ganancias?|ingresos)\b`, "i"),
   new RegExp(
@@ -880,10 +876,42 @@ const EARNINGS = [
     "i",
   ),
 ];
+// "We split it down the middle": a split of the money with no figure in it.
+const SPLIT_EVEN = /\bsplit\w*\b[^.?!\n]*\b(?:even|evenly|middle|half)\b/i;
+// 70/30, 60:40, 50-50
+const RATIO = /(?<![\d.\/-])(\d{1,2})\s?%?\s?[\/:-]\s?(\d{1,2})\s?%?(?![\d\/-])/g;
+const TENS = ["ten", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"];
+/** "fifty fifty" as "50 50" and "seventy-five" as "75": two shares in words read like two in digits. */
+const tensAsDigits = (b: string): string =>
+  b.replace(new RegExp(String.raw`\b(${TENS.join("|")})(?:[ -](five))?\b`, "gi"), (_m, t: string, five?: string) => String((TENS.indexOf(t.toLowerCase()) + 1) * 10 + (five ? 5 : 0)));
+// The words that say whose money two shares are: who gets it, or the money itself. In English and Spanish.
+const SHARE_WORD =
+  /\b(?:keeps?|split\w*|owners?|investors?|partners?|earn\w*|profits?|revenue|income|payouts?|percent|shares?|cut|due[n\u00F1]os?|propietarios?|inversionistas?|inversor(?:es)?|socios?|ganancias?|ingresos|divid\w+|repart\w+|por ciento)\b|%/i;
+// The words a bubble that is only the two shares may hold: "50/50", "We do 60:40", "Its a 50/50 deal", "Usually half and half".
+const ONLY_SHARES = /\b(?:its|it'?s|it is|is|thats|that'?s|we|do|a|an|the|to|and|n|deal|half|yea|yeah|yes|yep|like|about|around|usually|normally|typically|roughly|basically|probably|bro|man|lol|es|y)\b/gi;
+/**
+ * A revenue split: two shares that add up to 100 (70/30, 60:40, "keep 70 and
+ * we keep 30", fifty fifty, half and half) with a word in the same bubble that
+ * says whose money it is, or as all the bubble says ("50/50", "We do 60:40").
+ * An uneven ratio (70/30, 80-20) needs no word: nothing else in rental talk is
+ * written that way. A date (12/24) never adds up to 100, and odds ("its 50/50
+ * whether its back by then") name nobody's money.
+ */
+// ponytail: even shares among other words and with no share word ("Usually 50/50 on those cars") read as a figure of speech and pass, and so do two uneven numbers that are not written as a ratio ("70 for you 30 for us") outside a business chat. The prompt rule and the earnings launch test are the other half; read their question too if one gets through.
+const sharesOf100 = (bubble: string): boolean => {
+  const b = tensAsDigits(bubble);
+  const ratios = [...b.matchAll(RATIO)].filter((m) => Number(m[1]) + Number(m[2]) === 100);
+  if (ratios.some((m) => m[1] !== m[2])) return true;
+  const two = ratios.length > 0 || splitPair(b) || /\bhalf (?:and |n )?half\b/i.test(b);
+  return two && (SHARE_WORD.test(b) || !/\p{L}/u.test(b.replace(ONLY_SHARES, "")));
+};
+/** A payment on two cards is nobody's share of the money: a bubble that names more than one card and no revenue word. */
+const payTalk = (b: string): boolean =>
+  /\b(?:two|2|both|another|other|different|separate|each|dos|otra)\s(?:(?:credit|debit)\s)?(?:cards?|tarjetas?)\b/i.test(b) &&
+  !/\b(?:keeps?|owners?|investors?|partners?|profits?|revenue|earn\w*|income|payouts?|paid out)\b/i.test(b);
 const earnings = (bubble: string): boolean => {
   const b = cardFee(bubble).replace(LINK_RE, "").replace(PHONE_SHAPE, "");
-  const [pair, ...rest] = EARNINGS;
-  return [...b.matchAll(pair!)].some((m) => Number(m[1]) + Number(m[2]) === 100) || rest.some((re) => re.test(b)) || (/\b(?:keeps?|split\w*|owners?|percent|share|cut)\b|%/i.test(b) && splitPair(b));
+  return EARNINGS.some((re) => re.test(b)) || (!payTalk(b) && (SPLIT_EVEN.test(b) || sharesOf100(b)));
 };
 /**
  * A bubble this chat must not get. Every chat, whatever its label (a locked
@@ -891,14 +919,16 @@ const earnings = (bubble: string): boolean => {
  * digits or in words. Investor and ebook chats: also any digit (their own
  * links and a phone number aside: numbersGuard checks that one), any $ or %,
  * and the words split, percent, dollars, bucks and grand. Business chats:
- * also the split check (a percent, "split", N/N that is not a price for a
- * number of days, or two numbers that add up to 100).
+ * also a percent that is not the website's own (a promo code's, the card fee)
+ * and two uneven numbers that add up to 100 ("you get 70 we get 30").
+ * A date, a payment on two cards and a figure of speech are none of these.
  */
+// ponytail: "75 to Boca, 25 more to Jupiter" adds up to 100 too, and that business chat goes to a person. Narrow it if the tests show misses.
 export const moneyGuard = (label: DmAiLabel | null, bubble: string): boolean =>
   earnings(bubble) ||
   (label === "investor" || label === "ebook"
     ? MONEY_RE.test(bubble.replace(LINK_RE, "").replace(PHONE_SHAPE, ""))
-    : label === "business" && (SPLIT_RE.test(cardFee(bubble)) || splitPair(cardFee(bubble))));
+    : label === "business" && (PCT_RE.test(cardFee(bubble)) || splitPair(cardFee(bubble), true)));
 
 // "Are you a bot?" gets an honest answer. These are the words of a reply that says otherwise.
 const BOT_WORDS = String.raw`(?:bots?|robots?|chat ?bots?|ai|a\.i\.|automated|automation|machine|computer|program|assistant)`;

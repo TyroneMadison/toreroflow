@@ -9,7 +9,9 @@
 // deep, no query strings, 250 ms between pages. Then the rows: a second read
 // updates and never duplicates, text that did not change only moves
 // fetchedAt, pages that are gone are dropped only by a read that worked (C28),
-// a live page is never stored, video transcripts, and the daily job.
+// a live page is never stored (the FAQ and the articles are: only the sources
+// whose facts are live keep their pages out), a read that is refused says the
+// real reason, video transcripts, and the daily job.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -207,9 +209,53 @@ for (const c of calls) {
 // A live source that cannot be read: the live pages cannot be told from the rest, so nothing is read.
 clearDmKnowledgeCache();
 web.set("https://cars.example/api/bot/fleet", () => new Response("down", { status: 503 }));
-const blind = await refused("https://cars.example/about?x=1", /live sources could not be read just now/, "the live sources are down");
+const blind = await refused("https://cars.example/about?x=1", /live sources could not be read just now \(Fleet and availability: HTTP 503\)/, "the live sources are down");
 assert.equal(fetched("/about"), 0);
 assert.equal(blind.status, "failed");
+// The note says the real reason, so the person knows what to fix: the website refused the saved key, or no key is saved yet.
+clearDmKnowledgeCache();
+web.set("https://cars.example/api/bot/fleet", () => new Response("no", { status: 401 }));
+const refusedKey = await refused("https://cars.example/about?x=2", /^The website refused the saved website key, .* Check it in Keys and live sources, then press Read now\.$/, "the website refused the key");
+clearDmKnowledgeCache();
+brand = { ...brand!, sourceKeyEnc: null };
+const noKey = await refused("https://cars.example/about?x=3", /^The website key is not saved yet, .* Save it in Keys and live sources, then press Read now\.$/, "no website key is saved");
+for (const r of [blind, refusedKey, noKey]) assert.ok(!r.note.includes(SOURCE_KEY) && !/Press Read now again/i.test(r.note));
+// Only the sources whose facts are live keep their pages out (the fleet's booking pages). The tolls source names
+// the FAQ and the articles source names the blog and each article: those are pages of the site like any other,
+// so they are read and stored.
+clearDmKnowledgeCache();
+const json = (x: unknown) => () => new Response(JSON.stringify(x), { headers: { "content-type": "application/json" } });
+brand = {
+  sources: [
+    { kind: "fleet", url: "https://cars.example/api/bot/fleet" },
+    { kind: "tolls", url: "https://cars.example/api/bot/tolls" },
+    { kind: "articles", url: "https://cars.example/api/bot/articles" },
+  ],
+  sourceHeader: "Authorization",
+  sourceKeyEnc: encryptSecret(SOURCE_KEY),
+};
+serve({
+  "https://cars.example/api/bot/fleet": json({ cars: [{ name: "Urus", url: "https://cars.example/fleet/urus" }] }),
+  "https://cars.example/api/bot/tolls": json({ tolls: "Tolls are billed after the trip.", faqUrl: "https://cars.example/faq" }),
+  "https://cars.example/api/bot/articles": json({ url: "https://cars.example/blog", articles: [{ title: "Five drives", url: "https://cars.example/blog/five-drives" }] }),
+  "https://cars.example/faq": "<h1>FAQ</h1><p>Drivers must be 21 or older.</p>",
+  "https://cars.example/blog": "<h1>Blog</h1><p>Stories from the road.</p>",
+  "https://cars.example/blog/five-drives": "<h1>Five drives</h1><p>A1A at sunrise.</p>",
+});
+for (const u of ["https://cars.example/faq", "https://cars.example/blog", "https://cars.example/blog/five-drives"]) {
+  const stored = await page(u);
+  assert.deepEqual([stored.status, stored.note, !!stored.extractedText], ["ready", null, true], `${u} is read and stored`);
+}
+const urus = kb.find((r) => r.sourceUrl === "https://cars.example/fleet/urus")!;
+await readSource(urus.id);
+assert.deepEqual([urus.status, urus.extractedText], ["failed", ""], "a car's live page still is not");
+assert.match(urus.note, /read live each time the AI answers/);
+// A source that is not live and cannot be read stops nothing: only a live one can hide a rate page.
+clearDmKnowledgeCache();
+web.set("https://cars.example/api/bot/articles", () => new Response("down", { status: 503 }));
+const blog = kb.find((r) => r.sourceUrl === "https://cars.example/blog")!;
+await readSource(blog.id);
+assert.deepEqual([blog.status, blog.note], ["ready", null]);
 clearDmKnowledgeCache();
 brand = null;
 kb.length = 0;
@@ -571,6 +617,23 @@ clock = start;
 assert.equal(reads, 1);
 assert.equal(fetched("/p/2"), 0, "nothing is read after the time is up");
 assert.deepEqual([pagesOf(bigSite.id).length, writes.filter((w) => w.op === "delete").length, bigSite.status], [150, 0, "ready"]);
+
+// A hostile llms.txt cannot make the read slow: its links are found in one pass (a link is 500 characters at most),
+// and only its first 200 000 characters are read.
+web.clear();
+serve({
+  "https://slow.example/": "<p>Front page.</p>",
+  "https://slow.example/llms.txt": () => text(`- [About](/about)\n${"](".repeat(60_000)}\n${"x".repeat(80_000)}\n- [Late](/late)\n`),
+  "https://slow.example/about": "<p>About us.</p>",
+  "https://slow.example/late": "<p>LATE-PAGE</p>",
+});
+const slowSite = add({ kind: "site", sourceUrl: "https://slow.example/" });
+reset();
+const began = Date.now();
+await readSource(slowSite.id);
+assert.ok(Date.now() - began < 1500, `120 000 characters of "](" are read in one pass (${Date.now() - began} ms)`);
+assert.deepEqual(pagesOf(slowSite.id).map((r) => r.sourceUrl).sort(), ["https://slow.example", "https://slow.example/about"]);
+assert.equal(fetched("/late"), 0, "what stands past 200 000 characters is not read");
 
 // A sitemap index: 5 of its sitemaps are read, and only this site's.
 web.clear();

@@ -15,6 +15,7 @@ import {
   type DmAiSettingsPatch,
   type DmAiSource,
 } from "@toreroflow/core";
+import { startInstagramConnect } from "../DmConnect";
 import Pf from "../Pf";
 import { useToast } from "../Toasts";
 import { api, ApiError, type ClientSummary } from "../../lib/api";
@@ -24,7 +25,25 @@ import { usePhoneBar } from "../../lib/phoneBar";
 import { PF_ID } from "../../lib/platforms";
 import { aiSetupPath, linkProps, navigatePath, pathLinkProps, setQuery, useRoute } from "../../lib/routes";
 import { channelName, tone, who } from "../../lib/inbox";
-import { deployRefusal, FOLLOW_SHORT, FOLLOW_TEXT, linkRows, NEEDS_SETUP, neverSummary, noRoute, plural, queueNote, REPLY_WAIT_TEXT, responderBand, sourcesSummary, waitText } from "../../lib/aiMetrics";
+import {
+  deployRefusal,
+  FOLLOW_SHORT,
+  FOLLOW_TEXT,
+  linkRows,
+  NEEDS_SETUP,
+  neverSummary,
+  noRoute,
+  plural,
+  queueNote,
+  REPLY_METER,
+  REPLY_WAIT_TEXT,
+  responderBand,
+  saidBy,
+  sourcesSummary,
+  switchNote,
+  switchPath,
+  waitText,
+} from "../../lib/aiMetrics";
 import { aiResponder, refusalOf, refusalText, type ResponderAccount, type ResponderOverview, type ResponderQueueRow, type SourceCheck, type TestResult } from "../../lib/aiResponder";
 import { useAppState } from "../../state/AppState";
 import { CouldNotLoad, Dialog, I, Skeleton, Switch } from "../automations/parts";
@@ -36,12 +55,13 @@ import "./areas.css";
 /**
  * Workflows > AI Responder, the Home (mockups Home and PhoneHome). One band
  * with a pill switch per account (On in green, Off in red, the word written
- * out), today's four numbers and the Claude key's month, How it answers, the
- * knowledge base, Needs you (chats it handed off or nobody answered) and Sent
- * by AI. OFF until someone deploys: switching an account on goes through the
- * deploy route, which checks the keys, the sources and the connection again
- * and says why when it refuses. Switching off is a plain save. Viewers read
- * only.
+ * out), today's four numbers and what the replies cost this month, How it
+ * answers, the knowledge base, Needs you (chats it handed off or nobody
+ * answered) and Sent by AI. OFF until someone deploys: switching an Instagram
+ * account on goes through the deploy route, which checks the keys, the
+ * sources and the connection again and says why when it refuses. Messenger
+ * and TikTok are switched by a plain save, as before the Responder, and so
+ * is every switch off. Viewers read only.
  */
 
 const RETRY_MS = 15_000;
@@ -60,6 +80,7 @@ export function AccountSwitch({
   account,
   on,
   note,
+  warn,
   busy,
   disabled,
   onChange,
@@ -69,6 +90,8 @@ export function AccountSwitch({
   on: boolean;
   /** A second line on the phone, the tooltip on desktop. */
   note?: string;
+  /** The note says what the account needs first, so the desktop band shows it too. */
+  warn?: boolean;
   busy?: boolean;
   disabled?: boolean;
   onChange(on: boolean): void;
@@ -76,7 +99,7 @@ export function AccountSwitch({
 }) {
   const name = acctLabel(account);
   return (
-    <button type="button" role="switch" aria-checked={on} aria-busy={busy || undefined} aria-label={`AI Responder on ${name}`} title={note} className={`wa-atog wa-sw ${on ? "on" : "off"}`} disabled={disabled || busy} onClick={() => onChange(!on)} data-testid={testId}>
+    <button type="button" role="switch" aria-checked={on} aria-busy={busy || undefined} aria-label={`AI Responder on ${name}`} title={note} className={`wa-atog wa-sw ${on ? "on" : "off"}${warn ? " warn" : ""}`} disabled={disabled || busy} onClick={() => onChange(!on)} data-testid={testId}>
       <Pf p={PF_ID[account.platform]} size="sm" />
       <span className="h">
         {name}
@@ -123,24 +146,33 @@ export default function AiReplies({ client, onOpenThread }: { client: ClientSumm
     return () => window.clearInterval(t);
   }, [load, data]);
 
-  // It answers on Instagram. Any other account shows only while it is still on, so it can be switched off.
-  const accounts = (data?.accounts ?? []).filter((a) => a.platform === "instagram" || a.settings.enabled);
-  // The account the Edit sheet and the test use: the one picked, else the first that is on.
-  const acct = accounts.find((a) => a.accountId === acctId) ?? accounts.find((a) => a.settings.enabled) ?? accounts[0] ?? null;
+  // Every inbox account has a switch: Instagram is deployed, Messenger and TikTok are switched as before the Responder.
+  const accounts = data?.accounts ?? [];
+  // Sent by AI lists what went out on its own: Instagram, and any other account while it is on.
+  const sending = accounts.filter((a) => a.platform === "instagram" || a.settings.enabled);
+  // The account the Edit sheet and the test use: the one picked, else the first that is on, else an Instagram one.
+  const acct = accounts.find((a) => a.accountId === acctId) ?? accounts.find((a) => a.settings.enabled) ?? accounts.find((a) => a.platform === "instagram") ?? accounts[0] ?? null;
   const band = responderBand(accounts, data?.killedAt ?? null);
   const anyOn = accounts.some((a) => a.settings.enabled);
 
-  // On goes through the deploy route and nowhere else (it keeps the key, source, alert and connection checks). Off is a plain save.
+  // switchPath picks the way. Instagram on goes through the deploy route and nowhere else (it keeps the key, source,
+  // alert and connection checks). Messenger and TikTok on, and every off, are a plain save.
   const toggle = async (a: ResponderAccount, on: boolean) => {
     const name = acctLabel(a);
+    const path = switchPath(a, on);
+    if (path === "connect") {
+      // Deploy would refuse it: say what is missing here, with the way to fix it.
+      return toast.error(`${name} is not connected through Instagram yet, so the AI cannot answer there.`, { label: "Connect Instagram", run: () => void startInstagramConnect(a.accountId, toast) });
+    }
     setBusyId(a.accountId);
     try {
-      if (on) {
+      if (path === "deploy") {
         await aiResponder.deploy(client.id, { accountIds: [a.accountId], botOff: false });
         toast.success(`AI Responder is on for ${name}. It answers new DMs and story replies on its own.`);
       } else {
-        await api.put(`/clients/${client.id}/dm/ai/${a.accountId}`, { enabled: false } satisfies DmAiSettingsPatch);
-        toast.success(`AI Responder is off for ${name}. Chats there wait for a person.`);
+        const r = await api.put<{ account?: ResponderAccount }>(`/clients/${client.id}/dm/ai/${a.accountId}`, { enabled: on } satisfies DmAiSettingsPatch);
+        const auto = (r?.account ?? a).settings.mode === "autopilot";
+        toast.success(on ? `AI Responder is on for ${name}: ${auto ? "it answers on its own" : "it writes drafts, a person sends them"}.` : `AI Responder is off for ${name}. Chats there wait for a person.`);
       }
       await load();
     } catch (e) {
@@ -213,7 +245,7 @@ export default function AiReplies({ client, onOpenThread }: { client: ClientSumm
         {page === "knowledge" ? (
           <AiKnowledge key={client.id} client={client} accounts={data ? accounts : null} viewer={viewer} onChanged={() => void load()} />
         ) : (
-          <AiSent key={client.id} client={client} accounts={accounts} needs={data?.counts.all} viewer={viewer} onOpenThread={onOpenThread} />
+          <AiSent key={client.id} client={client} accounts={sending} needs={data?.counts.all} viewer={viewer} onOpenThread={onOpenThread} />
         )}
       </div>
     );
@@ -276,23 +308,27 @@ export default function AiReplies({ client, onOpenThread }: { client: ClientSumm
       key={a.accountId}
       account={a}
       on={a.settings.enabled}
-      note={a.settings.enabled ? `${a.sentToday} of ${a.settings.dailyCap} replies today` : "Off. Chats wait for a person"}
+      note={switchNote(a)}
+      // An Instagram account that is off and not connected through Instagram: the band says so, not only the tooltip.
+      warn={!a.settings.enabled && switchPath(a, true) === "connect"}
       busy={busyId === a.accountId}
       disabled={viewer || (busyId !== null && busyId !== a.accountId)}
       onChange={(v) => void toggle(a, v)}
     />
   ));
+  // What the replies and drafts cost this month. Test messages run on the same key and are not in it.
   const keyMeter = (
     <>
-      <div className="k">Claude key</div>
+      <div className="k">{REPLY_METER.label}</div>
       <div className="v">
-        {centsText(spent)} <small>{budget ? `of ${centsText(budget).replace(/\.00$/, "")} this month` : "this month"}</small>
+        {centsText(spent)} {budget > 0 && <small>of {centsText(budget).replace(/\.00$/, "")}</small>}
       </div>
       {budget > 0 && (
-        <div className="au-prog" role="meter" aria-label="Claude key spend this month" aria-valuemin={0} aria-valuemax={budget / 100} aria-valuenow={Math.min(spent, budget) / 100} aria-valuetext={`${centsText(spent)} of ${centsText(budget)}`}>
+        <div className="au-prog" role="meter" aria-label={REPLY_METER.aria} aria-valuemin={0} aria-valuemax={budget / 100} aria-valuenow={Math.min(spent, budget) / 100} aria-valuetext={`${centsText(spent)} of ${centsText(budget)}`}>
           <i style={{ width: `${Math.min(100, (spent / budget) * 100)}%` }} />
         </div>
       )}
+      <div className="k">{REPLY_METER.note}</div>
     </>
   );
   // The line under a Needs you row: which account, and what already went out.
@@ -781,11 +817,15 @@ export function AnswersDialog({
   const [links, setLinks] = useState<DmAiLink[]>(account.settings.links);
   // Text while it is typed, so the field can be emptied on the way to a new number.
   const [cap, setCap] = useState(String(account.settings.dailyCap));
+  // Messenger and TikTok only: drafts for a person to send, or sent on its own where the account can. Instagram gets this from Deploy.
+  const wasAuto = account.settings.mode === "autopilot";
+  const [auto, setAuto] = useState(wasAuto);
   // Another account picked: its own voice, links and cap. Not on every refresh, which would wipe what is being typed.
   useEffect(() => {
     setVoice(account.settings.instructions);
     setLinks(account.settings.links);
     setCap(String(account.settings.dailyCap));
+    setAuto(wasAuto);
   }, [account.accountId]); // eslint-disable-line react-hooks/exhaustive-deps
   const setLink = (i: number, patch: Partial<DmAiLink>) => setLinks(links.map((x, k) => (k === i ? { ...x, ...patch } : x)));
   const [disclose, setDisclose] = useState(brand?.disclose ?? false);
@@ -802,6 +842,7 @@ export function AnswersDialog({
       ...(voice !== account.settings.instructions ? { instructions: voice } : {}),
       ...(JSON.stringify(clean) !== JSON.stringify(account.settings.links.map((l) => ({ label: l.label, url: l.url }))) ? { links: clean } : {}),
       ...(most !== account.settings.dailyCap ? { dailyCap: most } : {}),
+      ...(account.platform !== "instagram" && auto !== wasAuto ? { mode: auto ? "autopilot" : "drafts" } : {}),
     };
     setBusy(true);
     try {
@@ -891,6 +932,15 @@ export function AnswersDialog({
           `Past this many on ${name} in a day, replies stay drafts for a person to send. ${account.sentToday} sent in the last 24 hours.`,
         )}
         <div className={phone ? "mb-card list au-optlist" : "au-optlist"}>
+          {account.platform !== "instagram" && (
+            <div className="au-optrow">
+              <span className="lt">
+                <b>Send replies on its own</b>
+                <small>{account.canAutopilot ? "Off: it writes drafts, and a person sends each one" : `${name} cannot send on its own. It writes drafts, and a person sends each one`}</small>
+              </span>
+              <Switch on={auto && account.canAutopilot} label="Send replies on its own" disabled={viewer || !account.canAutopilot} onChange={setAuto} />
+            </div>
+          )}
           <div className="au-optrow">
             <span className="lt">
               <b>Open a chat with the assistant line</b>
@@ -1048,7 +1098,26 @@ const FIELD_NAMES: Record<string, string> = {
   anthropicKey: "Claude API key",
 };
 
-export function SourcesDialog({ phone, clientId, brandName, brand, viewer, onSaved, onClose }: { phone: boolean; clientId: string; brandName: string; brand: DmAiBrandView; viewer: boolean; onSaved(b: DmAiBrandView): void; onClose(): void }) {
+export function SourcesDialog({
+  phone,
+  clientId,
+  brandName,
+  brand,
+  viewer,
+  checked,
+  onSaved,
+  onClose,
+}: {
+  phone: boolean;
+  clientId: string;
+  brandName: string;
+  brand: DmAiBrandView;
+  viewer: boolean;
+  /** What a check just found (the setup's own read), so the sheet opens on why a row is red. */
+  checked?: SourceCheck[] | null;
+  onSaved(b: DmAiBrandView): void;
+  onClose(): void;
+}) {
   const toast = useToast();
   const [sources, setSources] = useState<DmAiSource[]>(brand.sources);
   const [header, setHeader] = useState(brand.sourceHeader);
@@ -1059,7 +1128,7 @@ export function SourcesDialog({ phone, clientId, brandName, brand, viewer, onSav
   const [claudeKey, setClaudeKey] = useState<string | null | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState(false);
-  const [checks, setChecks] = useState<SourceCheck[] | null>(null);
+  const [checks, setChecks] = useState<SourceCheck[] | null>(checked ?? null);
   const field = fieldOf(phone);
   const setSource = (i: number, patch: Partial<DmAiSource>) => setSources(sources.map((x, k) => (k === i ? { ...x, ...patch } : x)));
   const keyPatch = (v: string | null | undefined) => (v === null ? null : v?.trim() || undefined);
@@ -1205,11 +1274,14 @@ export function SourcesDialog({ phone, clientId, brandName, brand, viewer, onSav
               <I name="i-refresh" />
               {checking ? "Checking..." : "Check sources"}
             </button>
-            <span className="au-help">Reads the saved sources now. Save first to check new ones.</span>
+            <span className="au-help">Reads the saved sources now and tries the address for text alerts. No text is sent. Save first to check new ones.</span>
             {checks?.map((r, i) => (
               <p key={i} className={`wa-okline ${r.ok ? "ok" : "bad"}`}>
                 <I name={r.ok ? "i-check-circle" : "i-alert"} />
-                {r.label}: {r.ok ? (r.count === null ? "OK" : `OK, ${r.count} ${r.count === 1 ? "item" : "items"}`) : r.error}
+                {/* Not good: the server's own reason, for a source and for the address for text alerts alike. */}
+                <span>
+                  {r.label}: {r.ok ? (r.kind === "alert" ? "Tested. A handoff sends a text" : r.count === null ? "OK" : `OK, ${r.count} ${r.count === 1 ? "item" : "items"}`) : r.error || "It did not answer"}
+                </span>
               </p>
             ))}
           </div>
@@ -1233,7 +1305,10 @@ function TestDialog({ phone, clientId, account, accounts, onPick, onClose, toast
     try {
       setOut(await aiResponder.test(clientId, { accountId: account.accountId, text: text.trim() }));
     } catch (e) {
-      toast.fail("The AI could not answer", e);
+      // The server's sentence says what went wrong with the key or the model: it stands alone.
+      const said = saidBy(e);
+      if (said) toast.error(said);
+      else toast.fail("Could not ask the AI", e);
     } finally {
       setBusy(false);
     }

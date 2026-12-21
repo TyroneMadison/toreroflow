@@ -1647,7 +1647,8 @@ function Composer({
         >
           <I name="i-image" />
         </button>
-        {ai?.enabled && !ready && draft?.status !== "writing" && (
+        {/* On request, also while the AI is off for the account: the server writes a draft either way, and a person sends it. ai is missing only on a server without the AI. */}
+        {ai && !ready && draft?.status !== "writing" && (
           <button type="button" className="ibx-ib" aria-label="Draft with AI" title="Draft with AI" disabled={asking || busy} onClick={() => void askAi()} data-testid="dm-ai-ask">
             <I name="i-spark" />
           </button>

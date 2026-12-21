@@ -5,7 +5,7 @@ import { ApiError, type ClientSummary } from "../../lib/api";
 import { useIsPhone } from "../../lib/phone";
 import { usePageHead } from "../../lib/pageHead";
 import { PF_ID } from "../../lib/platforms";
-import { askLines, groupSources, kindTag, knowledgeLink, noRoute, plural, sourcePill } from "../../lib/aiMetrics";
+import { askLines, groupSources, keptWhy, kindTag, knowledgeLink, noRoute, plural, saidBy, sourcePill, uploadDone, uploadTally, type UploadTally } from "../../lib/aiMetrics";
 import { aiResponder, KNOWLEDGE_GROUPS, type KnowledgeSource, type ResponderAccount, type TestResult } from "../../lib/aiResponder";
 import { CouldNotLoad, Dialog, I, Skeleton, Switch } from "../automations/parts";
 import { LabelPill } from "./AiSent";
@@ -55,6 +55,8 @@ export default function AiKnowledge({
   const [link, setLink] = useState("");
   const [whole, setWhole] = useState(true);
   const [confirm, setConfirm] = useState<KnowledgeSource | null>(null);
+  /** The files of the last drop that were not added, each with the reason. */
+  const [refused, setRefused] = useState<UploadTally["refused"]>([]);
   const fileInput = useRef<HTMLInputElement>(null);
 
   const load = useCallback(async () => {
@@ -91,24 +93,39 @@ export default function AiKnowledge({
     await load();
     onChanged?.();
   };
+  // The server answers per file: what it stored, and each file it cannot read with the reason. One refused file
+  // never hides the ones added, and nothing is called added that was not.
   const addFiles = async (picked: FileList) => {
     const all = [...picked];
     const ok = all.filter((f) => f.size <= MAX_BYTES);
-    if (ok.length < all.length) toast.error(`${plural(all.length - ok.length, "file")} left out: each file can be up to 25 MB.`);
-    if (!ok.length) return;
+    // One file over 25 MB refuses its whole call on the server, so it stays out of the call and is listed with the rest.
+    let tally: UploadTally = { added: 0, refused: all.filter((f) => f.size > MAX_BYTES).map((f) => ({ name: f.name, error: "Each file can be up to 25 MB." })) };
     setBusy("files");
     try {
       // The route takes 10 files a call.
-      for (let i = 0; i < ok.length; i += MAX_FILES) await aiResponder.addFiles(client.id, ok.slice(i, i + MAX_FILES));
-      toast.success(`${plural(ok.length, "file")} added. The AI is reading ${ok.length === 1 ? "it" : "them"} now.`);
+      for (let i = 0; i < ok.length; i += MAX_FILES) {
+        let body: unknown;
+        try {
+          body = await aiResponder.addFiles(client.id, ok.slice(i, i + MAX_FILES));
+        } catch (e) {
+          // 400 with the per-file list: none of this call was stored, and each file has its reason. Anything else failed as a whole.
+          if (!(e instanceof ApiError) || e.status !== 400 || !uploadTally(tally, e.body)) throw e;
+          body = e.body;
+        }
+        tally = uploadTally(tally, body) ?? tally;
+      }
     } catch (e) {
-      if (e instanceof ApiError && e.status === 413) toast.error("That upload is too big. Each file can be up to 25 MB.");
+      if (e instanceof ApiError && e.status === 413) toast.error("That upload is too big. Add up to 10 files at a time, 25 MB each.");
       else if (noRoute(e)) toast.error("This server cannot add files to the knowledge base yet.");
       else toast.fail("Could not add the files", e);
     } finally {
       setBusy(null);
-      void changed();
     }
+    setRefused(tally.refused);
+    const done = uploadDone(tally);
+    if (done) toast.success(done);
+    else if (tally.refused.length) toast.error(tally.refused.length === 1 ? `${tally.refused[0]!.name} was not added. ${tally.refused[0]!.error}` : `None of these ${tally.refused.length} files could be added. Each one says why below.`);
+    void changed();
   };
   const addLink = async () => {
     const url = knowledgeLink(link);
@@ -179,7 +196,7 @@ export default function AiKnowledge({
             <I name="i-upload" />
             {busy === "files" ? "Adding..." : "Add files"}
           </button>
-          <p className="wa-sum">PDF, text documents, CSV, PNG, JPEG and other files</p>
+          <p className="wa-sum">PDF, PNG, JPG and text files, up to 25 MB each</p>
         </div>
       ) : (
         <div
@@ -201,10 +218,25 @@ export default function AiKnowledge({
           </span>
           <span className="lt">
             <b>Drop files here</b>
-            <small>PDF, text documents, CSV, PNG, JPEG and other files. Up to 25 MB each.</small>
+            <small>PDF, PNG, JPG and text files. Up to 25 MB each.</small>
           </span>
           <button type="button" className="ibx-btn" disabled={busy === "files"} onClick={() => fileInput.current?.click()} data-testid="ai.knowledge.add">
             {busy === "files" ? "Adding..." : "Choose files"}
+          </button>
+        </div>
+      )}
+      {refused.length > 0 && (
+        <div className="wa-check" role="status" aria-label="Files that were not added" data-testid="ai.knowledge.refused">
+          {refused.map((r, i) => (
+            <p key={i} className="wa-okline bad">
+              <I name="i-alert" />
+              <span>
+                {r.name}: {r.error}
+              </span>
+            </p>
+          ))}
+          <button type="button" className={isPhone ? "mb-btn sm" : "au-lnk"} onClick={() => setRefused([])}>
+            Hide
           </button>
         </div>
       )}
@@ -259,27 +291,31 @@ export default function AiKnowledge({
     const note = s.note && s.note !== meta ? s.note : "";
     const flagged = pill.cls === "warn" || pill.cls === "bad";
     const btn = isPhone ? "mb-btn sm" : "ibx-btn";
+    const canUse = !viewer && s.status === "review";
+    const canRead = !viewer && (s.kind === "site" || pill.cls === "bad");
+    // The server keeps this row (a video's transcript, the DM study): no Remove, and its group says why.
+    const canRemove = !viewer && s.removable !== false;
     return (
-      <div key={s.id} className="wa-krow" data-testid="ai.knowledge.row" data-status={s.status}>
+      <div key={s.id} className="wa-krow" data-testid="ai.knowledge.row" data-status={s.status} data-kept={s.removable === false || undefined}>
         <span className="au-kw">{kindTag(s.kind, s.name)}</span>
         <span className="lt">
           <b>{s.name}</b>
           {meta && <small>{meta}</small>}
           {note && <small className={flagged ? "why" : undefined}>{note}</small>}
         </span>
-        <span className={viewer ? "acts ro" : "acts"}>
-          {!viewer && s.status === "review" && (
+        <span className={canUse || canRead || canRemove ? "acts" : "acts ro"}>
+          {canUse && (
             <button type="button" className={btn} disabled={busy === s.id} onClick={() => void act(s, "accept")} data-testid="ai.knowledge.use">
               Use it
             </button>
           )}
-          {!viewer && (s.kind === "site" || pill.cls === "bad") && (
+          {canRead && (
             <button type="button" className={btn} disabled={busy === s.id || isReading} onClick={() => void act(s, "read")} data-testid="ai.knowledge.read">
               {isReading ? "Reading" : "Read now"}
             </button>
           )}
           <span className={`au-pill ${pill.cls}`}>{pill.label}</span>
-          {!viewer &&
+          {canRemove &&
             (isPhone ? (
               <button type="button" className="mb-ib ghost" aria-label={`Remove ${s.name}`} disabled={busy === s.id} onClick={() => setConfirm(s)} data-testid="ai.knowledge.remove">
                 <I name="i-trash" />
@@ -319,6 +355,13 @@ export default function AiKnowledge({
               <b>{g.group}</b>
               <span>{g.rows.length}</span>
             </div>
+            {/* Rows the server keeps have no Remove: its own reason, once for the group and not on every row. */}
+            {!viewer &&
+              keptWhy(g.rows).map((why) => (
+                <p key={why} className="wa-kwhy" data-testid="ai.knowledge.kept">
+                  {why}
+                </p>
+              ))}
             {g.rows.map(row)}
           </Fragment>
         ))}
@@ -427,8 +470,11 @@ function Ask({ phone, clientId, accounts: loaded, viewer }: { phone: boolean; cl
       setTurns((t) => [...t, { q: question, out }]);
       setText("");
     } catch (e) {
+      // The server's sentence says what went wrong with the key or the model: it stands alone.
+      const said = saidBy(e);
       if (noRoute(e)) toast.error("This server cannot answer test questions yet.");
-      else toast.fail("The AI could not answer", e);
+      else if (said) toast.error(said);
+      else toast.fail("Could not ask the AI", e);
     } finally {
       setAsking(null);
     }

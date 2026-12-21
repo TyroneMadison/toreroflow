@@ -4,23 +4,25 @@
 // adds what is missing, and token refresh re-encrypts or marks revoked.
 // AI Responder (A1): a message the owner typed in the Instagram app pauses the
 // AI in that chat and drops what it had waiting, our own sends coming back as
-// echoes never do (C18), an old message from the sync pauses nothing (C17),
-// and a contact first mirrored through Zernio keeps its row (C30).
+// echoes never do (C18: known by the id of the message, never by its words),
+// an old message from the sync pauses nothing (C17), a contact first mirrored
+// through Zernio keeps its row (C30), and a message they took back takes the
+// reply that waited for it along and gives the message before it its turn back.
 import assert from "node:assert/strict";
 
 process.env.TOKEN_ENCRYPTION_KEY = Buffer.alloc(32, 9).toString("base64");
 
 const { decryptSecret, encryptSecret, getPrisma, Prisma, setDmNotify, DM_CHANNEL } = await import("@toreroflow/db");
-const { processWebhookEvent, refreshTokens, syncAccount } = await import("./dm");
+const { processWebhookEvent, refreshTokens, sentByAi, syncAccount, WROTE_AGAIN } = await import("./dm");
 
 type Row = Record<string, any>;
 const db = { accounts: [] as Row[], contacts: [] as Row[], threads: [] as Row[], messages: [] as Row[], events: [] as Row[], alerts: [] as Row[], settings: [] as Row[], drafts: [] as Row[], runs: [] as Row[] };
-/** A Prisma where, as far as these fakes need it: equality, in, has, gt, lt, OR. */
+/** A Prisma where, as far as these fakes need it: equality, in, has, not, startsWith, gt, lt, OR. */
 const match = (row: Row, where: Row): boolean =>
   Object.entries(where).every(([k, v]) => {
     if (k === "OR") return (v as Row[]).some((w) => match(row, w));
     if (v === null || typeof v !== "object" || v instanceof Date) return (row[k] ?? null) === v;
-    return Object.entries(v as Row).every(([op, y]) => (op === "in" ? y.includes(row[k]) : op === "has" ? (row[k] ?? []).includes(y) : op === "gt" ? row[k] != null && row[k] > y : op === "lt" ? row[k] != null && row[k] < y : true));
+    return Object.entries(v as Row).every(([op, y]) => (op === "in" ? y.includes(row[k]) : op === "has" ? (row[k] ?? []).includes(y) : op === "not" ? (row[k] ?? null) !== y : op === "startsWith" ? String(row[k] ?? "").startsWith(y) : op === "gt" ? row[k] != null && row[k] > y : op === "lt" ? row[k] != null && row[k] < y : true));
   });
 let n = 0;
 const id = (p: string) => `${p}${++n}`;
@@ -85,9 +87,10 @@ fake("dmMessage", {
     db.messages.push(row);
     return row;
   },
-  findFirst: async ({ where }: Row) =>
+  // Any message of theirs in a chat (their first ever), or with an order their newest one that is still there.
+  findFirst: async ({ where, orderBy }: Row) =>
     where.threadId
-      ? (db.messages.find((m) => m.threadId === where.threadId && m.direction === where.direction) ?? null)
+      ? ((orderBy ? [...db.messages].sort((a, b) => +b.sentAt - +a.sentAt) : db.messages).find((m) => m.threadId === where.threadId && m.direction === where.direction && (where.unsentAt !== null || !m.unsentAt)) ?? null)
       : (db.messages.find((m) => m.externalId === where.externalId && db.threads.find((t) => t.id === m.threadId)?.dmAccountId === where.thread.dmAccountId) ?? null),
   update: async ({ where, data }: Row) => apply(db.messages.find((m) => m.id === where.id)!, data),
 });
@@ -105,6 +108,11 @@ fake("dmAiDraft", {
   updateMany: async ({ where, data }: Row) => {
     const hit = db.drafts.filter((d) => match(d, where));
     hit.forEach((d) => apply(d, data));
+    return { count: hit.length };
+  },
+  deleteMany: async ({ where }: Row) => {
+    const hit = db.drafts.filter((d) => match(d, where));
+    db.drafts = db.drafts.filter((d) => !hit.includes(d));
     return { count: hit.length };
   },
 });
@@ -284,10 +292,18 @@ db.drafts.length = 0;
 // The AI's send has started (C18): whatever words Instagram gives back for it (it may not return them letter for letter).
 const sending = draft({ status: "sending", sentAt: new Date(NOW - 21_000), bubbles: ["Still want the Urus?"] });
 assert.equal(await own("mid.o1", "Still want the Urus\uFF1F"), null, "a draft being sent is the AI itself");
-// Sent a moment ago, and this is one of its bubbles.
+// Sent a moment ago: the AI named the message the moment Instagram gave its id back (aiReplies.ts), so its echo
+// is known by that id, whenever it comes.
 Object.assign(sending, { status: "sent", sentAt: new Date(NOW - 10 * 60_000), updatedAt: new Date(NOW - 19_000), bubbles: ["Lemme check on that"] });
-assert.equal(await own("mid.o2", "Lemme check on that"), null, "a bubble of a draft sent just now is the AI itself");
+sentByAi("mid.o2");
+assert.equal(await own("mid.o2", "Lemme check on that"), null, "a message the AI just sent is the AI itself");
+// By its id, never by its words: the owner typing the very words of an AI reply is the owner.
+assert.ok(await own("mid.o2b", "Lemme check on that"), "the same words from the owner's phone are the owner");
 assert.ok(await own("mid.o3", "Different words"), "other words in that chat are the owner");
+// Only the newest 500 ids are kept.
+sentByAi("mid.o3b");
+for (let i = 0; i < 500; i++) sentByAi(`mid.fill${i}`);
+assert.ok(await own("mid.o3b", "An id long forgotten"), "the list of ids does not grow without end");
 // A row that is leased but has not started to send (the look before a send): the owner wrote first.
 db.drafts.length = 0;
 draft({ status: "sending", sentAt: null, updatedAt: new Date(NOW - 20_000), bubbles: ["Hi there"] });
@@ -349,5 +365,24 @@ db.threads.push({ id: "th-r1", dmAccountId: "acc2", contactId: "ct-r1", source: 
 await deliver([theirs("mid.r1", "hello", NOW - 4_000, "778")], ME2);
 assert.deepEqual([db.contacts.find((c) => c.id === "ct-r1")!.externalId, db.contacts.find((c) => c.id === "ct-r2")!.externalId], ["conv:r1", "conv:r2"]);
 assert.ok(db.contacts.some((c) => c.externalId === "778" && c.handle === "robin.sample"), "an unsure match makes a new row");
+
+// 14. A message they took back, and what the AI held for it. A reply that was waiting for it is dropped and the
+// note about it goes. The message before it gets its turn back: its reply was dropped only because they wrote
+// again, so that row is removed, and the worker (which picks a chat whose newest message that is still there has
+// no row) writes for it on its next tick.
+db.drafts.length = 0;
+await deliver([theirs("mid.u0", "Do you deliver?", NOW - 4_000), theirs("mid.u1", "How much is the Urus?", NOW - 3_000), theirs("mid.u2", "for saturday", NOW - 2_000)], ME2);
+const oldest = draft({ forExternalId: "mid.u0", status: "discarded", reason: WROTE_AGAIN, note: "Asked about delivery" });
+const prior = draft({ forExternalId: "mid.u1", status: "discarded", reason: WROTE_AGAIN, note: "Asked for the Urus rate" });
+const reply = draft({ forExternalId: "mid.u2", status: "queued", note: "Wants it Saturday", bubbles: ["Saturday works"], sendAt: new Date(NOW + 40_000) });
+const nudge = draft({ forExternalId: "mid.u2#follow1", status: "queued", note: null, sendAt: new Date(NOW + 300_000) });
+const said = draft({ forExternalId: "mid.u2#request:1", status: "sent", note: "Wants it Saturday", bubbles: ["Saturday works"] });
+await deliver([{ sender: { id: "888" }, recipient: { id: ME2 }, timestamp: NOW, message: { mid: "mid.u2", is_deleted: true } }], ME2);
+assert.ok(db.messages.find((m) => m.externalId === "mid.u2")!.unsentAt);
+assert.deepEqual([reply.status, reply.reason, reply.note, reply.sendAt], ["discarded", "They took the message back", null, null], "the reply that waited for it is dropped, with its note");
+assert.deepEqual([nudge.status, nudge.reason], ["discarded", "They took the message back"], "and so is a follow-up of it");
+assert.deepEqual([said.status, said.note, said.bubbles], ["sent", null, ["Saturday works"]], "what was already said stays said, without the note about their message");
+assert.equal(db.drafts.includes(prior), false, "the message before it has no row any more, so it is written for again");
+assert.deepEqual([db.drafts.includes(oldest), oldest.note], [true, "Asked about delivery"], "only their newest message that is still there, and no other row is touched");
 
 console.log("dm.check (worker): all checks passed");

@@ -7,7 +7,7 @@ import { usePageHead } from "../../lib/pageHead";
 import { setQuery } from "../../lib/routes";
 import { dayLabel } from "../../lib/inbox";
 import { aiResponder, type RateBody, type ResponderAccount, type SentPage, type SentRow } from "../../lib/aiResponder";
-import { noRoute } from "../../lib/aiMetrics";
+import { correctionsNote, noRoute } from "../../lib/aiMetrics";
 import { CouldNotLoad, I, Skeleton } from "../automations/parts";
 import { LabelPill } from "../inbox/parts";
 import "./areas.css";
@@ -103,7 +103,8 @@ export default function AiSent({
         delete typed.current[row.id];
         // Only this row's form closes: another row's may have been opened, and typed in, while this one saved.
         setFix((f) => (f?.id === row.id ? null : f));
-        toast.success("Taught. It uses this answer the next time someone asks.");
+        // Once more corrections are saved than fit in front of the AI, the note says how many it reads.
+        toast.success(["Taught. It uses this answer the next time someone asks.", correctionsNote(r?.corrections)].filter(Boolean).join(" "));
       }
     } catch (e) {
       if (noRoute(e)) toast.error("This server cannot save a rating yet.");

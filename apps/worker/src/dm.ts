@@ -71,26 +71,35 @@ async function adoptMirrored(account: DmAccount, igsid: string, username: string
   }
 }
 
+/** Why a reply that was waiting is dropped when they write once more before it leaves (aiReplies.ts). */
+export const WROTE_AGAIN = "They wrote again before it went out";
+
+/**
+ * The ids of the messages the AI itself just sent: aiReplies.ts names each one
+ * the moment Instagram gives it back, so its echo is known by its id, never
+ * by its words. The owner typing the very words of an AI reply is the owner.
+ */
+// ponytail: in memory, the newest 500, because the sender and the echo hook run in this one process and a draft
+// row holds only the id of its first message. Keep every id on the row if the two ever run apart.
+const aiMids = new Set<string>();
+export function sentByAi(mid: string): void {
+  aiMids.add(mid);
+  if (aiMids.size > 500) aiMids.delete(aiMids.values().next().value!);
+}
+
 /**
  * Whether a new outgoing message is one of our own sends coming back, not the
- * owner on his phone: the AI's (a draft whose send has started within 2
- * minutes of it, C18, or whose bubble it is within 5), or an automation's: a
- * run that is sending or did send within 2 minutes of it. A run that sent
- * nothing (a comment no automation matched) is never the sender.
+ * owner on his phone: the AI's (a message it just sent, by its id, or a draft
+ * whose send has started within 2 minutes of it, C18, for an echo that comes
+ * before Instagram has answered the send), or an automation's: a run that is
+ * sending or did send within 2 minutes of it. A run that sent nothing (a
+ * comment no automation matched) is never the sender.
  * Times count from the message's own time, so a late sync reads it the same.
  */
 async function isOwnSend(account: DmAccount, threadId: string, ev: MessageEvent): Promise<boolean> {
+  if (aiMids.has(ev.mid)) return true;
   const near = (ms: number) => ({ gt: new Date(ev.at.getTime() - ms), lt: new Date(ev.at.getTime() + ms) });
-  const draft = await prisma.dmAiDraft.findFirst({
-    where: {
-      threadId,
-      OR: [
-        { status: "sending", sentAt: near(2 * 60_000) },
-        ...(ev.text ? [{ status: { in: ["sending", "sent"] }, updatedAt: near(5 * 60_000), bubbles: { has: ev.text } }] : []),
-      ],
-    },
-    select: { id: true },
-  });
+  const draft = await prisma.dmAiDraft.findFirst({ where: { threadId, status: "sending", sentAt: near(2 * 60_000) }, select: { id: true } });
   if (draft) return true;
   const run = await prisma.dmAutomationRun.findFirst({
     where: { dmAccountId: account.id, contactExternalId: ev.contactId, OR: [{ messageId: ev.mid }, { status: "queued", updatedAt: near(2 * 60_000) }, { sentAt: near(2 * 60_000) }] },
@@ -207,6 +216,26 @@ async function ingestMessage(account: DmAccount, ev: MessageEvent, token: string
     : null;
 }
 
+/**
+ * What the AI holds for a message they took back. A reply that was waiting
+ * for it is dropped (nothing is said to a message that is gone), and the note
+ * the AI wrote about it goes from its rows. The message before it gets its
+ * turn back: a reply to it that was dropped only because they wrote again is
+ * removed, so the next tick writes for it (the raw query in aiReplies.ts
+ * picks a chat whose newest message that is still there has no row).
+ */
+// ponytail: a correction a person taught from a reply to that message stays (it is the team's own words), and so
+// do the facts on the chat (they carry no source message, aiReplies.ts) and the short why of a turn that was
+// skipped or handed off (core strips contact details from it; Needs you shows it). Link them to the message if
+// that is not enough.
+async function tookBack(threadId: string, mid: string): Promise<void> {
+  const theirs = { threadId, OR: [{ forExternalId: mid }, { forExternalId: { startsWith: `${mid}#` } }] };
+  await prisma.dmAiDraft.updateMany({ where: { ...theirs, status: { in: ["draft", "queued"] } }, data: { status: "discarded", reason: "They took the message back", sendAt: null } });
+  await prisma.dmAiDraft.updateMany({ where: { ...theirs, note: { not: null } }, data: { note: null } });
+  const newest = await prisma.dmMessage.findFirst({ where: { threadId, direction: "in", unsentAt: null }, orderBy: [{ sentAt: "desc" }, { id: "desc" }], select: { externalId: true } });
+  if (newest) await prisma.dmAiDraft.deleteMany({ where: { threadId, forExternalId: newest.externalId, status: "discarded", reason: WROTE_AGAIN } });
+}
+
 /** A change to a message we already have. Unknown mids are ignored, as fewchat does. */
 async function applyUpdate(account: DmAccount, ev: Exclude<IgEvent, MessageEvent>): Promise<void> {
   const row = await prisma.dmMessage.findFirst({
@@ -231,6 +260,7 @@ async function applyUpdate(account: DmAccount, ev: Exclude<IgEvent, MessageEvent
       where: { id: row.id },
       data: { text: null, attachments: Prisma.JsonNull, reactions: Prisma.JsonNull, transcript: null, unsentAt: new Date() },
     });
+    await tookBack(row.threadId, ev.mid);
   }
   await changed();
 }

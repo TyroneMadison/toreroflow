@@ -5,6 +5,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { decryptSecret, dmAiWriter, getPrisma, Prisma, publishDmEvent, tiktokThreadState, type DmAccount, type DmAiDraft } from "@toreroflow/db";
 import {
   DM_AI_CAP_KINDS,
+  DM_AI_ERROR_TEXT,
   DM_AI_HISTORY,
   DM_AI_NO_REPLY,
   DM_AI_QUIET_MS,
@@ -13,9 +14,10 @@ import {
   dmAiChannelOf,
   dmAiCostCents,
   dmAiDelayMs,
+  dmAiErrorKind,
+  dmAiErrorStops,
   dmAiFollowAt,
   dmAiLeadType,
-  dmAiNoAnswer,
   dmAiNoDraft,
   dmAiNoFollow,
   dmAiNoSend,
@@ -29,7 +31,6 @@ import {
   tiktokSendError,
   tiktokWindow,
   type DmAiContext,
-  type DmAiDecision,
   type DmAiDoc,
   type DmAiEvent,
   type DmAiFacts,
@@ -42,7 +43,7 @@ import {
   type DmStage,
 } from "@toreroflow/core";
 import { igLastMessage, igMessage, igSend, igTyping, InstagramError, partsFromApi, previewOf, pullMedia, ZernioError, ZernioProvider } from "@toreroflow/publishers";
-import { ingest, markRevoked } from "./dm";
+import { ingest, markRevoked, sentByAi, WROTE_AGAIN } from "./dm";
 import { env } from "./env";
 import { assertPublicUrl } from "./publicHost";
 import { transcribe } from "./transcribe";
@@ -59,7 +60,11 @@ import { transcribe } from "./transcribe";
  * the meantime, quiet hours and the daily cap. Core dmAiTurn gives back one
  * decision: reply, thanks, handoff (a person takes over; on native Instagram
  * the chat first gets one holding line) or ignore (nothing is sent). A chat it
- * cannot place is skipped, never handed off. Messenger and Instagram read
+ * cannot place is skipped, never handed off. A Claude call that fails is read
+ * by its kind (core dmAiError): a key that is refused, out of budget or
+ * unpaid stops the AI and the chat goes to Needs you, a busy Claude is tried
+ * again (3 tries, 10 minutes at most), anything else goes to a person at
+ * once. Messenger and Instagram read
  * through Zernio are never written for unprompted and never sent by the AI: a person asks for a
  * draft there, and sends it. One draft per inbound message (unique), so a
  * retry or a second tick never writes or sends twice.
@@ -277,8 +282,11 @@ async function chatOf(
   now: Date,
 ): Promise<{ lines: DmAiLine[]; lastIn: { id: string; text: string | null; at: Date } | null; live?: TikTokLive } | { error: string }> {
   // What the AI itself sent here. Any other outgoing line was typed by a person: it stands, and the model is told so.
-  const sentByAi = await prisma.dmAiDraft.findMany({ where: { threadId: t.id, status: "sent", sentHow: "auto" }, orderBy: { sentAt: "desc" }, take: DM_AI_HISTORY, select: { bubbles: true } });
-  const ours = new Set(sentByAi.flatMap((d) => d.bubbles));
+  // ponytail: told apart by the words, because a draft row holds only the id of its first message. A line the owner
+  // typed in the very words of an AI reply reads as the AI's here (the pause and the send gates go by the message
+  // id, dm.ts isOwnSend, so they are not fooled). Keep every sent id on the row if the model must know that too.
+  const aiSent = await prisma.dmAiDraft.findMany({ where: { threadId: t.id, status: "sent", sentHow: "auto" }, orderBy: { sentAt: "desc" }, take: DM_AI_HISTORY, select: { bubbles: true } });
+  const ours = new Set(aiSent.flatMap((d) => d.bubbles));
   if (t.source === "native") {
     const rows = await prisma.dmMessage.findMany({
       where: { threadId: t.id, unsentAt: null, status: "sent" },
@@ -351,13 +359,19 @@ async function keyAlert(t: ThreadRow, why: string): Promise<void> {
  * of lead and the reason code, and nothing else: never the customer's name,
  * handle, number, email or words. A chat the AI could not place ("unsure")
  * is a skipped turn in core, not a handoff, so it never gets here (C1). One
- * try, 6 seconds, no redirect followed. A 2xx is stored on the chat
- * (aiAlertAt) when the text is for its handoff; anything else is said once
- * where the operator looks, and the chat still shows in Needs you. It never
- * throws, so a text that fails never fails, delays or undoes a draft. The key
- * and what the link answers are never logged or stored.
+ * try, 12 seconds (the link itself waits up to 10 for the texting provider),
+ * no redirect followed. Only 201 with accepted true is a text that went out
+ * (a 200 is the link's dry run): it is stored on the chat (aiAlertAt) when
+ * the text is for its handoff. Anything else is said once where the operator
+ * looks, and the chat still shows in Needs you. It never throws, so a text
+ * that fails never fails, delays or undoes a draft. The key and what the link
+ * answers are never logged or stored.
+ *
+ * "wants_person" tells the owner the customer got the business number (Q19),
+ * so it goes out only with gotNumber: a line that leaves in this turn holds a
+ * phone number. Without it the code sent is "other".
  */
-async function alertOwner(t: ThreadRow, code: string, label: string | null, now: Date, forHandoff = true): Promise<void> {
+async function alertOwner(t: ThreadRow, code: string, label: string | null, now: Date, forHandoff = true, gotNumber = false): Promise<void> {
   const { clientId, client } = t.dmAccount;
   try {
     const brand = dmAiBrandOf(client.dmAiBrand as unknown as Record<string, unknown> | null, decryptSecret);
@@ -369,13 +383,18 @@ async function alertOwner(t: ThreadRow, code: string, label: string | null, now:
       const res = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...sourceHeaders(brand) },
-        body: JSON.stringify({ account: handleKey(t.dmAccount.username ?? t.dmAccount.socialAccount.handle), leadType: dmAiLeadType(label), reason: code }),
+        body: JSON.stringify({
+          account: handleKey(t.dmAccount.username ?? t.dmAccount.socialAccount.handle),
+          leadType: dmAiLeadType(label),
+          reason: code === "wants_person" && !gotNumber ? "other" : code,
+        }),
         redirect: "manual",
-        signal: AbortSignal.timeout(6000),
+        signal: AbortSignal.timeout(12_000),
       }).catch(() => null);
+      const accepted = res?.status === 201 && (await acceptedBy(res));
       await res?.body?.cancel().catch(() => undefined);
-      if (!res) failed = "The owner text alert link did not answer in 6 seconds";
-      else if (res.status < 200 || res.status >= 300) failed = `The owner text alert link answered ${res.status}`;
+      if (!res) failed = "The owner text alert link did not answer in 12 seconds";
+      else if (!accepted) failed = res.status === 200 || res.status === 201 ? `The owner text alert link answered ${res.status} and sent no text` : `The owner text alert link answered ${res.status}`;
     }
     if (!failed) {
       if (!forHandoff) return;
@@ -402,7 +421,34 @@ async function alertOwner(t: ThreadRow, code: string, label: string | null, now:
   }
 }
 
-/** A person takes over with nothing sent to the customer: on the chat first, then the text to the owner. */
+/** Whether the alert link's answer says the text was taken: accepted true in its first 4 KB of JSON. Read for that one word, never kept. */
+async function acceptedBy(res: Response): Promise<boolean> {
+  const reader = res.body?.getReader();
+  if (!reader) return false;
+  const chunks: Uint8Array[] = [];
+  try {
+    for (let size = 0; size < 4096; ) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      size += value.byteLength;
+    }
+    return (JSON.parse(Buffer.concat(chunks).toString("utf8")) as { accepted?: unknown } | null)?.accepted === true;
+  } catch {
+    return false;
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+}
+
+/** A phone number in a line, in the shapes core's number guard reads: "(561) 555-0100", "561-555-0100", "561 555 0100". */
+// ponytail: any phone number counts as the business number. Core (dmAiTurn) already puts the brand's number into a
+// "wants_person" handoff, calls the handoff "other" when it has none to give, and lets no number through that is not
+// in the brand's own knowledge: this only asks whether such a line really leaves in this turn. Compare with the
+// number itself if core ever hands it over.
+const PHONE_RE = /\(?\b\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}\b/;
+
+/** A person takes over with nothing sent to the customer (so never "they got the number"): on the chat first, then the text to the owner. */
 async function handOff(t: ThreadRow, code: string, why: string, now: Date): Promise<void> {
   await prisma.dmThread.update({ where: { id: t.id }, data: { aiHandoffAt: now, aiHandoffReason: `${code}: ${why}`.slice(0, 120), aiAlertAt: null } });
   await publishDmEvent({ clientId: t.dmAccount.clientId, threadId: t.id, kind: "thread" });
@@ -501,18 +547,6 @@ async function hearVoiceNotes(t: ThreadRow): Promise<boolean> {
   return heard;
 }
 
-/**
- * ponytail: the owner's surname is caught here, after the turn, because
- * core's name guard (DM_AI_NAMES_RE) does not hold it and this slice may not
- * change a line of core. Put the word in DM_AI_NAMES_RE and delete this: then
- * Try a test message is covered too.
- */
-const SURNAME_RE = /\bmadison\b/i;
-const noSurname = (d: DmAiDecision, email: string | null): DmAiDecision =>
-  SURNAME_RE.test((email ? d.bubbles.join("\n").split(email).join(" ") : d.bubbles.join("\n")))
-    ? { ...dmAiNoAnswer("The reply named the agency or the software behind it", d.stage), label: d.label, facts: d.facts, note: d.note }
-    : d;
-
 /** What a model call cost, as the columns of its draft row. Every token it read counts, cached or not, each kind at its own price. */
 const usageOf = (w: DmAiWritten) => ({
   model: w.model,
@@ -520,6 +554,8 @@ const usageOf = (w: DmAiWritten) => ({
   outputTokens: w.outputTokens,
   costCents: dmAiCostCents({ input: w.inputTokens, cacheWrite: w.cacheWriteTokens, cacheRead: w.cacheReadTokens, output: w.outputTokens }),
 });
+
+const KEY_LOST = "The brand's saved Claude key could not be read. Save it again in AI Replies.";
 
 /** What a reply and a follow-up give core dmAiTurn alike: the brand, the chat, what is known, the stored knowledge and the writer. */
 async function turnOf(t: ThreadRow, settings: DmAiSettings, lines: DmAiLine[], now: Date) {
@@ -542,19 +578,45 @@ async function turnOf(t: ThreadRow, settings: DmAiSettings, lines: DmAiLine[], n
     stage: t.contact.stage as DmStage,
     label: t.aiLabel as DmAiLabel | null,
     labelLocked: t.aiLabelLocked,
+    // C9: a no-reply label silences native Instagram chats only.
+    native: t.source === "native",
     facts: known,
     // The knowledge base comes in here (setAiKnowledge): website pages, files and corrections of this brand.
     knowledge: await knowledgeFor(t.dmAccount.clientId),
-    write: (prompt, apiKey) => (keyLost ? Promise.reject(new Error("The brand's saved Claude key could not be read. Save it again in AI Replies.")) : writer(prompt, apiKey)),
+    write: (prompt, apiKey) => (keyLost ? Promise.reject(new Error(KEY_LOST)) : writer(prompt, apiKey)),
     // A saved live source is a link a person typed: it is called only at a public address, looked up again
     // before every call, because a name can move. One that fails reads as a source that could not be reached.
     fetchImpl: async (url, init) => (await assertPublicUrl(String(url)), fetch(url, init)),
   };
-  return { brand, keyLost, known, input };
+  return { keyLost, known, input };
 }
 
 /** So many replies written in one chat in 24 hours is a loop (two bots, a prank): a person takes over, and no more is spent (C27). */
 const TURNS_A_DAY = 12;
+
+/**
+ * A turn Claude was too busy for, or that a restart cut off, does not burn
+ * their message: it is tried again on a later tick, 3 tries in all, a minute
+ * apart, and none later than 10 minutes after their message. Then a person
+ * takes over (no_answer). A try that failed gives up its row's name
+ * ("<mid>#try:<when>"), so the raw query in draftQuietThreads picks the chat
+ * again and every gate is checked again before the next try.
+ *
+ * ponytail: a chat that waits for its next try is picked on every tick (two
+ * small reads, then nothing) and holds one of the 25 places of the pick for
+ * the 2 minutes its tries take. Give the query the time of the last try if
+ * an outage with more than 25 chats waiting must not hold newer chats back.
+ */
+const TRIES = 3;
+const RETRY_MS = 60_000;
+const RETRY_UNTIL_MS = 10 * 60_000;
+const STOPPED = "Stopped halfway and was not picked up again";
+const tryName = (mid: string, at: Date) => `${mid}#try:${at.getTime()}`;
+/** The tries their message already had: how many, and when the last one ended. */
+async function triesOf(threadId: string, mid: string): Promise<{ n: number; last: number }> {
+  const rows = await prisma.dmAiDraft.findMany({ where: { threadId, forExternalId: { startsWith: `${mid}#try:` } }, select: { forExternalId: true } });
+  return { n: rows.length, last: Math.max(0, ...rows.map((r) => Number(r.forExternalId.split("#try:")[1]) || 0)) };
+}
 
 /**
  * Writes one reply for a chat. auto: the worker's own, only where
@@ -569,6 +631,11 @@ export async function draftThread(threadId: string, origin: "auto" | "request", 
   if (!t) return null;
   const settings = dmAiSettingsOf(t.dmAccount.aiSettings as unknown as Record<string, unknown> | null);
   if (!settings.enabled && origin === "auto") return null;
+  // A message Claude was too busy for waits a minute for its next try: nothing is read from Instagram before then.
+  const waits = (x: { n: number; last: number }) => x.n > 0 && x.n < TRIES && now.getTime() < x.last + RETRY_MS;
+  const stored = origin === "auto" ? ((await newestIn(threadId))?.externalId ?? null) : null;
+  let tries = stored ? await triesOf(threadId, stored) : { n: 0, last: 0 };
+  if (waits(tries)) return null;
   // C22: a chat the webhook brought only a message or two of is read from Instagram first, so the turn sees
   // what was said before, a reply the owner already typed there included.
   if (t.source === "native" && (await prisma.dmMessage.count({ where: { threadId: t.id } })) < 3 && (await pullChat(t))) t = (await loadThread(threadId)) ?? t;
@@ -585,6 +652,8 @@ export async function draftThread(threadId: string, origin: "auto" | "request", 
   let skip: string | null = null;
   if (origin === "auto") {
     if (!lastId) return null;
+    // A chat that is read live (TikTok), or a newer message the look at Instagram just brought: its own tries.
+    if (lastId !== stored && waits((tries = await triesOf(t.id, lastId)))) return null;
     const ctx = await contextOf(t, settings, now, lastId, "error" in chat ? undefined : chat.live);
     if (dmAiNoDraft({ ...ctx, friend: false, automationAnswered: false })) return null;
     // A friend, an automation's answer and the brand's own other account will not change for this message
@@ -630,61 +699,96 @@ export async function draftThread(threadId: string, origin: "auto" | "request", 
     }
   }
 
-  const { brand, keyLost, known, input } = await turnOf(t, settings, chat.lines, now);
+  // The tries are used up, or the next one would come more than 10 minutes after their message: a person takes over.
+  const lastAt = chat.lastIn.at.getTime();
+  const tooLate = (at: number) => at > lastAt + RETRY_UNTIL_MS;
+  if (tries.n && !optOut && (tries.n >= TRIES || tooLate(now.getTime()))) {
+    await handOff(t, "no_answer", DM_AI_ERROR_TEXT.busy, now);
+    return finish({ status: "handoff", kind: "handoff", reason: DM_AI_ERROR_TEXT.busy });
+  }
+
+  const { keyLost, known, input } = await turnOf(t, settings, chat.lines, now);
   // Core dmAiTurn, the same steps as Try a test message: an opt-out stops it
   // before the model. Everything else goes through the model, the code rules,
   // the name guard and the automated-assistant line, and comes back as one decision.
-  const turn = await dmAiTurn({ ...input, text: chat.lastIn.text, rules: origin === "auto", event: "message", needsDisclosure: () => needsDisclosure(threadId) }).catch((e: unknown) => {
-    const x = e as { status?: unknown; forced?: { code: string; why: string } } | null;
-    return { step: "error" as const, reason: msg(e), status: x?.status, forced: x?.forced };
-  });
+  const turn = await dmAiTurn({ ...input, text: chat.lastIn.text, rules: origin === "auto", event: "message", needsDisclosure: () => needsDisclosure(threadId) }).catch((e: unknown) => ({
+    step: "error" as const,
+    error: e,
+    forced: (e as { forced?: { code: string; why: string } } | null)?.forced,
+  }));
   if (turn.step === "error") {
-    // The key cannot be read, or Claude refused it (401, 403) or its billing (402): a person has to fix it.
-    if (keyLost || [401, 402, 403].includes(turn.status as number)) {
-      await keyAlert(t, turn.reason);
+    // What went wrong, by its kind and in plain words (core dmAiError): a row and an alert never hold what the SDK answered.
+    const kind = keyLost ? "key" : dmAiErrorKind(turn.error);
+    const reason = keyLost ? KEY_LOST : DM_AI_ERROR_TEXT[kind];
+    if (kind === "other") console.error("[ai] turn", t.id, msg(turn.error));
+    const stops = dmAiErrorStops(kind);
+    if (stops) {
+      // The key cannot be read or was refused, it reached its spend limit, or its billing has a problem: a person has to fix it.
+      await keyAlert(t, reason);
       // The AI stopped answering on its own: the owner is told, once a day for the brand.
       if (origin === "auto" && (await firstToday(t.dmAccount.client.agencyId, `dm_ai_text:ai_stopped:${t.dmAccount.clientId}`, now))) await alertOwner(t, "ai_stopped", t.aiLabel, now, false);
     }
+    // A person who asked for the draft reads why there is none. A chat with a no-reply label gets nothing.
+    if (origin !== "auto" || noReply) return finish({ status: "failed", reason });
     // The code had already decided that a person takes over (a handoff rule, a photo, a source that is down):
-    // the chat still goes to the team, with no line to the customer. Not a chat with a no-reply label, which gets nothing.
-    if (turn.forced && origin === "auto" && !noReply) {
+    // the chat goes to the team for that, with no line to the customer.
+    if (turn.forced) {
       await handOff(t, turn.forced.code, turn.forced.why, now);
       return finish({ status: "handoff", kind: "handoff", reason: turn.forced.why });
     }
-    return finish({ status: "failed", reason: turn.reason });
+    if (stops) {
+      // The AI is stopped: the chat goes to Needs you with no text of its own (the one text of the day went out above).
+      await prisma.dmThread.update({ where: { id: t.id }, data: { aiHandoffAt: now, aiHandoffReason: `ai_stopped: ${reason}`.slice(0, 120), aiAlertAt: null } });
+      await publishDmEvent({ clientId: t.dmAccount.clientId, threadId: t.id, kind: "thread" });
+      return finish({ status: "handoff", kind: "handoff", reason });
+    }
+    // Too busy: their message is not burned. The row gives up its name, and a later tick tries again (triesOf).
+    if (kind === "busy" && tries.n + 1 < TRIES && !tooLate(now.getTime() + RETRY_MS)) return finish({ status: "failed", reason, forExternalId: tryName(lastId!, now) });
+    // The last try, or an answer no later try would change: a person takes over. No line goes to the customer,
+    // so a chat never gets a holding line for a try and another one for the next.
+    await handOff(t, "no_answer", reason, now);
+    return finish({ status: "handoff", kind: "handoff", reason });
   }
   // They asked not to be messaged: the AI and the DM automations stop in this chat.
   if (turn.step === "optout") {
     await prisma.dmThread.update({ where: { id: t.id }, data: { aiOff: true, pausedAt: now } });
     await prisma.dmAiDraft.updateMany({ where: { threadId: t.id, status: "queued" }, data: { status: "discarded", reason: DM_AI_OPT_OUT_WHY } });
-    return finish({ status: "skipped", reason: "Asked not to be messaged: AI and auto replies are off in this chat" });
+    // When the model was the one that read the stop, its call is on the row, so the spend meter counts it.
+    return finish({ ...(turn.written ? usageOf(turn.written) : {}), status: "skipped", reason: "Asked not to be messaged: AI and auto replies are off in this chat" });
   }
-  const d = noSurname(turn.decision, brand.contactEmail);
+  // Core's name guard already ran: it holds the owner's surname, and lets through a customer whose own name holds it.
+  const d = turn.decision;
   const row = { ...usageOf(turn.written), note: d.note || null, stage: d.stage };
 
   // What the chat is, what it learned, and whether a person takes over. A label a person set stays, a chat
   // the AI could not place gets none (and no handoff: their next message gets a fresh turn), and a fact
   // that is known is never replaced by an empty one.
+  // ponytail: a fact carries no source message, so one the AI copied out of a message they later took back stays
+  // on the chat (dm.ts clears the message itself, its note and its waiting reply). Keep facts per message if an
+  // unsent message must take its facts with it.
   const learned = Object.fromEntries(Object.entries(d.facts).filter(([, v]) => v));
   const label = !t.aiLabelLocked && d.label && d.handoff !== "unsure" ? d.label : null;
   const handed = d.action === "handoff" && origin === "auto";
+  // The label lands only where no person locked one: the lock is in the where of the statement that writes it,
+  // so one a person set while the model was writing is never overwritten.
+  const labeled = !!label && (await prisma.dmThread.updateMany({ where: { id: t.id, aiLabelLocked: false }, data: { aiLabel: label } })).count > 0;
   const thread: Prisma.DmThreadUpdateInput = {
-    ...(label ? { aiLabel: label } : {}),
     ...(Object.keys(learned).length ? { aiFacts: { ...known, ...learned } } : {}),
     // The code first, then why: Needs you shows the line, and the text to the owner needs the code.
     ...(handed ? { aiHandoffAt: now, aiHandoffReason: [d.handoff, d.reason].filter(Boolean).join(": ").slice(0, 120), aiAlertAt: null } : {}),
   };
-  if (Object.keys(thread).length) {
-    await prisma.dmThread.update({ where: { id: t.id }, data: thread });
-    await publishDmEvent({ clientId: t.dmAccount.clientId, threadId: t.id, kind: "thread" });
-  }
-  // C2: the owner is texted the moment the handoff is stored, not after the holding line went out.
-  if (handed) await alertOwner(t, d.handoff === "none" ? "other" : d.handoff, label ?? t.aiLabel, now);
+  if (Object.keys(thread).length) await prisma.dmThread.update({ where: { id: t.id }, data: thread });
+  if (labeled || Object.keys(thread).length) await publishDmEvent({ clientId: t.dmAccount.clientId, threadId: t.id, kind: "thread" });
+  const native = t.source === "native";
+  // A reply, a thanks, or the holding line of a handoff. Autopilot sends it 47.5 s after their message; everything else waits for a person.
+  const autopilot = origin === "auto" && settings.mode === "autopilot";
+  // C2: the owner is texted the moment the handoff is stored, not after the holding line went out. Q19: the
+  // text says they got the business number only when a line that goes out in this turn holds one.
+  if (handed) await alertOwner(t, d.handoff === "none" ? "other" : d.handoff, labeled ? label : t.aiLabel, now, true, native && autopilot && d.bubbles.some((b) => PHONE_RE.test(b)));
 
   // A thanks line and the holding line of a handoff are for native Instagram chats only. Everywhere else
   // a thanks sends nothing and a handoff stays quiet, as before. At most one thanks per chat in 24 hours.
   // A thanks is the AI's own line or nothing (C21): a person who asked for a draft gets "No reply needed".
-  const native = t.source === "native";
   const noThanks =
     d.action !== "thanks"
       ? null
@@ -697,8 +801,6 @@ export async function draftThread(threadId: string, origin: "auto" | "request", 
     return finish({ ...row, status: "skipped", reason: noThanks ?? (d.handoff === "unsure" ? d.reason : d.reason ? `No reply needed: ${d.reason}` : "No reply needed") });
   }
   if (d.action === "handoff" && !(native && d.bubbles.length)) return finish({ ...row, status: "handoff", kind: "handoff", reason: d.reason });
-  // A reply, a thanks, or the holding line of a handoff. Autopilot sends it 47.5 s after their message; everything else waits for a person.
-  const autopilot = origin === "auto" && settings.mode === "autopilot";
   // On drafts only a thanks is discarded: it is never left as a draft for a person (C21).
   const lost = d.action === "thanks" && !autopilot;
   return finish({
@@ -722,9 +824,9 @@ const typingMs = (text: string) => Math.min(4000, 600 + text.length * 35);
 
 /** Their silence outlasted the follow-ups: the chat is labeled "Went quiet", unless a person set its label. */
 async function wentQuiet(t: ThreadRow): Promise<void> {
-  if (t.aiLabelLocked) return;
-  await prisma.dmThread.update({ where: { id: t.id }, data: { aiLabel: "quiet" } });
-  await publishDmEvent({ clientId: t.dmAccount.clientId, threadId: t.id, kind: "thread" });
+  // The lock is in the where: a label a person set since the chat was loaded stays.
+  const set = await prisma.dmThread.updateMany({ where: { id: t.id, aiLabelLocked: false }, data: { aiLabel: "quiet" } });
+  if (set.count) await publishDmEvent({ clientId: t.dmAccount.clientId, threadId: t.id, kind: "thread" });
 }
 
 /**
@@ -765,15 +867,17 @@ async function writeFollow(
     if ("error" in chat) return { drop: chat.error, status: "failed" };
     // Their own answer was caught before this (the stale check and the gate). A line a person wrote since is caught here.
     if (chat.lines.at(-1)?.owner) return { drop: "A person replied", status: "discarded" };
-    const { brand, input } = await turnOf(t, settings, chat.lines, now);
+    const { input } = await turnOf(t, settings, chat.lines, now);
     const turn = await dmAiTurn({ ...input, text: null, rules: false, event: d.kind as DmAiEvent, needsDisclosure: () => false });
     if (turn.step !== "model") return { drop: turn.reason, status: "discarded" };
-    const decision = noSurname(turn.decision, brand.contactEmail);
+    const decision = turn.decision;
     const row = usageOf(turn.written);
     if (decision.action !== "reply" || !decision.bubbles.length) return { drop: "The AI wrote no follow-up", status: "discarded", row, quiet: true };
     return { bubbles: decision.bubbles, row };
   } catch (e) {
-    return { drop: `The follow-up could not be written: ${msg(e)}`, status: "failed" };
+    // A nudge is not tried again: in plain words (core dmAiError), never what the SDK answered.
+    console.error("[ai] follow-up", t.id, msg(e));
+    return { drop: `The follow-up could not be written: ${DM_AI_ERROR_TEXT[dmAiErrorKind(e)]}`, status: "failed" };
   }
 }
 
@@ -806,10 +910,20 @@ export async function sendDueDrafts(now = new Date()): Promise<number> {
   // The time as the tick goes on: the time it was given, plus what has passed since.
   const started = Date.now();
   const clock = () => new Date(now.getTime() + Date.now() - started);
-  await prisma.dmAiDraft.updateMany({
-    where: { status: { in: ["writing", "sending"] }, updatedAt: { lt: new Date(now.getTime() - STUCK_MS) } },
-    data: { status: "failed", reason: "Stopped halfway and was not picked up again", sendAt: null },
-  });
+  const stuck = { status: { in: ["writing", "sending"] }, updatedAt: { lt: new Date(now.getTime() - STUCK_MS) } };
+  // A reply that was still being written when the worker stopped is tried again, like one Claude was too busy for:
+  // a try row takes the place of its claim, and the claim goes, so a writer that is somehow still alive cannot
+  // finish it into a second reply. Never a row that was sending: its words may have left, and nothing is said twice.
+  for (const d of await prisma.dmAiDraft.findMany({ where: { ...stuck, status: "writing", origin: "auto" }, take: 50, select: { id: true, dmAccountId: true, threadId: true, forExternalId: true } })) {
+    if (d.forExternalId.includes("#")) continue;
+    await prisma.dmAiDraft
+      .create({ data: { dmAccountId: d.dmAccountId, threadId: d.threadId, forExternalId: tryName(d.forExternalId, now), status: "failed", origin: "auto", reason: STOPPED } })
+      .catch((e: unknown) => {
+        if (!isUniqueViolation(e)) throw e;
+      });
+    await prisma.dmAiDraft.delete({ where: { id: d.id } });
+  }
+  await prisma.dmAiDraft.updateMany({ where: stuck, data: { status: "failed", reason: STOPPED, sendAt: null } });
   const due = await prisma.dmAiDraft.findMany({
     where: { status: "queued", sendAt: { lte: new Date(now.getTime() + SEND_AHEAD_MS) } },
     orderBy: { sendAt: "asc" },
@@ -869,7 +983,7 @@ export async function sendDueDrafts(now = new Date()): Promise<number> {
     // follow-up it is the answer it was waiting for.
     const newest = await newestIn(t.id);
     if (!holding && newest && newest.externalId !== base) {
-      await finish({ status: "discarded", reason: follow ? "They wrote back" : "They wrote again before it went out" });
+      await finish({ status: "discarded", reason: follow ? "They wrote back" : WROTE_AGAIN });
       continue;
     }
     const ctx = await contextOf(t, settings, at, null);
@@ -925,6 +1039,8 @@ export async function sendDueDrafts(now = new Date()): Promise<number> {
           await pause(typingMs(text));
         } else if (k) await pause(800);
         const mid = await igSend(token, { recipientId, text });
+        // Named at once, before anything is awaited: its echo is the AI's own whenever it comes (dm.ts isOwnSend).
+        sentByAi(mid);
         mids.push(mid);
         await prisma.dmMessage.upsert({
           where: { threadId_externalId: { threadId: t.id, externalId: mid } },
@@ -991,7 +1107,7 @@ async function sendTikTok(
   }
   const newestIn = [...messages].filter((m) => m.direction === "incoming").sort((a, b) => Date.parse(b.createdAt ?? "") - Date.parse(a.createdAt ?? ""))[0];
   if (newestIn && newestIn.id !== d.forExternalId) {
-    await finish({ status: "discarded", reason: "They wrote again before it went out" });
+    await finish({ status: "discarded", reason: WROTE_AGAIN });
     return false;
   }
   const state = tiktokThreadState(messages);

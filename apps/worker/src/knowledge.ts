@@ -207,6 +207,9 @@ export async function checkAgainstSite(clientId: string, name: string, text: str
     take: 500,
   });
   const site = pickKnowledge(text, pages.map((p) => ({ kind: "page", title: p.name, text: p.extractedText })), 12_000);
+  // ponytail: a file dropped before the website was read (or that matches no page of it yet) goes ready unchecked,
+  // and it is compared again only when a person presses Read now on it, not when the site is read later. Queue the
+  // ready files that have no note after a site read if a wrong fact ever gets through that way.
   if (!site.length) return null;
   try {
     const response = await ask({

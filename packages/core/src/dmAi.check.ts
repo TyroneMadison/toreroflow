@@ -570,6 +570,28 @@ assert.deepEqual([splitOut.action, splitOut.handoff], ["handoff", "other"], "a b
 // The card fee is the website's own percent, not a split, however the line is worded.
 for (const b of ["Card adds 7%. Zelle, Cash App & cash no fee", "7% card fee, none with Zelle or cash", "Yea 7% fee on cards"]) assert.equal(moneyGuard("business", b), false, "the card fee: " + b);
 assert.equal(moneyGuard("business", "Owners keep 70% and it is paid to your card"), true, "a share is still a share beside the word card");
+// A revenue split is two shares that add up to 100 with a word that says whose money it is, or as all the bubble
+// says. An uneven ratio (70/30) needs no word. A date, a payment on two cards and a figure of speech are ordinary
+// rental talk, under every label that is priced.
+const priced3 = ["booking", "business", null] as const;
+for (const b of ["Owners get 70/30", "We do 60/40 with the investor", "Profit is split 50/50", "Its fifty fifty with the owner", "Seventy thirty, the owner keeps the bigger cut", "You keep 75 and we keep 25", "Its half and half with our partners", "Its a 70/30 split, paid out by Zelle", "60/40", "Usually 70/30", "fifty fifty", "Its seventy-five twenty-five", "Usually 70/30 on those cars", "We do 80/20 on exotics", "Es 70/30 con el due\u00F1o", "Dividimos 50/50", "Las ganancias son 50/50"]) {
+  for (const label of [...priced3, "investor"] as const) assert.equal(moneyGuard(label, b), true, `a revenue split, label ${label}: ${b}`);
+}
+for (const b of ["Open 12/24 and 12/25", "Urus is out 12/24 to 12/26, free from 12/27", "Pick up 12/30 and back 1/2 works", "Yea you can split it on two cards", "You can split it 50/50 on two cards", "Split it evenly between both cards if you want", "Its 50/50 chance its open", "Fifty fifty it comes back by friday", "Honestly its 50/50 if its back by then", "Half now and half at pick up", "Abierto 24/12 y 25/12", "50 a day and 50 deposit"]) {
+  for (const label of priced3) assert.equal(moneyGuard(label, b), false, `not a split, label ${label}: ${b}`);
+}
+// Thirty ordinary replies with dates, card talk, deposits and mileage: none is earnings or a split.
+const ordinary = [
+  "Yea 12/31 is open. How many days?", "Back 1/3 by 10 AM works", "We open at 9 AM and close at 7 PM, 7 days a week", "Returns are 24/7, pick up is 9 to 7", "From 12/22 to 12/25, thats 3 days",
+  "Card adds 7%. Zelle, Cash App & cash no fee", "Yea half on one card and half on another works", "Zelle or Cash App no fee. Card is 7%", "Debit card works too, same 7% as credit", "Deposit can go on a different card than the rental",
+  "Deposit is 1000 on the Corvette, refundable", "You get the deposit back in 3 to 5 business days", "Its refundable, you get all of it back when the car comes back clean", "Deposit is separate from the rental, both can go on the card", "Deposit is due at pick up",
+  "Extra miles come out of the deposit, the rest goes back to you", "Urus deposit is 1500, Corvette is 1000", "Comes with 100 miles a day", "You get 100 miles a day, extra is 3 a mile", "3 days gets you 300 miles",
+  "No unlimited miles, 100 a day and you can buy more ahead", "Extra miles are 3 a mile, buy them ahead", "100 miles a day, they dont roll over", "100 a day. Miami and back is more than that, grab extra miles ahead", "Delivery to Broward is 100, Miami-Dade 150",
+  "18 to 20 pays a 100 underage fee", "Tolls get billed after, plus a 5 fee", "Bring it back with the same gas, about half a tank", "Pick up in West Palm or delivery?", "You 21+ with full coverage insurance?",
+];
+assert.equal(ordinary.length, 30);
+for (const b of ["You get 70 we get 30", "70 for you 30 for us"]) assert.equal(moneyGuard("business", b), true, "two uneven numbers that add up to 100 in a business chat: " + b);
+for (const b of ordinary) for (const label of priced3) assert.equal(moneyGuard(label, b), false, `ordinary rental talk, label ${label}: ${b}`);
 // "Are you a bot?" gets an honest answer (Q4): a reply that denies being automated, or says a person is typing, is stopped.
 for (const [b, asked] of [[["Nah its me bro, real person"], []], [["Not a bot"], []], [["Im not a robot lol"], []], [["This is a real person"], []], [["Yea real person"], ["is this a real person"]], [["No this is Dud"], ["are you a bot?"]], [["nah"], ["is this ai"]]] as const) {
   assert.equal(dmAiDeniesBot([...b], [...asked]), true, `a denial: ${b[0]}`);

@@ -166,9 +166,24 @@ fake("appSetting", { findUnique: async ({ where }: Row) => (where.agencyId_key.k
 let aiDrafts: Row[] = [];
 const draftQueries: Row[] = [];
 const draftUpdates: Row[] = [];
+// draftLoads: how many AI rows each read brought back (the thread list is polled, so it may load one a chat).
+const draftLoads: number[] = [];
+const draftHit = (d: Row, where: Row): boolean =>
+  (where.OR ? where.OR.some((o: Row) => o.threadId === d.threadId && +o.sentAt === +d.sentAt) : where.threadId?.in ? where.threadId.in.includes(d.threadId) : d.threadId === where.threadId) &&
+  (!where.status || d.status === where.status) &&
+  (!where.sentHow || d.sentHow === where.sentHow);
 fake("dmAiDraft", {
   findFirst: async ({ where }: Row) => (draftQueries.push(where), null),
-  findMany: async ({ where }: Row) => aiDrafts.filter((d) => (where.threadId?.in ? where.threadId.in.includes(d.threadId) : d.threadId === where.threadId) && (!where.status || d.status === where.status) && (!where.sentHow || d.sentHow === where.sentHow)),
+  findMany: async ({ where }: Row) => {
+    const rows = aiDrafts.filter((d) => draftHit(d, where));
+    draftLoads.push(rows.length);
+    return rows;
+  },
+  // Each chat's newest sent time, worked out by the database.
+  groupBy: async ({ where }: Row) => {
+    const hit = aiDrafts.filter((d) => draftHit(d, where));
+    return [...new Set(hit.map((d) => d.threadId))].map((threadId) => ({ threadId, _max: { sentAt: new Date(Math.max(...hit.filter((d) => d.threadId === threadId).map((d) => +d.sentAt))) } }));
+  },
   updateMany: async (q: Row) => (draftUpdates.push(q), { count: 0 }),
 });
 const threadQueries: Row[] = [];
@@ -827,25 +842,33 @@ const sentByAi = (over: Row): Row => ({ status: "sent", sentHow: "auto", kind: "
 
 // The list: ?label= filters, the first page counts the chats under each label, and each row says if the AI wrote last.
 listRows = [
-  aiThread({ id: "ta", aiLabel: "booking", lastDirection: "out", lastPreview: "Pick up or delivery?" }),
-  aiThread({ id: "tb", lastDirection: "out", lastPreview: "Sent by a person" }),
+  aiThread({ id: "ta", aiLabel: "booking", lastDirection: "out", lastPreview: "Pick up or delivery?", lastMessageAt: minsAgo(30) }),
+  aiThread({ id: "tb", lastDirection: "out", lastPreview: "Sent by a person", lastMessageAt: minsAgo(30) }),
   aiThread({ id: "tc", aiLabel: "spam", lastDirection: "in", lastPreview: "Pick up or delivery?" }),
+  // The owner answered from the Instagram app with the very words the AI used the day before: his line, not the AI's.
+  aiThread({ id: "td", lastDirection: "out", lastPreview: "bet", lastMessageAt: minsAgo(2) }),
 ];
 labelGroups = [{ aiLabel: "booking", _count: { _all: 2 } }, { aiLabel: "spam", _count: { _all: 1 } }];
 aiDrafts = [
   sentByAi({ threadId: "ta", bubbles: ["Got you", " Pick up or delivery? "] }),
+  sentByAi({ threadId: "ta", bubbles: ["An older reply in the same chat"], sentAt: minsAgo(3 * 24 * 60), createdAt: minsAgo(3 * 24 * 60) }),
+  sentByAi({ threadId: "ta", kind: "follow1", bubbles: ["And an older follow-up"], sentAt: minsAgo(2 * 24 * 60), createdAt: minsAgo(2 * 24 * 60) }),
   sentByAi({ threadId: "tb", bubbles: ["An earlier reply of the AI"] }),
   sentByAi({ threadId: "tc", bubbles: ["Pick up or delivery?"] }),
+  sentByAi({ threadId: "td", bubbles: ["bet"], sentAt: minsAgo(24 * 60), createdAt: minsAgo(24 * 60) }),
 ];
+draftLoads.length = 0;
 res = await call("GET", "/clients/c1/dm/threads?accountId=sa-ig&label=booking", VIEWER);
 assert.equal(res.statusCode, 200, res.body);
+// The list is polled: it reads one AI row a chat (its newest), however many the AI ever sent there.
+assert.deepEqual(draftLoads, [3], "one AI row for each of the three chats whose last line is ours, not the chat's whole history");
 assert.equal(threadQueries.at(-1)!.aiLabel, "booking", "?label= picks the chats with that label");
 assert.deepEqual(res.json().labelCounts, { booking: 2, spam: 1 });
 assert.deepEqual([labelQueries.at(-1)!.aiLabel, labelQueries.at(-1)!.dmAccount.socialAccountId.in], [{ not: null }, ["sa-ig"]], "counted over the same accounts, whatever label is picked");
 assert.deepEqual(
   res.json().threads.map((t: Row) => [t.id, t.aiLabel, t.lastByAi]),
-  [["ta", "booking", true], ["tb", null, false], ["tc", "spam", false]],
-  "the AI wrote last only where the last line is its own newest reply, and never when they wrote last",
+  [["ta", "booking", true], ["tb", null, false], ["tc", "spam", false], ["td", null, false]],
+  "the AI wrote last only where the last line is its own newest reply, sent when that line was, and never when they wrote last",
 );
 res = await call("GET", "/clients/c1/dm/threads?accountId=sa-ig&label=vip&cursor=ta", VIEWER);
 assert.equal(threadQueries.at(-1)!.aiLabel, undefined, "an unknown label is no filter");
@@ -885,6 +908,8 @@ said("a1", "in", "need the urus for 2 days", minsAgo(60));
 said("a2", "out", "Pick up or delivery?", askedAt);
 said("a3", "out", "Pick up or delivery?", minsAgo(29), "u1");
 said("a4", "out", "still need it", follow1At);
+// The owner, from the Instagram app, with the very words the AI asked with half an hour before: no AI tag on his line.
+said("a5", "out", "Pick up or delivery?", minsAgo(2));
 const askRow = sentByAi({ threadId: "tA", asked: true, bubbles: ["Pick up or delivery?"], sentAt: askedAt, createdAt: minsAgo(31) });
 const follow1Row = sentByAi({ threadId: "tA", kind: "follow1", bubbles: ["still need it"], sentAt: follow1At, createdAt: follow1At });
 aiDrafts = [follow1Row, askRow];
@@ -893,7 +918,11 @@ draftQueries.length = 0;
 aiRow = { enabled: true, mode: "autopilot" };
 res = await call("GET", "/clients/c1/dm/threads/tA", VIEWER);
 assert.equal(res.statusCode, 200, res.body);
-assert.deepEqual(res.json().messages.map((m: Row) => m.ai ?? null), [null, null, "reply", null, "follow1"], "the AI's own messages carry its tag: not theirs, not one a person sent with the same words");
+assert.deepEqual(
+  res.json().messages.map((m: Row) => m.ai ?? null),
+  [null, null, "reply", null, "follow1", null],
+  "the AI's own messages carry its tag: not theirs, not one a person sent with the same words, not the same words at another time",
+);
 const follow2At = dmAiFollowAt(2, askedAt, follow1At, thread.lastInboundAt, thread.windowEndsAt)!;
 const follow3At = dmAiFollowAt(3, askedAt, follow2At, thread.lastInboundAt, thread.windowEndsAt)!;
 const lead = res.json().thread.ai;

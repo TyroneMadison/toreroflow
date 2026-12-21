@@ -7,8 +7,8 @@ import { useIsPhone } from "../../lib/phone";
 import { usePageHead } from "../../lib/pageHead";
 import { usePhoneBar } from "../../lib/phoneBar";
 import { AI_SETUP, currentRoute, navigate, setQuery, useRoute } from "../../lib/routes";
-import { deployHint, deployRefusal, FOLLOW_SHORT, FOLLOW_TEXT, missedLink, pickNote, noRoute, plural, REPLY_WAIT_TEXT, setupChecks, type SetupCheck } from "../../lib/aiMetrics";
-import { aiResponder, refusalOf, refusalText, type ResponderAccount, type ResponderOverview, type TestRun } from "../../lib/aiResponder";
+import { assistantLineNote, deployHint, deployRefusal, failedTests, FOLLOW_SHORT, FOLLOW_TEXT, missedLink, pickNote, noRoute, plural, REPLY_WAIT_TEXT, setupChecks, sourceProbe, type SetupCheck } from "../../lib/aiMetrics";
+import { aiResponder, refusalOf, refusalText, type ResponderAccount, type ResponderOverview, type SourceCheck, type TestRun } from "../../lib/aiResponder";
 import { useAppState } from "../../state/AppState";
 import { CouldNotLoad, I, Skeleton } from "../automations/parts";
 import AiKnowledge from "./AiKnowledge";
@@ -51,8 +51,8 @@ export default function AiResponderSetup({ client }: { client: ClientSummary }) 
   const [keys, setKeys] = useState(false);
   /** The account whose "How it answers" sheet is open ("" is the first one). null: closed. */
   const [answers, setAnswers] = useState<string | null>(null);
-  /** The live sources the server could not read just now. null: not checked yet. */
-  const [down, setDown] = useState<string[] | null>(null);
+  /** What the server found just now: each live source read, and the address for text alerts tried. null: not checked yet. */
+  const [probed, setProbed] = useState<SourceCheck[] | null>(null);
   const [probe, setProbe] = useState(0);
 
   const load = useCallback(async () => {
@@ -75,22 +75,25 @@ export default function AiResponderSetup({ client }: { client: ClientSummary }) 
   useEffect(() => {
     if (data) setPicked((p) => p ?? data.accounts.filter((a) => a.platform === "instagram" && a.settings.enabled).map((a) => a.accountId));
   }, [data]);
-  // Deploy reads every live source again and refuses when one does not answer. The same read here,
-  // on step 3 and after the keys change, so the Website key row is red before the press and not after it.
+  // Deploy reads every live source again and tries the address for text alerts, and refuses when one does not
+  // answer. The same check here, on step 3 and after the keys change, so the Website key and Text alerts rows
+  // are red before the press and not after it.
   const brand = data?.brand ?? null;
-  const canProbe = step === 3 && !viewer && !!brand?.hasSourceKey && brand.sources.some((x) => (x.kind as string) !== "alert");
+  const canProbe = step === 3 && !viewer && !!brand && (brand.sources.some((x) => (x.kind as string) === "alert") || (brand.hasSourceKey && brand.sources.length > 0));
   const srcSig = brand ? JSON.stringify([brand.sourceKeyLast4, brand.sources]) : "";
   useEffect(() => {
     if (!canProbe) return;
     let on = true;
     aiResponder
       .checkSources(client.id)
-      .then((r) => on && setDown([...new Set(r.results.filter((x) => !x.ok).map((x) => x.label))]))
-      .catch(() => on && setDown(null));
+      .then((r) => on && setProbed(Array.isArray(r?.results) ? r.results : null))
+      .catch(() => on && setProbed(null));
     return () => {
       on = false;
     };
   }, [canProbe, srcSig, probe, client.id]);
+  // The alert row is not a source that is down for reading: it drives the Text alerts row.
+  const found = probed ? sourceProbe(probed) : null;
   // ?step belongs to this page: it goes when the page does.
   useEffect(
     () => () => {
@@ -113,7 +116,8 @@ export default function AiResponderSetup({ client }: { client: ClientSummary }) 
     picked: chosen,
     knowledge: kn,
     tests,
-    down,
+    down: found?.down,
+    alert: found?.alert,
   });
   const ready = !live && chosen.length > 0 && botOff && checks.every((c) => c.ok);
   const hint = deployHint(checks, chosen.length, botOff, live);
@@ -149,7 +153,8 @@ export default function AiResponderSetup({ client }: { client: ClientSummary }) 
       if (e instanceof ApiError && e.status === 400 && reason) {
         // The server's own sentence: it names the source, the account or the tests that stopped it.
         setRefused(deployRefusal(reason, refusalText(e)));
-        if (reason === "needs_source_key") setProbe((n) => n + 1);
+        // A source or the address for text alerts stopped it: check again, so its row turns red with the reason.
+        if (reason === "needs_source_key" || reason === "needs_alert") setProbe((n) => n + 1);
       } else if (noRoute(e)) setRefused("This server cannot deploy the AI Responder yet. Nothing was switched on.");
       else toast.fail("Could not deploy", e);
     } finally {
@@ -232,10 +237,11 @@ export default function AiResponderSetup({ client }: { client: ClientSummary }) 
             />
           );
         })}
+        {/* Deploy is for Instagram. Messenger and TikTok show as they are, and are switched on the AI Responder page. */}
         {all
           .filter((a) => a.platform !== "instagram")
           .map((a) => (
-            <AccountSwitch key={a.accountId} account={a} on={false} note="Instagram only for now" disabled onChange={() => undefined} testId="ai.setup.account.later" />
+            <AccountSwitch key={a.accountId} account={a} on={a.settings.enabled} note="Not part of Deploy. Switch it on the AI Responder page" disabled onChange={() => undefined} testId="ai.setup.account.later" />
           ))}
       </div>
       {ig
@@ -303,7 +309,8 @@ export default function AiResponderSetup({ client }: { client: ClientSummary }) 
       </button>
     );
   };
-  const failed = run?.results.filter((r) => !r.ok) ?? [];
+  // A run that stopped says why once (below), so the rows that only repeat that sentence are not listed.
+  const failed = failedTests(tests);
 
   const stepDeploy = (
     <>
@@ -326,18 +333,32 @@ export default function AiResponderSetup({ client }: { client: ClientSummary }) 
             <span className="lt">
               <b>{c.label}</b>
               <small>{c.note}</small>
+              {/* The tests run with the brand's saved assistant line, so its state is said beside them. Deploy does not refuse for it. */}
+              {c.id === "tests" && data.brand && <small data-testid="ai.setup.line">{assistantLineNote(data.brand.disclose)}</small>}
             </span>
             {action(c)}
           </div>
         ))}
       </div>
-      {failed.slice(0, 5).map((r) => (
-        <p key={r.id} className="wa-okline bad">
+      {tests?.stopped && (
+        <p className="wa-okline bad" role="alert" data-testid="ai.setup.stopped">
           <I name="i-alert" />
-          {r.name}: {r.why ?? "did not pass"}
+          <span>{tests.stopped}</span>
+        </p>
+      )}
+      {/* The test's name, then the server's own sentence as it comes. */}
+      {failed.slice(0, 5).map((r) => (
+        <p key={r.id} className="wa-okline bad" data-testid="ai.setup.failed">
+          <I name="i-alert" />
+          <span>
+            <b>{r.name}</b>
+            <br />
+            {r.why ?? "It did not pass."}
+          </span>
         </p>
       ))}
-      {failed.some((r) => missedLink(r.why)) && (
+      {failed.length > 5 && <p className="au-help">And {plural(failed.length - 5, "more test")} did not pass.</p>}
+      {failed.some((r) => missedLink(r)) && (
         <div className={isPhone ? "au-slim info" : "au-notice info wa-note"} data-testid="ai.setup.linkhint">
           <I name="i-info" />
           <span className="grow">A reply keeps only the links saved for its account and the ones in the live sources. Save the missing link on each account, then run the tests again.</span>
@@ -397,6 +418,7 @@ export default function AiResponderSetup({ client }: { client: ClientSummary }) 
           brandName={client.name}
           brand={data.brand}
           viewer={viewer}
+          checked={probed}
           onSaved={(brand) => {
             setData((d) => d && { ...d, brand });
             void load();

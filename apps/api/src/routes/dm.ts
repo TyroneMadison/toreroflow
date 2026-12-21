@@ -47,6 +47,7 @@ import { draftView, KILL_KEY } from "./dmAi";
 import {
   accountToken,
   aiBubbleKinds,
+  aiRowHolds,
   byTime,
   contactView,
   dmSocialAccounts,
@@ -284,17 +285,27 @@ export async function dmRoutes(app: FastifyInstance): Promise<void> {
             })
           ).map((g) => [g.aiLabel, g._count._all]),
         );
-    // Whose words the row's last line is: the AI's, when it is the last bubble of the newest reply it sent on its own.
+    // Whose words the row's last line is: the AI's, when it is the last bubble of the newest reply it sent on its own,
+    // sent when that line was (the same words on another day are the owner's own: service aiRowHolds).
+    // One row a chat: the database picks each chat's newest (groupBy), so this list, which the Inbox polls, never
+    // loads a chat's whole AI history.
     const ours = page.filter((t) => t.lastDirection === "out" && t.lastPreview).map((t) => t.id);
-    const aiSent = ours.length
+    const sentByAi = { status: "sent", sentHow: "auto" };
+    const newest = ours.length ? await prisma.dmAiDraft.groupBy({ by: ["threadId"], where: { threadId: { in: ours }, ...sentByAi }, _max: { sentAt: true } }) : [];
+    const aiSent = newest.length
       ? await prisma.dmAiDraft.findMany({
-          where: { threadId: { in: ours }, status: "sent", sentHow: "auto" },
-          select: { threadId: true, bubbles: true },
-          orderBy: { sentAt: "desc" },
-          distinct: ["threadId"],
+          where: { ...sentByAi, OR: newest.map((n) => ({ threadId: n.threadId, sentAt: n._max.sentAt })) },
+          select: { threadId: true, bubbles: true, createdAt: true, sentAt: true },
         })
       : [];
-    const byAi = new Set(aiSent.filter((d) => previewOf(d.bubbles.at(-1), []) === page.find((t) => t.id === d.threadId)?.lastPreview).map((d) => d.threadId));
+    const byAi = new Set(
+      aiSent
+        .filter((d) => {
+          const t = page.find((x) => x.id === d.threadId);
+          return !!t && previewOf(d.bubbles.at(-1), []) === t.lastPreview && aiRowHolds(d, t.lastMessageAt);
+        })
+        .map((d) => d.threadId),
+    );
     return {
       threads: page.map((t) => ({ ...threadView(t), lastByAi: byAi.has(t.id) })),
       nextCursor: rows.length > limit ? page[page.length - 1]!.id : null,

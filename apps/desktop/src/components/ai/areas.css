@@ -206,6 +206,8 @@
 .wa-accticks{display:flex;flex-direction:column}
 .wa-okline{display:flex;align-items:center;gap:8px;margin:0;font-size:12.5px}
 .wa-okline.ok{color:var(--ibx-ok)} .wa-okline.bad{color:var(--ibx-bad)}
+/* a file's name or the server's own sentence: it wraps, however long */
+.wa-okline>span{min-width:0;overflow-wrap:anywhere}
 .wa-warn{margin:0;font-size:12px;color:var(--ibx-warn)}
 
 /* Overview */
@@ -264,6 +266,10 @@
 .wa-swlist .wa-sw{width:100%;height:auto;min-height:52px;padding:6px 10px 6px 8px;border-radius:16px}
 .wa-swlist .wa-sw .h{display:block;flex:1;font-size:13.5px;overflow:hidden;text-overflow:ellipsis}
 .wa-swlist .wa-sw .h small{display:block;overflow:hidden;text-overflow:ellipsis}
+/* "Connect Instagram first": the band shows what the account needs, not only its tooltip */
+.wa-accts .wa-sw.warn .h small{display:block;font-size:11px;line-height:1.2;color:var(--ibx-warn)}
+/* the cost meter's last line: test messages are not counted */
+.wa-rfacts .au-prog+.k,.wa-st1 .au-prog+.k{margin-top:4px}
 .wa-rfacts .facts{flex:1;min-width:0;flex-wrap:wrap;row-gap:12px}
 .wa-rfacts .fact{flex:1 1 150px}
 .wa-rfacts .fact:first-child{padding-left:0;border-left:0}
@@ -326,6 +332,8 @@
 .wa-krow .au-kw{min-width:46px;justify-content:center}
 .wa-krow .lt b,.wa-krow .lt small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .wa-krow .lt small.why{color:var(--ibx-warn);white-space:normal}
+/* why a group's kept rows have no Remove, in the server's words */
+.wa-kwhy{margin:0;padding:2px 18px 6px;font-size:12px;line-height:1.4;color:var(--text-3)}
 .wa-krow .acts{display:flex;align-items:center;gap:10px;flex:none}
 .au-notice.wa-note{padding:8px 14px}
 .au-notice.wa-note .grow{white-space:normal}
