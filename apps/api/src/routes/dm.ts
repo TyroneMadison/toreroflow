@@ -74,7 +74,7 @@ import { env, missingMetaConfig } from "../env";
 import { fileLink } from "../files/link";
 import { signState, STATE_TTL_MS, verifyState } from "../oauth/state";
 import { requireAuth } from "../plugins/requireAuth";
-import { esc } from "../signatures/page";
+import { esc, jsonForScript } from "../signatures/page";
 import { resultPage } from "./oauth";
 
 /**
@@ -87,6 +87,59 @@ import { resultPage } from "./oauth";
  */
 
 const IG_CALLBACK_PATH = "/oauth/instagram/callback";
+/** The connect link people are sent, in front of Instagram's own (see igHandoffPage). */
+const IG_GO_PATH = "/oauth/instagram/go";
+
+/**
+ * Tapped on a phone, an instagram.com link opens the Instagram app, which cannot show the
+ * sign-in and says "the profile you're looking for doesn't exist". A computer goes straight
+ * on to Instagram; a phone or tablet gets the Instagram link to paste into a browser tab,
+ * where typed addresses stay in the browser. Self contained like resultPage.
+ */
+export function igHandoffPage(url: string, handle: string | null): string {
+  const who = handle ? ` as @${esc(handle.replace(/^@/, ""))}` : "";
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Connect Instagram · Torerone</title>
+<script>var u=${jsonForScript(url)};if(!matchMedia("(pointer:coarse)").matches)location.replace(u);</script>
+<style>
+  :root { color-scheme: dark; }
+  body { margin:0; min-height:100vh; display:grid; place-items:center; background:#0B0B10; color:#B9B9C6;
+         font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }
+  .card { max-width:30rem; margin:1.25rem; padding:1.75rem; background:#14141C; border:1px solid #282834; border-radius:14px; }
+  h1 { margin:0 0 .75rem; font-size:1.3rem; color:#fff; }
+  p, li { line-height:1.55; } p { margin:0 0 1rem; } ol { margin:0 0 1.25rem; padding-left:1.25rem; } li { margin-bottom:.4rem; }
+  b, a { color:#fff; }
+  button { width:100%; min-height:48px; border:0; border-radius:12px; background:#fff; color:#0B0B10; font-family:inherit; font-size:1rem; font-weight:600; }
+  input { width:100%; box-sizing:border-box; margin:.75rem 0 1rem; padding:.7rem .8rem; border:1px solid #282834; border-radius:10px;
+          background:#0B0B10; color:#B9B9C6; font:.8rem ui-monospace,monospace; }
+  .small { margin:0; font-size:.85rem; }
+</style></head>
+<body><div class="card">
+  <h1>Open this in your browser</h1>
+  <p>Instagram's sign-in only works in a web browser. Tapping an Instagram link on a phone opens the Instagram app instead, which says the profile doesn't exist.</p>
+  <ol>
+    <li>Tap <b>Copy link</b>.</li>
+    <li>Open a Private tab in Safari, or an Incognito tab in Chrome.</li>
+    <li>Paste the link into the address bar and go.</li>
+    <li>Log in to Instagram${who} and tap <b>Allow</b>.</li>
+  </ol>
+  <button id="copy" type="button">Copy link</button>
+  <input id="u" readonly value="${esc(url)}" aria-label="Instagram sign-in link">
+  <p class="small">On a computer? <a href="${esc(url)}">Continue to Instagram</a></p>
+</div>
+<script>
+var b=document.getElementById("copy"),f=document.getElementById("u");
+f.addEventListener("focus",function(){f.select()});
+b.addEventListener("click",function(){
+  var done=function(){b.textContent="Copied"},old=function(){f.focus();f.select();if(document.execCommand("copy"))done()};
+  if(navigator.clipboard&&window.isSecureContext)navigator.clipboard.writeText(u).then(done,old);else old();
+});
+</script></body></html>`;
+}
 
 function igCreds(): IgAppCreds | null {
   if (!nativeConfigured()) return null;
@@ -189,7 +242,7 @@ export async function dmRoutes(app: FastifyInstance): Promise<void> {
     }
     const state = signState({ agencyId: request.user.agencyId, socialAccountId: account.id }, env.JWT_SECRET);
     return {
-      authUrl: igAuthUrl(creds, state),
+      authUrl: `${env.OAUTH_REDIRECT_BASE}${IG_GO_PATH}?state=${encodeURIComponent(state)}`,
       handle: account.handle,
       expiresInDays: Math.round(STATE_TTL_MS / (24 * 60 * 60 * 1000)),
     };
@@ -960,6 +1013,23 @@ const SAFE_TYPE = /^(image|video|audio)\/|^application\/pdf$/;
  */
 export async function publicDmRoutes(app: FastifyInstance): Promise<void> {
   const prisma = getPrisma();
+
+  app.get<{ Querystring: { state?: string } }>(IG_GO_PATH, async (request, reply) => {
+    const html = (status: number, body: string) =>
+      reply.status(status).header("cache-control", "no-store").type("text/html; charset=utf-8").send(body);
+    const creds = igCreds();
+    if (!creds) return html(503, resultPage(false, "Not connected", "This server is not set up for Instagram DMs yet."));
+    const verdict = verifyState(request.query.state, env.JWT_SECRET);
+    if (!verdict.ok) {
+      return html(400, resultPage(false, "Not connected", verdict.reason === "expired" ? "That link has expired. Ask for a fresh one and try again." : "That link is not valid. Ask for a fresh one and try again."));
+    }
+    const account = await prisma.socialAccount.findFirst({
+      where: { id: verdict.state.socialAccountId, deletedAt: null, platform: "instagram", client: { agencyId: verdict.state.agencyId, deletedAt: null } },
+      select: { handle: true },
+    });
+    if (!account) return html(404, resultPage(false, "Not connected", "That account no longer exists in the app."));
+    return html(200, igHandoffPage(igAuthUrl(creds, request.query.state!), account.handle));
+  });
 
   app.get<{ Querystring: { code?: string; state?: string; error?: string } }>(IG_CALLBACK_PATH, async (request, reply) => {
     const html = (status: number, ok: boolean, heading: string, detail: string) =>
