@@ -457,3 +457,9 @@ export function driveBand(run: { tone: "ok" | "bad" | "off"; text: string } | nu
   if (label === "Starting") return { title: "Drive auto-post is starting", pill: { cls: "warn", label: "Starting" }, line };
   return { title: "Drive auto-post is running", pill: { cls: "ok", label: "Running" }, line };
 }
+
+/** A 404 because this server has no such route yet (the framework's own answer), not because a row is gone. */
+export const noRoute = (e: unknown): boolean => {
+  const x = e as { status?: unknown; body?: { message?: unknown } | null } | null;
+  return typeof x === "object" && x !== null && x.status === 404 && /^Route /.test(String(x.body?.message ?? ""));
+};

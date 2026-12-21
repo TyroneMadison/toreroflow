@@ -7,7 +7,7 @@ import { useIsPhone } from "../../lib/phone";
 import { usePageHead } from "../../lib/pageHead";
 import { usePhoneBar } from "../../lib/phoneBar";
 import { AI_SETUP, currentRoute, navigate, setQuery, useRoute } from "../../lib/routes";
-import { deployHint, deployRefusal, FOLLOW_SHORT, FOLLOW_TEXT, missedLink, pickNote, plural, REPLY_WAIT_TEXT, setupChecks, type SetupCheck } from "../../lib/aiMetrics";
+import { deployHint, deployRefusal, FOLLOW_SHORT, FOLLOW_TEXT, missedLink, pickNote, noRoute, plural, REPLY_WAIT_TEXT, setupChecks, type SetupCheck } from "../../lib/aiMetrics";
 import { aiResponder, refusalOf, refusalText, type ResponderAccount, type ResponderOverview, type TestRun } from "../../lib/aiResponder";
 import { useAppState } from "../../state/AppState";
 import { CouldNotLoad, I, Skeleton } from "../automations/parts";
@@ -150,7 +150,7 @@ export default function AiResponderSetup({ client }: { client: ClientSummary }) 
         // The server's own sentence: it names the source, the account or the tests that stopped it.
         setRefused(deployRefusal(reason, refusalText(e)));
         if (reason === "needs_source_key") setProbe((n) => n + 1);
-      } else if (e instanceof ApiError && e.status === 404) setRefused("This server cannot deploy the AI Responder yet. Nothing was switched on.");
+      } else if (noRoute(e)) setRefused("This server cannot deploy the AI Responder yet. Nothing was switched on.");
       else toast.fail("Could not deploy", e);
     } finally {
       setBusy(null);
@@ -163,7 +163,7 @@ export default function AiResponderSetup({ client }: { client: ClientSummary }) 
       await load();
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) toast.info("The test messages are already running. Give them a minute.");
-      else if (e instanceof ApiError && e.status === 404) toast.error("This server cannot run the test messages yet.");
+      else if (noRoute(e)) toast.error("This server cannot run the test messages yet.");
       else toast.fail("Could not run the test messages", e);
     } finally {
       setBusy(null);

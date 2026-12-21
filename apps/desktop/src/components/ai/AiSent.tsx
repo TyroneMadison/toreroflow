@@ -1,12 +1,13 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { DM_AI_LABEL_NAME, DM_AI_LABELS, DM_AI_NO_REPLY, type DmAiLabel } from "@toreroflow/core";
 import { useToast } from "../Toasts";
-import { ApiError, type ClientSummary } from "../../lib/api";
+import type { ClientSummary } from "../../lib/api";
 import { useIsPhone } from "../../lib/phone";
 import { usePageHead } from "../../lib/pageHead";
 import { setQuery } from "../../lib/routes";
 import { dayLabel } from "../../lib/inbox";
 import { aiResponder, type RateBody, type ResponderAccount, type SentPage, type SentRow } from "../../lib/aiResponder";
+import { noRoute } from "../../lib/aiMetrics";
 import { CouldNotLoad, I, Skeleton } from "../automations/parts";
 import { LabelPill } from "../inbox/parts";
 import "./areas.css";
@@ -73,7 +74,7 @@ export default function AiSent({
     fetchPage().then(
       (p) => !off && setPage(pageOf(p)),
       // A server without this route yet answers 404: an empty list, not an error.
-      (e) => !off && (e instanceof ApiError && e.status === 404 ? setPage(EMPTY) : setErr(true)),
+      (e) => !off && (noRoute(e) ? setPage(EMPTY) : setErr(true)),
     );
     return () => {
       off = true;
@@ -105,7 +106,7 @@ export default function AiSent({
         toast.success("Taught. It uses this answer the next time someone asks.");
       }
     } catch (e) {
-      if (e instanceof ApiError && e.status === 404) toast.error("This server cannot save a rating yet.");
+      if (noRoute(e)) toast.error("This server cannot save a rating yet.");
       else toast.fail("Could not save it", e);
     } finally {
       setBusy(null);

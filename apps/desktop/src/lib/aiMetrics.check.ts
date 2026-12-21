@@ -317,3 +317,16 @@ if (/(?:^|\})\s*\.wa-more\{/.test(css)) throw new Error("a bare .wa-more rule in
 for (const t of ["f?.id === row.id ? null : f", "typed.current[r.id] ?? r.taught"]) if (!sent.includes(t)) throw new Error(`Sent by AI can lose a typed correction: "${t}" is gone`);
 
 console.log("aiMetrics: all checks passed");
+
+// A 404 for a row that is gone is not "this server has no such route yet": only the framework's own route miss counts.
+{
+  const { noRoute } = await import("./aiMetrics");
+  class ApiError extends Error {
+    constructor(public status: number, public body: unknown) {
+      super("x");
+    }
+  }
+  if (!noRoute(new ApiError(404, { message: "Route POST:/clients/x/dm/ai/knowledge not found", error: "Not Found", statusCode: 404 }))) throw new Error("a missing route is not seen");
+  if (noRoute(new ApiError(404, { error: "source not found" }))) throw new Error("a row that is gone reads as a missing route");
+  if (noRoute(new ApiError(500, { message: "Route x not found" })) || noRoute(new Error("x"))) throw new Error("noRoute is too wide");
+}

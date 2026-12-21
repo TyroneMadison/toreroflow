@@ -5,7 +5,7 @@ import { ApiError, type ClientSummary } from "../../lib/api";
 import { useIsPhone } from "../../lib/phone";
 import { usePageHead } from "../../lib/pageHead";
 import { PF_ID } from "../../lib/platforms";
-import { askLines, groupSources, kindTag, knowledgeLink, plural, sourcePill } from "../../lib/aiMetrics";
+import { askLines, groupSources, kindTag, knowledgeLink, noRoute, plural, sourcePill } from "../../lib/aiMetrics";
 import { aiResponder, KNOWLEDGE_GROUPS, type KnowledgeSource, type ResponderAccount, type TestResult } from "../../lib/aiResponder";
 import { CouldNotLoad, Dialog, I, Skeleton, Switch } from "../automations/parts";
 import { LabelPill } from "./AiSent";
@@ -27,7 +27,6 @@ const MAX_BYTES = 25 * 1024 * 1024;
 const POLL_MS = 5000;
 /** Questions anyone might ask, so the panel works for every brand. */
 const PRESETS = ["Is anything free this weekend?", "How much is it?", "Do I need a deposit?", "How do I book?"];
-const gone = (e: unknown): boolean => e instanceof ApiError && e.status === 404;
 const acctName = (a: { platform: string; handle: string }): string => (a.platform === "facebook" ? "Messenger" : `@${a.handle}`);
 
 export default function AiKnowledge({
@@ -65,7 +64,7 @@ export default function AiKnowledge({
       setErr(false);
     } catch (e) {
       // A server without this route yet answers 404: an empty knowledge base, not an error.
-      if (gone(e)) setList((l) => l ?? []);
+      if (noRoute(e)) setList((l) => l ?? []);
       else setErr(true);
     }
   }, [client.id]);
@@ -104,7 +103,7 @@ export default function AiKnowledge({
       toast.success(`${plural(ok.length, "file")} added. The AI is reading ${ok.length === 1 ? "it" : "them"} now.`);
     } catch (e) {
       if (e instanceof ApiError && e.status === 413) toast.error("That upload is too big. Each file can be up to 25 MB.");
-      else if (gone(e)) toast.error("This server cannot add files to the knowledge base yet.");
+      else if (noRoute(e)) toast.error("This server cannot add files to the knowledge base yet.");
       else toast.fail("Could not add the files", e);
     } finally {
       setBusy(null);
@@ -121,7 +120,7 @@ export default function AiKnowledge({
       toast.success(whole ? "Reading the whole site now. Its pages show here as they finish." : "Reading that page now.");
       void changed();
     } catch (e) {
-      if (gone(e)) toast.error("This server cannot add links to the knowledge base yet.");
+      if (noRoute(e)) toast.error("This server cannot add links to the knowledge base yet.");
       else toast.fail("Could not add the link", e);
     } finally {
       setBusy(null);
@@ -140,8 +139,10 @@ export default function AiKnowledge({
       toast.success(what === "remove" ? (s.kind === "correction" ? "Removed. The AI forgot that fix." : "Removed. The AI no longer answers from it.") : what === "read" ? `Reading ${s.name} again.` : `The AI answers from ${s.name} now.`);
       void changed();
     } catch (e) {
-      if (gone(e)) toast.error("This server cannot change the knowledge base yet.");
+      if (noRoute(e)) toast.error("This server cannot change the knowledge base yet.");
       else toast.fail("Could not change it", e);
+      // A row someone else already removed answers 404 too: show the list as it is now.
+      void load();
     } finally {
       setBusy(null);
       setConfirm(null);
@@ -426,7 +427,7 @@ function Ask({ phone, clientId, accounts: loaded, viewer }: { phone: boolean; cl
       setTurns((t) => [...t, { q: question, out }]);
       setText("");
     } catch (e) {
-      if (gone(e)) toast.error("This server cannot answer test questions yet.");
+      if (noRoute(e)) toast.error("This server cannot answer test questions yet.");
       else toast.fail("The AI could not answer", e);
     } finally {
       setAsking(null);

@@ -24,7 +24,7 @@ import { usePhoneBar } from "../../lib/phoneBar";
 import { PF_ID } from "../../lib/platforms";
 import { aiSetupPath, linkProps, navigatePath, pathLinkProps, setQuery, useRoute } from "../../lib/routes";
 import { channelName, tone, who } from "../../lib/inbox";
-import { deployRefusal, FOLLOW_SHORT, FOLLOW_TEXT, linkRows, NEEDS_SETUP, neverSummary, plural, queueNote, REPLY_WAIT_TEXT, responderBand, sourcesSummary, waitText } from "../../lib/aiMetrics";
+import { deployRefusal, FOLLOW_SHORT, FOLLOW_TEXT, linkRows, NEEDS_SETUP, neverSummary, noRoute, plural, queueNote, REPLY_WAIT_TEXT, responderBand, sourcesSummary, waitText } from "../../lib/aiMetrics";
 import { aiResponder, refusalOf, refusalText, type ResponderAccount, type ResponderOverview, type ResponderQueueRow, type SourceCheck, type TestResult } from "../../lib/aiResponder";
 import { useAppState } from "../../state/AppState";
 import { CouldNotLoad, Dialog, I, Skeleton, Switch } from "../automations/parts";
@@ -147,7 +147,7 @@ export default function AiReplies({ client, onOpenThread }: { client: ClientSumm
       const reason = refusalOf(e);
       if (on && e instanceof ApiError && e.status === 400 && reason) {
         toast.error(`${name} stays off. ${deployRefusal(reason, refusalText(e))}`, NEEDS_SETUP.includes(reason) ? { label: "Open setup", run: () => navigatePath(aiSetupPath()) } : undefined);
-      } else if (on && e instanceof ApiError && e.status === 404) toast.error(`${name} stays off. This server cannot turn the AI Responder on yet.`);
+      } else if (on && noRoute(e)) toast.error(`${name} stays off. This server cannot turn the AI Responder on yet.`);
       else toast.fail("Could not change it", e);
     } finally {
       setBusyId(null);
