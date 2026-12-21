@@ -9,7 +9,7 @@
 declare const process: { cwd(): string };
 // @ts-expect-error node's fs is not in this package's browser tsconfig on purpose (see motion.check.ts).
 import { existsSync, readFileSync } from "node:fs";
-import { dmAiSettingsOf, type DmAiAccountView, type DmAiOverview, type DmAiQueueRow, type DmMetricsView } from "@toreroflow/core";
+import { dmAiSettingsOf, dmAiSettingsPatchSchema, readDmAiDecision, type DmAiAccountView, type DmAiLink, type DmAiOverview, type DmAiQueueRow, type DmMetricsView } from "@toreroflow/core";
 import {
   aiBand,
   askLines,
@@ -29,10 +29,13 @@ import {
   knowledgeLink,
   kpiText,
   knowsSummary,
+  linkRows,
   metricsCsv,
+  missedLink,
   needsLook,
   neverSummary,
   niceMax,
+  pickNote,
   queueNote,
   REPLY_WAIT_TEXT,
   responderBand,
@@ -125,6 +128,9 @@ for (const r of ["needs_key", "needs_source_key", "needs_alert", "autopilot_need
 }
 if (!/text/.test(deployRefusal("needs_alert"))) throw new Error("needs_alert must name the text alert");
 eq(deployRefusal("something_new"), deployRefusal(null), "an unknown reason reads as a plain failure");
+// The server's own sentence wins: it names the source that did not answer, where ours can only say "save the key".
+const said = "These live sources could not be read just now: Fleet. Check the website key and the links, then deploy.";
+eq([deployRefusal("needs_source_key", said), deployRefusal("needs_source_key", "  ")], [said, deployRefusal("needs_source_key")], "a refused deploy shows the server's sentence when it sent one");
 // The checklist mirrors the server's checks: nothing saved is all red, and the alert row is its own row (C7).
 const srcOf = (kind: string) => ({ kind, url: "https://example.com/x" }) as unknown as DmAiOverview["brand"]["sources"][number];
 const none = setupChecks({ brand: null, accounts: [], picked: [], knowledge: null, tests: null });
@@ -149,6 +155,34 @@ eq(okOf({ picked: ["a", "b"] }, "accounts"), false, "an account not connected th
 eq(okOf({ tests: { ...full.tests, passed: 23 } }, "tests"), false, "one failed test blocks");
 eq(okOf({ tests: { ...full.tests, at: "2026-12-19T09:00:00Z" } }, "tests"), false, "a test run over a day old blocks");
 eq(okOf({ knowledge: { total: 2, ready: 0, reading: 2, review: 0 } }, "knowledge"), false, "sources still reading are not ready");
+// A saved website key is green only while every live source answers: Deploy reads them again and refuses on one that does not.
+const downRow = setupChecks({ ...full, down: ["Fleet", "Promo codes"] }).find((c) => c.id === "source")!;
+eq([downRow.ok, downRow.note], [false, "Could not read Fleet, Promo codes. Check the key and the links"], "a source that does not read turns the Website key row red and names it");
+eq([okOf({ down: [] }, "source"), okOf({ down: null }, "source")], [true, true], "every source read, or not checked yet: the saved key stays green");
+// Step 2: an account not connected through Instagram cannot be picked, and says why (DESIGN 4.6).
+eq(
+  [pickNote({ native: false, enabled: false }, false), pickNote({ native: true, enabled: false }, false), pickNote({ native: true, enabled: false }, true), pickNote({ native: true, enabled: true }, true)],
+  ["Connect Instagram first", "Stays quiet on this account", "Starts when you deploy", "Live now"],
+  "the step 2 switch notes",
+);
+
+// ---- How it answers: the links a reply may send (Q5). The sheet saves them per account, and the cleaner keeps only those. ----
+const typedLinks: DmAiLink[] = [
+  { label: " Investor page ", url: "example.com/invest" },
+  { label: "", url: "https://" },
+  { label: "Ebook", url: "http://shop.example.store/guide" },
+];
+const savedLinks = linkRows(typedLinks)!;
+eq(savedLinks, [{ label: "Investor page", url: "https://example.com/invest" }, { label: "Ebook", url: "https://shop.example.store/guide" }], "link rows as the settings route takes them: an untouched row dropped, https added");
+if (!dmAiSettingsPatchSchema.safeParse({ links: savedLinks }).success) throw new Error("the settings route would refuse the links the sheet saves");
+eq([linkRows([{ label: "", url: "example.com/x" }]), linkRows([{ label: "Shop", url: "not a link" }])], [null, null], "a link with no name, or a name with no link, is not saved");
+const ebookReply = JSON.stringify({ label: "ebook", action: "reply", handoff: "none", bubbles: ["its right here shop.example.store/guide"], asked: false, note: "", reason: "" });
+eq(
+  [readDmAiDecision(ebookReply, { links: [] }).bubbles, readDmAiDecision(ebookReply, { links: savedLinks }).bubbles],
+  [["its right here"], ["its right here shop.example.store/guide"]],
+  "a link is sent only once it is saved for the account",
+);
+eq([missedLink("the messages do not hold /example\\.com\\/invest/i"), missedLink("the messages do not hold /\\?/"), missedLink("label is none, expected ebook"), missedLink(null)], [true, false, false, false], "a failed test that wanted a link");
 // The line beside Deploy (mockup PhoneSetup).
 const green = setupChecks(full);
 eq(deployHint(green, 0, false, false), "Turn on an account and tick the box", "nothing picked, box empty");
@@ -222,12 +256,19 @@ const ai = read("src/components/ai/AiReplies.tsx");
 for (const t of ["Says so if someone asks whether it is a bot", "Needs you", "Reply wait", "Never auto-reply to", "What the AI knows", "Try a test message", "Let the AI answer again", "Tag as friend", "Stop all AI sending", "ai.power", "AI Responder", '? "On" : "Off"', "Live sources", "ai.sources", "ai.sources.check", "Opted out: the AI stays quiet in this chat"]) {
   if (!ai.includes(t)) throw new Error(`AI Responder lost "${t}"`);
 }
+// The Edit sheet saves each account's allowed links and its daily cap (Q5, Q2): without them two launch tests can never pass.
+for (const t of ["Links it can send", "links: clean", "Most replies a day", "dailyCap: most", "export function AnswersDialog("]) if (!ai.includes(t)) throw new Error(`How it answers lost "${t}"`);
 // The page never turns anything on by itself: on goes through the deploy route, which checks everything again.
 if (/enabled:\s*true/.test(ai)) throw new Error("AiReplies sends enabled: true: turning on goes through the deploy route only");
 if (!ai.includes("aiResponder.deploy(")) throw new Error("the account switch must turn on through the deploy route");
 const setup = read("src/components/ai/AiResponderSetup.tsx");
 if (/enabled:\s*true/.test(setup)) throw new Error("the setup sends enabled: true: turning on goes through the deploy route only");
 for (const t of ["aiResponder.deploy(", "The old keyword bot is switched off", "Deployed", "ai.setup.deploy", "What should it know?", "Where should it answer?", "Ready to deploy"]) {
+  if (!setup.includes(t)) throw new Error(`the AI Responder setup lost "${t}"`);
+}
+// The wizard reads the live sources the way Deploy does, shows the server's own refusal, keeps the keys button on a green
+// Website key row, sends a non-native account to Connect Instagram, and opens the allowed links when a link test fails.
+for (const t of [".checkSources(client.id)", "refusalText(e)", 'c.ok && c.id !== "source"', "pickNote(", "startInstagramConnect(a.accountId", "missedLink(r.why)", "<AnswersDialog "]) {
   if (!setup.includes(t)) throw new Error(`the AI Responder setup lost "${t}"`);
 }
 // The knowledge base and Sent by AI are real screens: Home mounts both, and setup step 1 mounts the knowledge base.
@@ -248,7 +289,7 @@ for (const [f, src] of [["AiKnowledge", kb], ["AiSent", sent]] as const) {
 }
 // One client module holds every AI Responder route.
 const client = read("src/lib/aiResponder.ts");
-for (const t of ["/dm/ai/tests/run", "/dm/ai/deploy", "/dm/ai/sent", "/rate", "/dm/ai/knowledge", "/knowledge/files", "/knowledge/links", "/read", "/accept", "needs_alert", "aiLabel"]) {
+for (const t of ["/dm/ai/tests/run", "/dm/ai/deploy", "/dm/ai/sent", "/rate", "/dm/ai/knowledge", "/knowledge/files", "/knowledge/links", "/read", "/accept", "/dm/ai/brand/check", "needs_alert", "aiLabel"]) {
   if (!client.includes(t)) throw new Error(`the AI Responder client lost ${t}`);
 }
 const inbox = read("src/components/inbox/Inbox.tsx");

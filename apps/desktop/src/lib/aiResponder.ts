@@ -99,6 +99,22 @@ export function refusalOf(e: unknown): string | null {
   const b = e.body as { reason?: unknown; error?: unknown };
   return typeof b.reason === "string" ? b.reason : typeof b.error === "string" ? b.error : null;
 }
+/** The server's own sentence beside a `reason` code (its `error`), or null. It names what is wrong: which source, which account, how many tests. */
+export function refusalText(e: unknown): string | null {
+  if (!(e instanceof ApiError) || typeof e.body !== "object" || e.body === null) return null;
+  const b = e.body as { reason?: unknown; error?: unknown };
+  return typeof b.reason === "string" && typeof b.error === "string" && b.error.trim() ? b.error.trim() : null;
+}
+
+/** One live source read just now (POST /dm/ai/brand/check): whether it answered, never its data or a key. */
+export interface SourceCheck {
+  kind: string;
+  label: string;
+  url: string;
+  ok: boolean;
+  error: string | null;
+  count: number | null;
+}
 
 // -----------------------------------------------------------------------------
 // GET /clients/:id/dm/ai/sent and POST /drafts/:draftId/rate (new)
@@ -215,6 +231,8 @@ export const aiResponder = {
   test: (clientId: string, body: TestBody) => api.post<TestResult>(`/clients/${clientId}/dm/ai/test`, body),
   /** Runs the whole test set on the brand's key. 409 while a run is going. */
   runTests: (clientId: string) => api.post<TestRun>(`/clients/${clientId}/dm/ai/tests/run`, {}),
+  /** Reads every live source now, the same read Deploy makes before it turns anything on. */
+  checkSources: (clientId: string) => api.post<{ results: SourceCheck[] }>(`/clients/${clientId}/dm/ai/brand/check`),
   /** The only way an account is switched on. Refused with a DeployReason (see refusalOf). */
   deploy: (clientId: string, body: DeployBody) => api.post<{ ok: true; accounts: ResponderAccount[] }>(`/clients/${clientId}/dm/ai/deploy`, body),
   sent: (clientId: string, q: SentQuery = {}) => api.get<SentPage>(`/clients/${clientId}/dm/ai/sent${queryOf(q)}`),

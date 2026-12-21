@@ -1,17 +1,18 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { DM_AI_FOLLOW_MS, DM_AI_REPLY_WAIT_MS, type DmAiSettingsPatch } from "@toreroflow/core";
+import { startInstagramConnect } from "../DmConnect";
 import { useToast } from "../Toasts";
 import { api, ApiError, type ClientSummary } from "../../lib/api";
 import { useIsPhone } from "../../lib/phone";
 import { usePageHead } from "../../lib/pageHead";
 import { usePhoneBar } from "../../lib/phoneBar";
 import { AI_SETUP, currentRoute, navigate, setQuery, useRoute } from "../../lib/routes";
-import { deployHint, deployRefusal, FOLLOW_SHORT, FOLLOW_TEXT, plural, REPLY_WAIT_TEXT, setupChecks, type SetupCheck } from "../../lib/aiMetrics";
-import { aiResponder, refusalOf, type ResponderAccount, type ResponderOverview, type TestRun } from "../../lib/aiResponder";
+import { deployHint, deployRefusal, FOLLOW_SHORT, FOLLOW_TEXT, missedLink, pickNote, plural, REPLY_WAIT_TEXT, setupChecks, type SetupCheck } from "../../lib/aiMetrics";
+import { aiResponder, refusalOf, refusalText, type ResponderAccount, type ResponderOverview, type TestRun } from "../../lib/aiResponder";
 import { useAppState } from "../../state/AppState";
 import { CouldNotLoad, I, Skeleton } from "../automations/parts";
 import AiKnowledge from "./AiKnowledge";
-import { AccountSwitch, SourcesDialog } from "./AiReplies";
+import { AccountSwitch, AnswersDialog, SourcesDialog } from "./AiReplies";
 import "./areas.css";
 
 /**
@@ -26,6 +27,8 @@ import "./areas.css";
 
 const RETRY_MS = 15_000;
 const POLL_MS = 30_000;
+/** Connected through the Instagram login: the only kind of account Deploy turns on. */
+const isNative = (a: ResponderAccount) => a.native ?? a.canAutopilot;
 
 export default function AiResponderSetup({ client }: { client: ClientSummary }) {
   const isPhone = useIsPhone();
@@ -46,6 +49,11 @@ export default function AiResponderSetup({ client }: { client: ClientSummary }) 
   const [busy, setBusy] = useState<string | null>(null);
   const [refused, setRefused] = useState<string | null>(null);
   const [keys, setKeys] = useState(false);
+  /** The account whose "How it answers" sheet is open ("" is the first one). null: closed. */
+  const [answers, setAnswers] = useState<string | null>(null);
+  /** The live sources the server could not read just now. null: not checked yet. */
+  const [down, setDown] = useState<string[] | null>(null);
+  const [probe, setProbe] = useState(0);
 
   const load = useCallback(async () => {
     try {
@@ -67,6 +75,22 @@ export default function AiResponderSetup({ client }: { client: ClientSummary }) 
   useEffect(() => {
     if (data) setPicked((p) => p ?? data.accounts.filter((a) => a.platform === "instagram" && a.settings.enabled).map((a) => a.accountId));
   }, [data]);
+  // Deploy reads every live source again and refuses when one does not answer. The same read here,
+  // on step 3 and after the keys change, so the Website key row is red before the press and not after it.
+  const brand = data?.brand ?? null;
+  const canProbe = step === 3 && !viewer && !!brand?.hasSourceKey && brand.sources.some((x) => (x.kind as string) !== "alert");
+  const srcSig = brand ? JSON.stringify([brand.sourceKeyLast4, brand.sources]) : "";
+  useEffect(() => {
+    if (!canProbe) return;
+    let on = true;
+    aiResponder
+      .checkSources(client.id)
+      .then((r) => on && setDown([...new Set(r.results.filter((x) => !x.ok).map((x) => x.label))]))
+      .catch(() => on && setDown(null));
+    return () => {
+      on = false;
+    };
+  }, [canProbe, srcSig, probe, client.id]);
   // ?step belongs to this page: it goes when the page does.
   useEffect(
     () => () => {
@@ -85,10 +109,11 @@ export default function AiResponderSetup({ client }: { client: ClientSummary }) 
   const tests = run ?? data?.responder?.tests ?? null;
   const checks = setupChecks({
     brand: data?.brand ?? null,
-    accounts: ig.map((a) => ({ accountId: a.accountId, handle: a.handle, native: a.native ?? a.canAutopilot })),
+    accounts: ig.map((a) => ({ accountId: a.accountId, handle: a.handle, native: isNative(a) })),
     picked: chosen,
     knowledge: kn,
     tests,
+    down,
   });
   const ready = !live && chosen.length > 0 && botOff && checks.every((c) => c.ok);
   const hint = deployHint(checks, chosen.length, botOff, live);
@@ -121,8 +146,11 @@ export default function AiResponderSetup({ client }: { client: ClientSummary }) 
       await load();
     } catch (e) {
       const reason = refusalOf(e);
-      if (e instanceof ApiError && e.status === 400 && reason) setRefused(deployRefusal(reason));
-      else if (e instanceof ApiError && e.status === 404) setRefused("This server cannot deploy the AI Responder yet. Nothing was switched on.");
+      if (e instanceof ApiError && e.status === 400 && reason) {
+        // The server's own sentence: it names the source, the account or the tests that stopped it.
+        setRefused(deployRefusal(reason, refusalText(e)));
+        if (reason === "needs_source_key") setProbe((n) => n + 1);
+      } else if (e instanceof ApiError && e.status === 404) setRefused("This server cannot deploy the AI Responder yet. Nothing was switched on.");
       else toast.fail("Could not deploy", e);
     } finally {
       setBusy(null);
@@ -189,14 +217,16 @@ export default function AiResponderSetup({ client }: { client: ClientSummary }) 
       <div className="wa-swlist">
         {ig.map((a) => {
           const on = chosen.includes(a.accountId);
+          const native = isNative(a);
           return (
             <AccountSwitch
               key={a.accountId}
               account={a}
               on={on}
-              note={on ? (a.settings.enabled ? "Live now" : "Starts when you deploy") : "Stays quiet on this account"}
+              note={pickNote({ native, enabled: a.settings.enabled }, on)}
               busy={busy === a.accountId}
-              disabled={viewer || busy === "deploy"}
+              // Not connected through Instagram: it cannot be picked, because Deploy would refuse every account with it.
+              disabled={viewer || busy === "deploy" || (!native && !on)}
               onChange={(v) => void pick(a, v)}
               testId="ai.setup.account"
             />
@@ -208,6 +238,19 @@ export default function AiResponderSetup({ client }: { client: ClientSummary }) 
             <AccountSwitch key={a.accountId} account={a} on={false} note="Instagram only for now" disabled onChange={() => undefined} testId="ai.setup.account.later" />
           ))}
       </div>
+      {ig
+        .filter((a) => !isNative(a))
+        .map((a) => (
+          <div key={a.accountId} className={isPhone ? "au-slim warn" : "au-notice warn"} data-testid="ai.setup.connect">
+            <I name="i-alert" />
+            <span className="grow">@{a.handle} is not connected through Instagram yet, so it cannot answer on its own.</span>
+            {!viewer && (
+              <button type="button" className={isPhone ? "mb-btn sm" : "ibx-btn"} onClick={() => void startInstagramConnect(a.accountId, toast)}>
+                Connect Instagram
+              </button>
+            )}
+          </div>
+        ))}
       {!ig.length && <p className="au-help warn">No Instagram account is connected yet. Connect one in Connected Accounts first.</p>}
       {isPhone ? (
         <div className="au-mstats wa-mst">
@@ -234,7 +277,8 @@ export default function AiResponderSetup({ client }: { client: ClientSummary }) 
     </>
   );
 
-  // What a row that is not green offers. The tests can always be run again.
+  // What a row that is not green offers. The tests can always be run again, and the Website key row
+  // keeps its button when green: a saved key can still be the wrong one.
   const action = (c: SetupCheck) => {
     if (viewer || live) return null;
     const btn = isPhone ? "mb-btn sm" : "ibx-btn";
@@ -245,7 +289,7 @@ export default function AiResponderSetup({ client }: { client: ClientSummary }) 
         </button>
       );
     }
-    if (c.ok) return null;
+    if (c.ok && c.id !== "source") return null;
     if (c.id === "accounts" || c.id === "knowledge") {
       return (
         <button type="button" className={btn} onClick={() => setStep(c.id === "accounts" ? 2 : 1)}>
@@ -255,7 +299,7 @@ export default function AiResponderSetup({ client }: { client: ClientSummary }) 
     }
     return (
       <button type="button" className={btn} onClick={() => setKeys(true)} data-testid={`ai.setup.fix.${c.id}`}>
-        {isPhone ? "Add it" : "Keys and live sources"}
+        {isPhone ? (c.ok ? "Edit" : "Add it") : "Keys and live sources"}
       </button>
     );
   };
@@ -293,6 +337,17 @@ export default function AiResponderSetup({ client }: { client: ClientSummary }) 
           {r.name}: {r.why ?? "did not pass"}
         </p>
       ))}
+      {failed.some((r) => missedLink(r.why)) && (
+        <div className={isPhone ? "au-slim info" : "au-notice info wa-note"} data-testid="ai.setup.linkhint">
+          <I name="i-info" />
+          <span className="grow">A reply keeps only the links saved for its account and the ones in the live sources. Save the missing link on each account, then run the tests again.</span>
+          {!viewer && (
+            <button type="button" className={isPhone ? "mb-btn sm" : "ibx-btn"} onClick={() => setAnswers("")} data-testid="ai.setup.links">
+              Allowed links
+            </button>
+          )}
+        </div>
+      )}
       <button type="button" role="checkbox" aria-checked={botOff || live} className="au-check wa-tick" disabled={viewer || live} onClick={() => setBotOff((v) => !v)} data-testid="ai.setup.botoff">
         <span className="box">{(botOff || live) && <I name="i-check" />}</span>
         <span className="lt">
@@ -332,19 +387,31 @@ export default function AiResponderSetup({ client }: { client: ClientSummary }) 
     </button>
   );
   const footHint = step === 3 ? hint : step === 2 && !chosen.length ? "Switch an account on to deploy" : "";
-  const dialogs = keys && data.brand && (
-    <SourcesDialog
-      phone={isPhone}
-      clientId={client.id}
-      brandName={client.name}
-      brand={data.brand}
-      viewer={viewer}
-      onSaved={(brand) => {
-        setData((d) => d && { ...d, brand });
-        void load();
-      }}
-      onClose={() => setKeys(false)}
-    />
+  const answersAcct = answers === null ? null : (ig.find((a) => a.accountId === answers) ?? ig[0] ?? null);
+  const dialogs = (
+    <>
+      {keys && data.brand && (
+        <SourcesDialog
+          phone={isPhone}
+          clientId={client.id}
+          brandName={client.name}
+          brand={data.brand}
+          viewer={viewer}
+          onSaved={(brand) => {
+            setData((d) => d && { ...d, brand });
+            void load();
+          }}
+          onClose={() => {
+            setKeys(false);
+            // Read the sources again: the key or a link may have just been fixed.
+            setProbe((n) => n + 1);
+          }}
+        />
+      )}
+      {answersAcct && (
+        <AnswersDialog phone={isPhone} clientId={client.id} account={answersAcct} accounts={ig} brand={data.brand ?? null} viewer={viewer} onPick={setAnswers} onSaved={() => void load()} onClose={() => setAnswers(null)} />
+      )}
+    </>
   );
   const viewerNote = viewer && (
     <div className={isPhone ? "au-slim info" : "au-notice info"}>

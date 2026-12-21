@@ -10,6 +10,7 @@ import {
   type DmAiAccountView,
   type DmAiBrandView,
   type DmAiLabel,
+  type DmAiLink,
   type DmAiOverview,
   type DmAiQueueRow,
   type DmAiSettings,
@@ -159,7 +160,9 @@ export const DEPLOY_REFUSAL: Record<DeployReason, string> = {
 };
 /** Reasons the setup wizard fixes, so the Home offers to open it. */
 export const NEEDS_SETUP: readonly string[] = ["no_knowledge", "tests_not_passed", "bot_still_on"];
-export const deployRefusal = (reason: string | null): string => (reason && (DEPLOY_REFUSAL as Record<string, string>)[reason]) || "The server did not turn it on. Try again in a minute.";
+/** A refused deploy in plain words: the server's own sentence when it sent one (it names the source or the account), else ours for the code. */
+export const deployRefusal = (reason: string | null, said?: string | null): string =>
+  said?.trim() || (reason && (DEPLOY_REFUSAL as Record<string, string>)[reason]) || "The server did not turn it on. Try again in a minute.";
 
 type BandAccount = { platform: string; handle: string; settings: { enabled: boolean } };
 const acctName = (a: BandAccount) => (a.platform === "facebook" ? "Messenger" : `@${a.handle}`);
@@ -202,6 +205,8 @@ export function setupChecks(i: {
   picked: string[];
   knowledge: KnowledgeCounts | null;
   tests: ResponderTests | null;
+  /** The live sources the server could not read just now, by name (POST brand/check). Missing or null: not checked yet. */
+  down?: string[] | null;
   now?: number;
 }): SetupCheck[] {
   const b = i.brand;
@@ -213,9 +218,16 @@ export function setupChecks(i: {
   const t = i.tests;
   const fresh = !!t && (i.now ?? Date.now()) - Date.parse(t.at) < DAY_MS;
   const ready = i.knowledge?.ready ?? 0;
+  const down = i.down ?? [];
   return [
     { id: "key", label: "Claude key", ok: !!b?.hasAnthropicKey, note: b?.hasAnthropicKey ? `Saved, ends in ${b.anthropicKeyLast4 ?? "...."}` : "Not saved yet" },
-    { id: "source", label: "Website key", ok: !!b?.hasSourceKey && live > 0, note: !b?.hasSourceKey ? "Not saved yet" : live ? `Saved. ${plural(live, "live source")}` : "Saved, but there is no live source yet" },
+    {
+      id: "source",
+      label: "Website key",
+      // Deploy reads every live source again and refuses when one does not answer, so a saved key alone is not green.
+      ok: !!b?.hasSourceKey && live > 0 && !down.length,
+      note: !b?.hasSourceKey ? "Not saved yet" : !live ? "Saved, but there is no live source yet" : down.length ? `Could not read ${down.join(", ")}. Check the key and the links` : `Saved. ${plural(live, "live source")}`,
+    },
     { id: "alert", label: "Text alerts", ok: alert, note: alert ? "Set. A handoff sends a text" : "No alert address in the live sources yet" },
     {
       id: "accounts",
@@ -231,6 +243,31 @@ export function setupChecks(i: {
       note: !t ? "Not run yet" : !fresh ? "Last run is over a day old. Run them again" : `${t.passed} of ${t.total} passed`,
     },
   ];
+}
+
+/** The second line of a step 2 switch. An account not connected through Instagram cannot be picked: the deploy route refuses the whole deploy for it. */
+export const pickNote = (a: { native: boolean; enabled: boolean }, on: boolean): string =>
+  !a.native && !on ? "Connect Instagram first" : on ? (a.enabled ? "Live now" : "Starts when you deploy") : "Stays quiet on this account";
+
+/** A failed test that wanted a link the reply did not hold. The cleaner removes every link that is not saved for the account or in a live source, so the fix is saving it. */
+export const missedLink = (why: string | null): boolean => !!why && /do not hold \/.*\\\.[a-z]+\\\//i.test(why);
+
+/**
+ * The Edit sheet's link rows as the settings route takes them: untouched rows
+ * are dropped and a bare host gets https. null when a row has no name or is
+ * not a link, so nothing half-typed is saved.
+ */
+export function linkRows(rows: DmAiLink[]): DmAiLink[] | null {
+  const out: DmAiLink[] = [];
+  for (const r of rows) {
+    const label = r.label.trim();
+    const typed = r.url.trim();
+    if (!label && (!typed || typed === "https://")) continue;
+    const url = knowledgeLink(typed);
+    if (!label || !url) return null;
+    out.push({ label, url });
+  }
+  return out;
 }
 
 /** The line beside the Deploy button: what is still missing, in the order a person fixes it. */

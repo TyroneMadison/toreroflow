@@ -9,6 +9,7 @@ import {
   dmAiBrandPatchSchema,
   type DmAiBrandPatch,
   type DmAiBrandView,
+  type DmAiLink,
   type DmAiOverview,
   type DmAiQueueRow,
   type DmAiSettingsPatch,
@@ -23,8 +24,8 @@ import { usePhoneBar } from "../../lib/phoneBar";
 import { PF_ID } from "../../lib/platforms";
 import { aiSetupPath, linkProps, navigatePath, pathLinkProps, setQuery, useRoute } from "../../lib/routes";
 import { channelName, tone, who } from "../../lib/inbox";
-import { deployRefusal, FOLLOW_SHORT, FOLLOW_TEXT, NEEDS_SETUP, neverSummary, plural, queueNote, REPLY_WAIT_TEXT, responderBand, sourcesSummary, waitText } from "../../lib/aiMetrics";
-import { aiResponder, refusalOf, type ResponderAccount, type ResponderOverview, type ResponderQueueRow, type TestResult } from "../../lib/aiResponder";
+import { deployRefusal, FOLLOW_SHORT, FOLLOW_TEXT, linkRows, NEEDS_SETUP, neverSummary, plural, queueNote, REPLY_WAIT_TEXT, responderBand, sourcesSummary, waitText } from "../../lib/aiMetrics";
+import { aiResponder, refusalOf, refusalText, type ResponderAccount, type ResponderOverview, type ResponderQueueRow, type SourceCheck, type TestResult } from "../../lib/aiResponder";
 import { useAppState } from "../../state/AppState";
 import { CouldNotLoad, Dialog, I, Skeleton, Switch } from "../automations/parts";
 import { Avatar } from "../inbox/parts";
@@ -145,7 +146,7 @@ export default function AiReplies({ client, onOpenThread }: { client: ClientSumm
     } catch (e) {
       const reason = refusalOf(e);
       if (on && e instanceof ApiError && e.status === 400 && reason) {
-        toast.error(`${name} stays off. ${deployRefusal(reason)}`, NEEDS_SETUP.includes(reason) ? { label: "Open setup", run: () => navigatePath(aiSetupPath()) } : undefined);
+        toast.error(`${name} stays off. ${deployRefusal(reason, refusalText(e))}`, NEEDS_SETUP.includes(reason) ? { label: "Open setup", run: () => navigatePath(aiSetupPath()) } : undefined);
       } else if (on && e instanceof ApiError && e.status === 404) toast.error(`${name} stays off. This server cannot turn the AI Responder on yet.`);
       else toast.fail("Could not change it", e);
     } finally {
@@ -742,7 +743,8 @@ function QueueMenu({ row, phone, viewer, onClose, onOpen, onAction }: { row: DmA
 }
 
 // -----------------------------------------------------------------------------
-// How it answers: the Edit sheet (each account's voice, and the assistant line)
+// How it answers: the Edit sheet (each account's voice, the links it may send,
+// its daily cap, and the assistant line)
 // -----------------------------------------------------------------------------
 
 const fieldOf = (phone: boolean) => (labelText: string, body: ReactNode, help?: string) => (
@@ -753,7 +755,7 @@ const fieldOf = (phone: boolean) => (labelText: string, body: ReactNode, help?: 
   </div>
 );
 
-function AnswersDialog({
+export function AnswersDialog({
   phone,
   clientId,
   account,
@@ -776,16 +778,34 @@ function AnswersDialog({
 }) {
   const toast = useToast();
   const [voice, setVoice] = useState(account.settings.instructions);
-  // Another account picked: its own voice. Not on every refresh, which would wipe what is being typed.
-  useEffect(() => setVoice(account.settings.instructions), [account.accountId]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [links, setLinks] = useState<DmAiLink[]>(account.settings.links);
+  // Text while it is typed, so the field can be emptied on the way to a new number.
+  const [cap, setCap] = useState(String(account.settings.dailyCap));
+  // Another account picked: its own voice, links and cap. Not on every refresh, which would wipe what is being typed.
+  useEffect(() => {
+    setVoice(account.settings.instructions);
+    setLinks(account.settings.links);
+    setCap(String(account.settings.dailyCap));
+  }, [account.accountId]); // eslint-disable-line react-hooks/exhaustive-deps
+  const setLink = (i: number, patch: Partial<DmAiLink>) => setLinks(links.map((x, k) => (k === i ? { ...x, ...patch } : x)));
   const [disclose, setDisclose] = useState(brand?.disclose ?? false);
   const [busy, setBusy] = useState(false);
   const field = fieldOf(phone);
   const name = acctLabel(account);
   const commit = async () => {
+    const clean = linkRows(links);
+    if (!clean) return toast.error("Each link needs a name and an https address.");
+    const most = Number(cap);
+    if (!Number.isInteger(most) || most < 1 || most > 500) return toast.error("Most replies a day is a whole number from 1 to 500.");
+    // Only what changed goes up.
+    const patch: DmAiSettingsPatch = {
+      ...(voice !== account.settings.instructions ? { instructions: voice } : {}),
+      ...(JSON.stringify(clean) !== JSON.stringify(account.settings.links.map((l) => ({ label: l.label, url: l.url }))) ? { links: clean } : {}),
+      ...(most !== account.settings.dailyCap ? { dailyCap: most } : {}),
+    };
     setBusy(true);
     try {
-      if (voice !== account.settings.instructions) await api.put(`/clients/${clientId}/dm/ai/${account.accountId}`, { instructions: voice } satisfies DmAiSettingsPatch);
+      if (Object.keys(patch).length) await api.put(`/clients/${clientId}/dm/ai/${account.accountId}`, patch);
       if (brand && disclose !== brand.disclose) await api.put(`/clients/${clientId}/dm/ai/brand`, { disclose } satisfies DmAiBrandPatch);
       toast.success("Saved. The next reply uses it.");
       onSaved();
@@ -800,7 +820,7 @@ function AnswersDialog({
     <Dialog
       phone={phone}
       title="How it answers"
-      sub="The voice of each account, and how a chat opens. The rest is the same everywhere."
+      sub="The voice of each account, the links it may send, and how a chat opens. The rest is the same everywhere."
       onClose={onClose}
       foot={
         viewer ? (
@@ -840,6 +860,35 @@ function AnswersDialog({
           `How ${name} talks`,
           <textarea className={phone ? "mb-input au-text" : "au-text"} rows={phone ? 6 : 7} maxLength={4000} value={voice} disabled={viewer} onChange={(e) => setVoice(e.target.value)} placeholder="Short and friendly, the way this account writes. Facts come from the knowledge base and the website." aria-label={`How ${name} talks`} />,
           `${voice.length} / 4000. Each account keeps its own style.`,
+        )}
+        {field(
+          "Links it can send",
+          <div className="au-optlist">
+            {!links.length && <p className="au-help">None yet. {name} sends only the links in the live sources.</p>}
+            {links.map((l, i) => (
+              <div key={i} className="wa-lnkrow">
+                <input className={phone ? "mb-input" : "au-input"} value={l.label} maxLength={40} placeholder="Booking page" disabled={viewer} aria-label="Link name" onChange={(e) => setLink(i, { label: e.target.value })} />
+                <input className={phone ? "mb-input mono" : "au-input mono"} value={l.url} maxLength={500} placeholder="https://" inputMode="url" disabled={viewer} aria-label="Link address" onChange={(e) => setLink(i, { url: e.target.value })} data-testid="ai.answers.link" />
+                {!viewer && (
+                  <button type="button" className="ibx-btn icon ghost" aria-label="Remove link" onClick={() => setLinks(links.filter((_, k) => k !== i))}>
+                    <I name="i-x" />
+                  </button>
+                )}
+              </div>
+            ))}
+            {!viewer && links.length < 5 && (
+              <button type="button" className="au-lnk" onClick={() => setLinks([...links, { label: "", url: "https://" }])} data-testid="ai.answers.addlink">
+                <I name="i-plus" />
+                Add a link
+              </button>
+            )}
+          </div>,
+          "A reply keeps only these and the links in the live sources. Any other link is removed before it is sent.",
+        )}
+        {field(
+          "Most replies a day",
+          <input className={phone ? "mb-input" : "au-input"} type="number" inputMode="numeric" min={1} max={500} value={cap} disabled={viewer} onChange={(e) => setCap(e.target.value)} aria-label="Most replies a day" data-testid="ai.answers.cap" />,
+          `Past this many on ${name} in a day, replies stay drafts for a person to send. ${account.sentToday} sent in the last 24 hours.`,
         )}
         <div className={phone ? "mb-card list au-optlist" : "au-optlist"}>
           <div className="au-optrow">
@@ -989,8 +1038,6 @@ function KeyField({ phone, saved, last4, v, set, viewer, label, placeholder }: {
   );
 }
 
-type SourceCheck = { kind: string; label: string; url: string; ok: boolean; error: string | null; count: number | null };
-
 /** The Live sources fields by their API names, for a message that says which one is wrong. */
 const FIELD_NAMES: Record<string, string> = {
   sources: "Source address",
@@ -1054,7 +1101,7 @@ export function SourcesDialog({ phone, clientId, brandName, brand, viewer, onSav
   const check = async () => {
     setChecking(true);
     try {
-      setChecks((await api.post<{ results: SourceCheck[] }>(`/clients/${clientId}/dm/ai/brand/check`)).results);
+      setChecks((await aiResponder.checkSources(clientId)).results);
     } catch (e) {
       toast.fail("Could not check the sources", e);
     } finally {
