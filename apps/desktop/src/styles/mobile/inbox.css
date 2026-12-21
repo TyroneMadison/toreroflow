@@ -151,6 +151,7 @@
   .ibx-det.ph .ibx-notes{font-size:16px;background:var(--mb-raised);box-shadow:inset 0 0 0 1px var(--mb-hair);min-height:88px;padding:12px 14px;border-radius:14px}
   .ibx-det.ph .ibx-act.mb-card{padding:2px 16px;gap:0}
   .ibx-det.ph .ibx-act .mb-lrow{justify-content:space-between;min-height:52px;font-size:15px}
+  .ibx-det.ph .ibx-act .mb-lrow>span{flex:none}
   .ibx-det.ph .ibx-act .mb-lrow>span{color:var(--mb-muted)}
   .ibx-det.ph .ibx-act .mb-lrow>b{font-weight:600;text-align:right}
   .ibx-detsheet .rp-shf,.ibx-actsheet .rp-shf,.cts-sheet .rp-shf{display:flex;gap:10px}

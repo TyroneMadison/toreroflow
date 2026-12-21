@@ -1661,7 +1661,7 @@ function Composer({
           value={text}
           maxLength={tiktok ? 6000 : 1000}
           disabled={!!rule && !rule.canType}
-          placeholder={rule && !rule.canType ? "The photo goes alone" : `Message ${name}`}
+          placeholder={rule && !rule.canType ? "The photo goes alone" : phone ? "Message" : `Message ${name}`}
           aria-label={`Message ${name}`}
           enterKeyHint="send"
           onChange={(e) => (setText(e.target.value), !e.target.value && setFromDraft(null), grow())}

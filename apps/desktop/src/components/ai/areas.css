@@ -49,13 +49,17 @@
 .wa-aigrid{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:18px;align-items:start}
 @media (max-width:1180px){.wa-aigrid{grid-template-columns:minmax(0,1fr)}}
 .wa-qhead{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px 18px 12px}
-.wa-qrow{display:grid;grid-template-columns:36px minmax(0,1fr) auto 64px;align-items:center;gap:12px;min-height:60px;padding:8px 18px;border-top:1px solid var(--ibx-hs)}
+.wa-qrow{display:grid;grid-template-columns:36px minmax(240px,1fr) minmax(0,auto) 64px;align-items:center;gap:12px;min-height:60px;padding:8px 18px;border-top:1px solid var(--ibx-hs)}
 .wa-qrow .who{min-width:0;display:flex;flex-direction:column;gap:2px}
 .wa-qrow .who b{display:flex;align-items:center;gap:6px;font-size:13.5px;font-weight:650;min-width:0}
 .wa-qrow .who b>span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .wa-qrow .who small{font-size:12.5px;color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .wa-why{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 9px;border-radius:999px;font-size:11.5px;font-weight:650;white-space:nowrap;background:var(--ibx-p3);box-shadow:var(--ibx-ring);color:var(--text-2)}
-.wa-why .ibx-i{width:12px;height:12px}
+.wa-why .ibx-i{width:12px;height:12px;flex:none}
+.wa-qrow .wa-why{min-width:0;max-width:100%;justify-self:end}
+/* "No answer for 4 h" is short and is the point of the row: it is never cut. Only a long hand-off reason shortens. */
+.wa-qrow:has(.wa-why.wait){grid-template-columns:36px minmax(0,1fr) auto 64px}
+.wa-qrow .wa-why>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .wa-why.wait{color:var(--ibx-warn);background:rgba(224,164,88,.15);box-shadow:none}
 .wa-qfoot{padding:10px 18px 14px;border-top:1px solid var(--ibx-hs);font-size:12px;color:var(--text-3);margin:0}
 .wa-qempty{padding:26px 18px;border-top:1px solid var(--ibx-hs);font-size:12.5px;color:var(--text-3);text-align:center;margin:0}
@@ -352,9 +356,18 @@
    is green or red once pressed, and "Teach it" is the white button. */
 .wa-sfilt{flex-wrap:wrap}
 .cts-table.wa-sent{min-width:720px}
+.wa-sent .c-when{width:124px}
+.wa-sent .c-lbl{width:150px}
+.wa-sent .c-q{width:24%}
+.wa-sent .c-ok{width:92px}
+/* A narrow window (a tablet, half a screen): slimmer fixed columns, so the reply and the thumbs fit with no sideways scroll. */
+@media (max-width:1000px){.cts-table.wa-sent{min-width:540px}.wa-sent .c-when{width:100px}.wa-sent .c-lbl{width:118px}.wa-sent .c-ok{width:86px}}
 .cts-table.wa-sent td{height:auto;padding-top:12px;padding-bottom:12px;vertical-align:top}
 .cts-table.wa-sent tr.fx td{padding-top:0;border-top:0}
 .cts-table.wa-sent tbody tr.fx:hover td{background:none}
+/* Narrower still, the table scrolls sideways: the thumbs stay in view, they are what the page is for. */
+.cts-table.wa-sent :is(th,td):last-child{position:sticky;right:0;background:var(--ibx-p1)}
+.cts-table.wa-sent tbody tr:not(.fx):hover td:last-child{background:var(--ibx-p2)}
 .wa-when{display:flex;flex-direction:column;gap:2px;line-height:1.3}
 .wa-when b{font-size:12.5px;font-weight:600}
 .wa-when small{font-size:12px;color:var(--text-3);overflow:hidden;text-overflow:ellipsis}
