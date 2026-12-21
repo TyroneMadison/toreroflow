@@ -415,8 +415,16 @@ assert.equal(dmAccounts.has("sa-old"), false, "data deletion removes the account
 assert.equal((await call("POST", "/oauth/instagram/start/sa-ig", VIEWER)).statusCode, 403, "viewers cannot start a connect");
 res = await call("POST", "/oauth/instagram/start/sa-ig", OWNER);
 assert.equal(res.statusCode, 200);
-const auth = new URL(res.json().authUrl);
+// The link sent is our hand-off page: an instagram.com link tapped on a phone opens the app, which cannot sign in.
+const go = new URL(res.json().authUrl);
+assert.equal(`${go.origin}${go.pathname}`, "https://api.test/oauth/instagram/go");
+const handoff = await call("GET", `${go.pathname}${go.search}`);
+assert.equal(handoff.statusCode, 200);
+assert.match(handoff.body, /Log in to Instagram as @sample\.studio/);
+const auth = new URL(JSON.parse(/var u=("[^"]+")/.exec(handoff.body)![1]!));
 assert.equal(auth.host, "www.instagram.com");
+assert.equal(auth.searchParams.get("state"), go.searchParams.get("state"), "the page hands the same signed state on");
+assert.equal((await call("GET", `${go.pathname}?state=${go.searchParams.get("state")}x`)).statusCode, 400, "a forged hand-off link is refused");
 assert.equal(auth.searchParams.get("client_id"), "123456");
 assert.equal(auth.searchParams.get("redirect_uri"), "https://api.test/oauth/instagram/callback");
 assert.equal(auth.searchParams.get("scope"), "instagram_business_basic,instagram_business_manage_messages,instagram_business_manage_comments");
