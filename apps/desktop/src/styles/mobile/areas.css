@@ -218,8 +218,8 @@
      44px thumbs, a 16px fix box, and the Needs you link in the footer bar. */
   .wa.ph .wa-sseg button span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   /* "Both" takes only its own width, so the two handles share the rest. */
-  .wa.ph .wa-sseg{grid-template-columns:auto;grid-auto-columns:minmax(0,1fr)}
-  .wa.ph .wa-sseg button:first-child{padding:0 14px}
+  .wa.ph .ibx-seg.ph.wa-sseg{grid-template-columns:auto;grid-auto-columns:minmax(0,1fr)}
+  .wa.ph .ibx-seg.ph.wa-sseg button:first-child{padding:0 14px}
   /* A sheet's line under its title is a sentence here: it wraps and is never cut with "...". */
   .au-sheet .mb-ttl small{white-space:normal}
   .wa-scard{display:flex;flex-direction:column;gap:10px}

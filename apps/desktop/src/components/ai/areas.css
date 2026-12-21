@@ -367,6 +367,8 @@
 .cts-table.wa-sent tbody tr.fx:hover td{background:none}
 /* Narrower still, the table scrolls sideways: the thumbs stay in view, they are what the page is for. */
 .cts-table.wa-sent :is(th,td):last-child{position:sticky;right:0;background:var(--ibx-p1)}
+/* The pinned cells are opaque: the scroller sits 1px inside the card and clips to its corners, so they never cover the card's outline. */
+.wa .au-card>.cts-scroll{margin:1px;border-radius:25px}
 .cts-table.wa-sent tbody tr:not(.fx):hover td:last-child{background:var(--ibx-p2)}
 .wa-when{display:flex;flex-direction:column;gap:2px;line-height:1.3}
 .wa-when b{font-size:12.5px;font-weight:600}
