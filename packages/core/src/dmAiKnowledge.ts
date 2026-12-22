@@ -418,6 +418,9 @@ export function knowledgeGap(text: string | null | undefined, results: DmKnowled
 // The knowledge base: what is pinned in every prompt, what is picked per chat
 // ---------------------------------------------------------------------------
 
+/** The largest file the knowledge base takes, in MB: the screen, the API and the worker's reader hold the same line. */
+export const DM_AI_FILE_MAX_MB = 200;
+
 /** One knowledge row, as plain data: the caller reads the rows, core never does. */
 export interface DmAiDoc {
   /** correction and study are pinned; page, transcript, pdf, text and image are picked per chat. */
@@ -594,9 +597,9 @@ const brandPhone = (texts: ReadonlyArray<string>): string | null => texts.join("
 export type DmAiEvent = "message" | "follow1" | "follow2";
 const FOLLOW_HINT: Record<Exclude<DmAiEvent, "message">, string> = {
   follow1:
-    "follow-up 1 of 2. They have not answered for 7 minutes. Write one short message in the account's style, with no pressure. Never ask your last question again, in the same words or in others. Give them something new that fits this chat: one or two live cars that are open for their dates, or the link that fits.",
+    "follow-up 1 of 2. They have not answered for 10 minutes. Write one short message in the account's style, with no pressure. Never ask your last question again, in the same words or in others. Give them something new that fits this chat: one or two live cars that are open for their dates, or the link that fits.",
   follow2:
-    "follow-up 2 of 2, the last one. They have not answered for 7 more minutes. Write one short line that asks nothing and leaves it with them, worded differently from everything you already said.",
+    "follow-up 2 of 2, the last one. They have not answered for 10 more minutes. Write one short line that asks nothing and leaves it with them, worded differently from everything you already said.",
 };
 /** The handoff code of each handoff rule. An own word of the team reads as other. */
 const RULE_CODE: Record<string, DmAiHandoffCode> = { price: "deal", custom: "deal", refund: "complaint", complaint: "complaint", person: "wants_person" };

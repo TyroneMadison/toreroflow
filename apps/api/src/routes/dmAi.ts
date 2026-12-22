@@ -26,7 +26,9 @@ import {
   dmAiBrandPatchSchema,
   dmAiBrandViewOf,
   dmAiChannelOf,
+  DM_AI_FILE_MAX_MB,
   dmAiDisclosureText,
+  dmAiOneMessage,
   dmAiErrorKind,
   dmAiErrorStops,
   dmAiSettingsOf,
@@ -60,7 +62,6 @@ import { publicHost, readableLink } from "../dm/knowledgeLink";
 import { dmSocialAccounts, handoffOf, INBOX_PLATFORMS, ownedClient, threadInclude, threadView, transportOf, zernio, type DmSocial } from "../dm/service";
 import { env } from "../env";
 import { requireAuth } from "../plugins/requireAuth";
-import { MAX_DOCUMENT_UPLOAD_BYTES } from "../uploadLimits";
 
 /**
  * The AI Responder and Metrics (F5).
@@ -176,7 +177,8 @@ const LINK_RE = /https?:\/\/|\b[a-z0-9-]+\.[a-z]{2,}\/\S/i;
 
 /** KnowledgeFile.scope of the Responder's knowledge base. Ideas and Studio read "studio" rows only. */
 export const KB_SCOPE = "responder";
-const KB_FILE_MAX = MAX_DOCUMENT_UPLOAD_BYTES;
+const KB_FILE_MAX = DM_AI_FILE_MAX_MB * 1024 * 1024;
+const KB_TOO_BIG = `Each file can be up to ${DM_AI_FILE_MAX_MB} MB.`;
 const KB_FILES_MAX = 10;
 const KB_UNREADABLE = "The AI cannot read this kind of file. Save it as PDF or text.";
 /**
@@ -780,7 +782,7 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
       ];
       // A handoff rule, a photo or a source that is down comes back as a handoff with its code and the holding line.
       const d = r.decision;
-      return { action: d.action, label: d.label, handoff: d.handoff, asked: d.asked, bubbles: d.bubbles, reason: d.reason, note: d.note, rule: r.rule, sources, source: used[0]?.name ?? null, used };
+      return { action: d.action, label: d.label, handoff: d.handoff, asked: d.asked, bubbles: dmAiOneMessage(d.bubbles), reason: d.reason, note: d.note, rule: r.rule, sources, source: used[0]?.name ?? null, used };
     } catch (e) {
       return reply.status(502).send({ error: modelError(e, request.log).text });
     }
@@ -1140,7 +1142,7 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
   });
 
   /**
-   * Dropped files: 1 to 10 a call, 25 MB each. What a file is comes from its
+   * Dropped files: 1 to 10 a call, DM_AI_FILE_MAX_MB each. What a file is comes from its
    * bytes (kbFileOf), never from its name. Each stored file becomes a row the
    * worker reads (the "knowledge" queue). A file the AI cannot read is refused
    * on its own and the rest of the drop is stored: the answer says which
@@ -1166,7 +1168,7 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
         await pipeline(part.file, createWriteStream(drop));
         const { size } = await fs.stat(drop);
         if (part.file.truncated || size > KB_FILE_MAX) {
-          problem = { status: 413, error: "Each file can be up to 25 MB." };
+          problem = { status: 413, error: KB_TOO_BIG };
           break;
         }
         const is = size ? await kbFileOf(drop) : null;
@@ -1191,7 +1193,7 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
       problem = tooMany
         ? { status: 413, error: `Add up to ${KB_FILES_MAX} files at a time.` }
         : tooBig
-          ? { status: 413, error: "Each file can be up to 25 MB." }
+          ? { status: 413, error: KB_TOO_BIG }
           : { status: 500, error: "Something went wrong saving those files. Try again." };
     }
     if (drop) await fs.rm(drop, { force: true });

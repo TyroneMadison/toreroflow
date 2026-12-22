@@ -1043,7 +1043,7 @@ function Conversation({
   const [actionsFor, setActionsFor] = useState<DmMessageView | null>(null);
   const [rate, setRate] = useState(1);
   const msgsRef = useRef<HTMLDivElement>(null);
-  // AI Responder: what the AI did here ("No reply for 7 minutes. Follow-up 1 of 2") reads as lines between the bubbles.
+  // AI Responder: what the AI did here ("No reply for 10 minutes. Follow-up 1 of 2") reads as lines between the bubbles.
   const notes = threadAiInfo(detail).events;
   const items = useMemo(() => threadItems(detail?.messages ?? [], undefined, notes), [detail?.messages, notes]);
   const byExternal = useMemo(() => new Map((detail?.messages ?? []).map((m) => [m.externalId, m])), [detail?.messages]);

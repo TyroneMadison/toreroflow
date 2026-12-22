@@ -21,6 +21,7 @@ import {
   dmAiLeadType,
   dmAiNoDraft,
   dmAiNoFollow,
+  dmAiOneMessage,
   dmAiNoSend,
   dmAiOptOutIn,
   dmAiSettingsOf,
@@ -73,7 +74,7 @@ import { transcribe } from "./transcribe";
  * AI Responder, native Instagram only. A handoff texts the owner through the
  * brand's alert link the moment it is stored (alertOwner: the account, the
  * lead type, the code, who asked and what they asked). A reply that asked a
- * question arms two follow-ups (7 minutes after it, then 7 minutes later),
+ * question arms two follow-ups (10 minutes after it, then 10 minutes later),
  * each written when it is due and sent only if nobody wrote in between; after
  * the last one the chat is labeled "quiet" and the AI waits for them. A voice note is
  * heard before the turn (30 seconds at most), one that cannot be heard goes
@@ -843,16 +844,16 @@ export async function draftThread(threadId: string, origin: "auto" | "request", 
     status: autopilot ? "queued" : lost ? "discarded" : "draft",
     kind: d.action,
     asked: d.asked,
-    bubbles: d.bubbles,
+    bubbles: dmAiOneMessage(d.bubbles),
     reason: lost ? "Drafts only: a thanks line is sent on autopilot or not at all" : d.reason || null,
     sendAt: autopilot ? new Date(Math.max(chat.lastIn.at.getTime() + dmAiDelayMs(settings), now.getTime())) : null,
   });
 }
 
 const isFollow = (kind: string) => kind.startsWith("follow");
-/** The follow-ups this chat got in the last 24 hours. Both sent: no more, whatever was asked since. */
-const followsSent = (threadId: string, now: Date) =>
-  prisma.dmAiDraft.count({ where: { threadId, kind: { startsWith: "follow" }, status: "sent", sentAt: { gt: new Date(now.getTime() - DAY) } } });
+/** The follow-ups this chat got since they last wrote. Both sent: no more until they write back. */
+const followsSent = (t: { id: string; lastInboundAt: Date | null }) =>
+  prisma.dmAiDraft.count({ where: { threadId: t.id, kind: { startsWith: "follow" }, status: "sent", ...(t.lastInboundAt ? { sentAt: { gt: t.lastInboundAt } } : {}) } });
 /** How far ahead of its time a tick takes a reply: it waits out the rest, so the first bubble leaves on its second (ticks are 5 s apart). */
 const SEND_AHEAD_MS = 6_000;
 /** A row left mid-write or mid-send this long was dropped by a crash or a restart. */
@@ -873,13 +874,13 @@ async function wentQuiet(t: ThreadRow): Promise<void> {
  * when it is due. One row per step of a chain (unique on the message it
  * follows), so a retry never arms a step twice. No time left for the next
  * one, or the second one sent: the chain is over and the chat went quiet. A
- * chat that already had its two today gets its reply and no follow-up.
+ * chat that already had its two since they last wrote gets no more.
  */
 async function armFollow(t: ThreadRow, d: DmAiDraft, sentAt: Date): Promise<void> {
   // Only a reply that asked something starts a chain, and only a follow-up continues one: never a thanks or a holding line.
   const step = d.kind === "reply" ? (d.asked ? 1 : 0) : isFollow(d.kind) ? Number(d.kind.slice(-1)) + 1 : 0;
   if (!step) return;
-  const had = (await followsSent(t.id, sentAt)) >= DM_AI_FOLLOW_MS.length;
+  const had = (await followsSent(t)) >= DM_AI_FOLLOW_MS.length;
   if (had && step === 1) return;
   const due = had || step > DM_AI_FOLLOW_MS.length ? null : dmAiFollowAt(step as 1 | 2, sentAt, t.windowEndsAt);
   if (!due) return wentQuiet(t);
@@ -913,7 +914,7 @@ async function writeFollow(
     const decision = turn.decision;
     const row = usageOf(turn.written);
     if (decision.action !== "reply" || !decision.bubbles.length) return { drop: "The AI wrote no follow-up", status: "discarded", row, quiet: true };
-    return { bubbles: decision.bubbles, row };
+    return { bubbles: dmAiOneMessage(decision.bubbles), row };
   } catch (e) {
     // A nudge is not tried again: in plain words (core dmAiError), never what the SDK answered.
     console.error("[ai] follow-up", t.id, msg(e));
@@ -1029,7 +1030,7 @@ export async function sendDueDrafts(now = new Date()): Promise<number> {
     const ctx = await contextOf(t, settings, at, null);
     if (follow) {
       // A follow-up that may not go out is dropped, whatever the reason: paused, handed off, AI off, the kill switch, a no-reply label.
-      const why = (await followsSent(t.id, at)) >= DM_AI_FOLLOW_MS.length ? "Two follow-ups went out in the last 24 hours" : dmAiNoFollow(ctx, t.aiLabel);
+      const why = (await followsSent(t)) >= DM_AI_FOLLOW_MS.length ? "Two follow-ups went out since they last wrote" : dmAiNoFollow(ctx, t.aiLabel);
       if (why) {
         await finish({ status: "discarded", reason: why, sendAt: null });
         continue;

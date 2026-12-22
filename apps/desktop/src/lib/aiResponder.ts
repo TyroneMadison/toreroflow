@@ -298,7 +298,7 @@ export const aiResponder = {
   rate: (clientId: string, draftId: string, body: RateBody) => api.post<RateAnswer>(`/clients/${clientId}/dm/ai/drafts/${draftId}/rate`, body),
   knowledge: (clientId: string) => api.get<KnowledgeList>(`/clients/${clientId}/dm/ai/knowledge`),
   /**
-   * 1 to 10 files, 25 MB each, in the multipart field "files". 201 when at
+   * 1 to 10 files, DM_AI_FILE_MAX_MB each, in the multipart field "files". 201 when at
    * least one was stored. 400 with the same body (files empty) when none was:
    * the ApiError's body holds `refused`. 413 refuses the whole call.
    */

@@ -34,12 +34,19 @@ export const DM_AI_HISTORY = 30;
 export const DM_AI_MAX_BUBBLES = 2;
 export const DM_AI_BUBBLE_MAX = 1000;
 /**
- * Follow-ups after a question nobody answered: one 7 minutes after it, one 7
- * minutes after that, and then the AI waits for them. A chat gets no more
- * than these two in 24 hours, also when they answered in between: a new
- * question does not start the count over.
+ * What goes out for one reply: one message, its parts as lines of it, never two
+ * messages in a row. Parts that do not fit in one message stay apart, so nothing is lost.
  */
-export const DM_AI_FOLLOW_MS = [7 * 60_000, 7 * 60_000] as const;
+export const dmAiOneMessage = (bubbles: string[]): string[] => {
+  const one = bubbles.join("\n");
+  return bubbles.length > 1 && one.length <= DM_AI_BUBBLE_MAX ? [one] : bubbles;
+};
+/**
+ * Follow-ups after a question nobody answered: one 10 minutes after it, one 10
+ * minutes after that, and then the AI waits for them. Two for each time they
+ * go quiet: once they write back, the next question gets its own two.
+ */
+export const DM_AI_FOLLOW_MS = [10 * 60_000, 10 * 60_000] as const;
 
 /** The labels the model may pick. One label per chat. */
 export const DM_AI_MODEL_LABELS = ["booking", "investor", "ebook", "business", "pitch", "personal", "spam"] as const;

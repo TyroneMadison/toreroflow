@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import Anthropic from "@anthropic-ai/sdk";
-import { htmlToText, pickKnowledge, toPlainText } from "@toreroflow/core";
+import { DM_AI_FILE_MAX_MB, htmlToText, pickKnowledge, toPlainText } from "@toreroflow/core";
 import { getPrisma, KB_SCOPE } from "@toreroflow/db";
 import { env } from "./env";
 import { transcribe } from "./transcribe";
@@ -127,7 +127,9 @@ async function imageText(sourcePath: string, name: string): Promise<string> {
 // ---------------------------------------------------------------------------
 
 /** The largest file the knowledge base reads. The API refuses a bigger upload; this is the same line on this side. */
-const MAX_FILE_BYTES = 25 * 1024 * 1024;
+const MAX_FILE_BYTES = DM_AI_FILE_MAX_MB * 1024 * 1024;
+/** What is kept of one file here: a whole book, about 500 pages. A reply still gets only the parts that match the chat. */
+const MAX_BOOK_CHARS = 1_000_000;
 /** The kinds that have a stored file. A link is read by the site reader; a study document, a correction and a transcript have no file. */
 const FILE_KINDS = ["pdf", "text", "image", "other"];
 /** Why a file could not be read, in words for the person who added it: it becomes the row's note. */
@@ -155,7 +157,7 @@ async function responderText(file: { clientId: string; kind: string; name: strin
     () => -1,
   );
   if (size < 0) throw new Unreadable("The file is no longer stored. Add it again.");
-  if (size > MAX_FILE_BYTES) throw new Unreadable("This file is over 25 MB, so it was not read.");
+  if (size > MAX_FILE_BYTES) throw new Unreadable(`This file is over ${DM_AI_FILE_MAX_MB} MB, so it was not read.`);
 
   let text = "";
   if (file.kind === "pdf") {
@@ -176,7 +178,7 @@ async function responderText(file: { clientId: string; kind: string; name: strin
     if (/\.html?$/i.test(file.storageKey)) text = htmlToText(text);
     if (!text.trim()) throw new Unreadable("This file has no text in it.");
   }
-  return text.trim().slice(0, MAX_EXTRACTED_CHARS);
+  return text.trim().slice(0, MAX_BOOK_CHARS);
 }
 
 const CHECK_HELD = "Could not be checked against the website. Look it over, then press Use it.";
@@ -190,15 +192,15 @@ const CHECK_RULES = [
 ].join("\n");
 
 /**
- * A dropped file against the brand's own website, which is the authority:
- * one call on the agency's key with the file's text and the stored pages that
- * match it. Returns null when nothing disagrees (or no page of the site
- * matches), and otherwise the note that holds the file for a person: the first
+ * A dropped file against the brand's own website, which is the authority: one
+ * call on the agency's key for each MAX_EXTRACTED_CHARS of the file, with that
+ * part's text and the stored pages that match it, up to the first disagreement.
+ * Returns null when nothing disagrees (or no page of the site matches), and
+ * otherwise the note that holds the file for a person: the first
  * disagreement, or that the check could not be made. A file is never used
  * unchecked while there is a website to check it against.
  */
-// ponytail: one call, with the 12 000 characters of the site that match the whole file best. A long file on many
-// topics gets a thin comparison: compare it section by section if a wrong fact gets through.
+// ponytail: each part is compared with the 12 000 characters of the site that match it best. Smaller parts if a wrong fact gets through.
 export async function checkAgainstSite(clientId: string, name: string, text: string): Promise<string | null> {
   const pages = await prisma.knowledgeFile.findMany({
     where: { clientId, scope: KB_SCOPE, kind: "page", status: "ready" },
@@ -206,7 +208,16 @@ export async function checkAgainstSite(clientId: string, name: string, text: str
     orderBy: { createdAt: "desc" },
     take: 500,
   });
-  const site = pickKnowledge(text, pages.map((p) => ({ kind: "page", title: p.name, text: p.extractedText })), 12_000);
+  const docs = pages.map((p) => ({ kind: "page", title: p.name, text: p.extractedText }));
+  for (let at = 0; at < text.length; at += MAX_EXTRACTED_CHARS) {
+    const differs = await checkPart(docs, name, text.slice(at, at + MAX_EXTRACTED_CHARS));
+    if (differs) return differs;
+  }
+  return null;
+}
+
+async function checkPart(docs: Parameters<typeof pickKnowledge>[1], name: string, text: string): Promise<string | null> {
+  const site = pickKnowledge(text, docs, 12_000);
   // ponytail: a file dropped before the website was read (or that matches no page of it yet) goes ready unchecked,
   // and it is compared again only when a person presses Read now on it, not when the site is read later. Queue the
   // ready files that have no note after a site read if a wrong fact ever gets through that way.
