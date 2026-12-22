@@ -14,7 +14,8 @@
 // switch the released app gives them); the address for text alerts is tried
 // before launch; the launch tests on the brand's key, with the brand's own
 // assistant line and plain words for what failed; the knowledge base (files
-// by their content, links, Read now, Use it, Remove, Ask); Sent by AI and the
+// by their content, links, Read now, Use it, learned answers used
+// automatically, Remove, Ask); Sent by AI and the
 // thumbs that teach; and the Home's numbers. The queue, DNS, the website and
 // the model are fakes: nothing leaves the process.
 import assert from "node:assert/strict";
@@ -29,7 +30,7 @@ const { default: multipart } = await import("@fastify/multipart");
 const { existsSync, mkdtempSync, readdirSync, readFileSync } = await import("node:fs");
 const { tmpdir } = await import("node:os");
 const { default: Anthropic } = await import("@anthropic-ai/sdk");
-const { decryptSecret, dmAiWriter, getPrisma } = await import("@toreroflow/db");
+const { decryptSecret, dmAiWriter, getPrisma, LEARN_HELD } = await import("@toreroflow/db");
 const { clearDmKnowledgeCache, DM_AI_DEFAULTS, DM_AI_ERROR_TEXT, DM_AI_TEST_NEVER, DM_AI_TESTS, gradeDmAiTest, isPublicIp } = await import("@toreroflow/core");
 const { env } = await import("../env");
 const { dmAiRoutes, setTestWriter, knowledgeQueue, KB_SCOPE, alertHeld, dmAiTestWhy } = await import("../routes/dmAi");
@@ -68,7 +69,7 @@ let drafts: Row[] = [];
 const appSettings = new Map<string, Row>();
 let kb: Row[] = [];
 let brandRow: Row | null = null;
-// A where clause, as far as these routes use one: equality, in, notIn, not, gt, gte, lt, OR, and a relation the row carries.
+// A where clause, as far as these routes use one: equality, in, notIn, not, contains, gt, gte, lt, OR, NOT, and a relation the row carries.
 const isObj = (v: unknown): v is Row => !!v && typeof v === "object" && !(v instanceof Date) && !Array.isArray(v);
 const cmp = (v: any, c: any): boolean =>
   !isObj(c)
@@ -79,6 +80,8 @@ const cmp = (v: any, c: any): boolean =>
         ? v != null && !c.notIn.includes(v)
         : "startsWith" in c
           ? String(v ?? "").startsWith(c.startsWith)
+        : "contains" in c
+          ? String(v ?? "").includes(c.contains)
         : "not" in c
           ? (v ?? null) !== c.not
           : "gt" in c
@@ -88,7 +91,7 @@ const cmp = (v: any, c: any): boolean =>
               : "lt" in c
                 ? v < c.lt
                 : !isObj(v) || matches(v, c);
-const matches = (row: Row, where: Row = {}): boolean => Object.entries(where).every(([k, c]) => c === undefined || (k === "OR" ? (c as Row[]).some((w) => matches(row, w)) : cmp(row[k], c)));
+const matches = (row: Row, where: Row = {}): boolean => Object.entries(where).every(([k, c]) => c === undefined || (k === "OR" ? (c as Row[]).some((w) => matches(row, w)) : k === "NOT" ? !matches(row, c) : cmp(row[k], c)));
 const thread: Row = {
   id: "t1",
   dmAccountId: "dm-ig",
@@ -196,6 +199,11 @@ fake("knowledgeFile", {
   groupBy: async ({ where }: Row) => [...new Set(kb.filter((r) => matches(r, where)).map((r) => r.status))].map((status) => ({ status, _count: { _all: kb.filter((r) => r.status === status && matches(r, where)).length } })),
   create: async ({ data }: Row) => kbOut(kbAdd(data)),
   update: async ({ where, data }: Row) => kbOut(Object.assign(kbFind(where)!, data)),
+  updateMany: async ({ where, data }: Row) => {
+    const hit = kb.filter((r) => matches(r, where));
+    hit.forEach((r) => Object.assign(r, data));
+    return { count: hit.length };
+  },
   upsert: async ({ where, create, update }: Row) => kbOut(kbFind(where) ? Object.assign(kbFind(where)!, update) : kbAdd(create)),
   delete: async ({ where }: Row) => ((kb = kb.filter((r) => r.id !== where.id && r.parentId !== where.id)), {}),
   deleteMany: async ({ where }: Row) => {
@@ -283,13 +291,14 @@ for (const expected of [
   "POST /clients/:id/dm/ai/knowledge/:fileId/read",
   "POST /clients/:id/dm/ai/knowledge/:fileId/accept",
   "POST /clients/:id/dm/ai/knowledge/:fileId/book",
+  "PUT /clients/:id/dm/ai/knowledge/auto-learn",
   "DELETE /clients/:id/dm/ai/knowledge/:fileId",
 ]) {
   assert.ok(writes.some((r) => `${r.method} ${r.url}` === expected), `${expected} is registered and covered`);
 }
 for (const r of writes) {
   for (const [who, auth] of [["viewer", VIEWER], ["polly", POLLY]] as const) {
-    const out = await call(r.method, r.url.replace(":id", "c1").replace(/:\w+/g, "sa-ig"), auth, { enabled: true, stopped: true, off: true, accountId: "sa-ig", text: "hi", accountIds: ["sa-ig"], botOff: true, url: "https://dudrents.com", whole: true, rating: "up" });
+    const out = await call(r.method, r.url.replace(":id", "c1").replace(/:\w+/g, "sa-ig"), auth, { enabled: true, stopped: true, off: true, accountId: "sa-ig", text: "hi", accountIds: ["sa-ig"], botOff: true, url: "https://dudrents.com", whole: true, rating: "up", on: true });
     assert.equal(out.statusCode, 403, `${who} ${r.method} ${r.url} must be 403`);
   }
 }
@@ -822,7 +831,7 @@ const kbRow = (rowId: string) => kb.find((r) => r.id === rowId)!;
 const fetchesBefore = fetched.length;
 assert.equal(KB_SCOPE, "responder");
 res = await call("GET", KB, VIEWER);
-assert.deepEqual(res.json(), { sources: [], counts: { total: 0, ready: 0, reading: 0, review: 0 } });
+assert.deepEqual(res.json(), { sources: [], counts: { total: 0, ready: 0, reading: 0, review: 0 }, autoLearn: false });
 assert.equal((await call("GET", "/clients/c9/dm/ai/knowledge", OWNER)).statusCode, 404, "another agency's client");
 
 // A link someone typed is untrusted: https, a site name, a public address for every answer of DNS, never the private site.
@@ -1025,6 +1034,22 @@ const learnt = kbAdd({ clientId: "c1", scope: KB_SCOPE, kind: "correction", name
 assert.equal((await call("POST", `${KB}/${learnt.id}/accept`, OWNER)).json().source.status, "ready", "Use it works on a learned answer");
 assert.equal((await call("DELETE", `${KB}/${learnt.id}`, OWNER)).statusCode, 200);
 assert.deepEqual(appSettings.get("dm_ai_learn:c1")!.value, { removed: ["When they ask: dogs\nSay: Yea small ones"] });
+// Use learned answers automatically: the learned answer that waits is used, one held back for a look is not, nor a file that waits or another brand's.
+const AUTO = `${KB}/auto-learn`;
+const waits = (over: Row) => kbAdd({ clientId: "c1", scope: KB_SCOPE, kind: "correction", name: "Learned from @sample", storageKey: "", sourceUrl: "learn:mid.2:0", status: "review", extractedText: "x", note: "They ask: x. You answered: x", ...over });
+const autoRows = [waits({}), waits({ kind: "text", name: "Notes.txt", sourceUrl: null }), waits({ clientId: "c2" }), waits({ sourceUrl: "learn:mid.3:0", note: `They ask: x. ${LEARN_HELD}: x` })];
+const autoOn = async () => (await call("GET", KB, VIEWER)).json().autoLearn;
+for (const body of [undefined, {}, { on: "true" }, { on: 1 }, { on: true, all: true }]) assert.equal((await call("PUT", AUTO, OWNER, body)).statusCode, 400, JSON.stringify(body));
+for (const auth of [VIEWER, POLLY]) assert.equal((await call("PUT", AUTO, auth, { on: true })).statusCode, 403);
+assert.equal((await call("PUT", "/clients/c9/dm/ai/knowledge/auto-learn", OWNER, { on: true })).statusCode, 404, "another agency's client");
+assert.equal((await call("PUT", AUTO, sign({ agencyId: "B" }), { on: true })).statusCode, 404, "another agency's caller");
+assert.deepEqual([await autoOn(), autoRows.map((r) => r.status), appSettings.has("dm_ai_learn_auto:c1")], [false, ["review", "review", "review", "review"], false], "a refused call changes nothing");
+res = await call("PUT", AUTO, OWNER, { on: true });
+assert.deepEqual([res.statusCode, res.json()], [200, { autoLearn: true, used: 1 }]);
+assert.deepEqual([await autoOn(), autoRows.map((r) => r.status)], [true, ["ready", "review", "review", "review"]]);
+res = await call("PUT", AUTO, OWNER, { on: false });
+assert.deepEqual([res.json(), await autoOn(), autoRows[0]!.status], [{ autoLearn: false, used: 0 }, false, "ready"], "off: what is in use stays");
+kb = kb.filter((r) => !autoRows.includes(r));
 assert.deepEqual(storedFiles(), [`${pdf.id}.pdf`]);
 assert.equal(fetched.length, fetchesBefore, "the API never fetched a link someone typed");
 
@@ -1420,6 +1445,12 @@ assert.deepEqual(res.json().corrections, { saved: 15, used: 12 }, "three older c
 res = await call("POST", "/clients/c1/dm/ai/test", OWNER, { accountId: "sa-ig2", text: "What does the Urus run this weekend?" });
 assert.deepEqual(res.json().used.filter((u: Row) => /correction/.test(u.name)), [{ kind: "stored", name: "12 corrections" }]);
 kb = kb.filter((r) => !oldFixes.includes(r));
+// Learned answers can go live on their own: newer ones never push out the correction a person typed, in this route as in the worker.
+const newLessons = oldFixes.map((r, i) => kbAdd({ ...r, id: `lesson${i}`, sourceUrl: `learn:new${i}:0`, createdAt: new Date(Date.now() + 3600_000) }));
+written = [];
+await call("POST", "/clients/c1/dm/ai/test", OWNER, { accountId: "sa-ig2", text: "What does the Urus run this weekend?" });
+assert.ok(written[0]!.stable.includes("Say: Weekends the Urus is 950 a day") && written[0]!.stable.includes("sample 0\n"));
+kb = kb.filter((r) => !newLessons.includes(r));
 // Sent by AI and the knowledge base both show it.
 const rated = (await call("GET", SENT, OWNER)).json().rows[0];
 assert.deepEqual([rated.rating, rated.taught], ["down", "Weekends the Urus is 950 a day"]);

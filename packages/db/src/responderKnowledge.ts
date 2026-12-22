@@ -22,12 +22,34 @@ export async function learnMark(prisma: PrismaClient, agencyId: string, clientId
   const v = (await prisma.appSetting.findUnique({ where: { agencyId_key: { agencyId, key: learnKey(clientId) } } }))?.value as Partial<LearnMark> | null | undefined;
   return { ...(typeof v?.at === "string" ? { at: v.at } : {}), removed: Array.isArray(v?.removed) ? v.removed : [] };
 }
-/** A learned answer a person removed is never offered again. The newest 60 are kept. */
+/** A learned answer a person removed is never offered again. The newest 500 are kept: the learner compares with all of them, and the model reads the newest 60. */
 export async function forgetLesson(prisma: PrismaClient, agencyId: string, clientId: string, text: string): Promise<void> {
   const mark = await learnMark(prisma, agencyId, clientId);
-  const value = { ...mark, removed: [text.slice(0, 600), ...mark.removed].slice(0, 60) };
+  const value = { ...mark, removed: [text.slice(0, 600), ...mark.removed].slice(0, 500) };
   const id = { agencyId, key: learnKey(clientId) };
   await prisma.appSetting.upsert({ where: { agencyId_key: id }, create: { ...id, value }, update: { value } });
+}
+
+/** Learned answers are used with no "Use it", per brand, off unless it was turned on. A row of its own: the learner rewrites the mark above. */
+export const learnAutoKey = (clientId: string): string => `dm_ai_learn_auto:${clientId}`;
+export async function learnAuto(prisma: PrismaClient, agencyId: string, clientId: string): Promise<boolean> {
+  return (await prisma.appSetting.findUnique({ where: { agencyId_key: { agencyId, key: learnAutoKey(clientId) } } }))?.value === true;
+}
+/** In the note of a learned answer the learner held back for a look while the setting was on (worker aiLearn.ts). */
+export const LEARN_HELD = "The AI would say";
+/** Turned on, every learned answer that waits is used from now on too: how many. Never a file or a link that waits, nor an answer held back for a look. Turned off, what is in use stays. */
+export async function setLearnAuto(prisma: PrismaClient, agencyId: string, clientId: string, on: boolean): Promise<number> {
+  const id = { agencyId, key: learnAutoKey(clientId) };
+  const save = prisma.appSetting.upsert({ where: { agencyId_key: id }, create: { ...id, value: on }, update: { value: on } });
+  if (!on) {
+    await save;
+    return 0;
+  }
+  const [, used] = await prisma.$transaction([
+    save,
+    prisma.knowledgeFile.updateMany({ where: { clientId, scope: KB_SCOPE, kind: "correction", status: "review", sourceUrl: { startsWith: "learn:" }, NOT: { note: { contains: LEARN_HELD } } }, data: { status: "ready" } }),
+  ]);
+  return used.count;
 }
 
 /**
@@ -46,9 +68,9 @@ export async function forgetLesson(prisma: PrismaClient, agencyId: string, clien
 export async function responderDocs(prisma: PrismaClient, clientId: string): Promise<DmAiDoc[]> {
   const rows = await prisma.knowledgeFile.findMany({
     where: { clientId, scope: KB_SCOPE, status: "ready", kind: { not: "site" } },
-    select: { kind: true, name: true, extractedText: true, status: true },
+    select: { kind: true, name: true, extractedText: true, status: true, sourceUrl: true },
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     take: 2000,
   });
-  return rows.map((r) => ({ kind: r.kind, title: r.name, text: r.extractedText, status: r.status }));
+  return rows.map((r) => ({ kind: r.kind, title: r.name, text: r.extractedText, status: r.status, ...(r.sourceUrl?.startsWith("learn:") ? { learned: true } : {}) }));
 }

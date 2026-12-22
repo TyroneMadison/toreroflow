@@ -1,6 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { DM_AI_MODEL, DM_AI_NAMES_RE, dmAiBrandOf, dmAiErrorKind, dmAiNumbers, dmAiOnKeys, pinKnowledge, readDmAiResponse, tidyStored } from "@toreroflow/core";
-import { decryptSecret, getPrisma, KB_SCOPE, learnKey, learnMark, Prisma, responderDocs, withBackupKey } from "@toreroflow/db";
+import { DM_AI_MODEL, DM_AI_NAMES_RE, dmAiBrandOf, dmAiErrorKind, dmAiNumbers, dmAiOnKeys, moneyGuard, pinKnowledge, readDmAiResponse, tidyStored } from "@toreroflow/core";
+import { decryptSecret, getPrisma, KB_SCOPE, LEARN_HELD, learnAuto, learnKey, learnMark, Prisma, responderDocs, withBackupKey } from "@toreroflow/db";
 import { killedAt } from "./aiReplies";
 import { env } from "./env";
 
@@ -8,13 +8,14 @@ import { env } from "./env";
  * The AI Responder learns from what the owner answers himself. A few times a
  * day the chats he answered since the last pass are read, on every native
  * Instagram account of a brand that has the AI on for at least one of them,
- * and what holds for the next person too is offered to the knowledge base as
- * a correction that waits for "Use it".
+ * and what holds for the next person too goes to the knowledge base as a
+ * correction. It waits for "Use it", unless the brand uses learned answers
+ * automatically (learnAuto): then it is used from the next reply on, and only
+ * one that is not clearly the owner's own answer still waits (sure, below).
  *
  * Read only: it never sends, drafts, labels or touches a chat, so an account
  * with its AI off is learned from and stays silent. A correction counts for
- * the brand, which means for the accounts whose AI is on. Nothing is used
- * before a person pressed "Use it".
+ * the brand, which means for the accounts whose AI is on.
  */
 
 const prisma = getPrisma();
@@ -41,8 +42,8 @@ const LESSONS_SCHEMA = {
   },
 };
 
-const rules = (brand: string) =>
-  `You read Instagram chats of ${brand} and pick out what the owner's own answers teach, so the next person who asks the same gets the same answer. A person checks every lesson before it is used.
+const rules = (brand: string, auto: boolean) =>
+  `You read Instagram chats of ${brand} and pick out what the owner's own answers teach, so the next person who asks the same gets the same answer. ${auto ? "Nobody checks a lesson: it is used right away, so leave out anything you are not sure of, and keep say close to the owner's own words." : "A person checks every lesson before it is used."}
 
 A lesson is { chat, ask, say }: chat is the number of the chat it came from, ask is what people ask in a few general words ("Can a dog ride in the car"), say is the owner's answer in his own way of texting, one or two short sentences.
 
@@ -94,6 +95,32 @@ export function lessonOf(l: { ask?: unknown; say?: unknown }): { ask: string; sa
   return { ask: q, say: a };
 }
 
+/** The words of a text, 2 letters or more, case, accents and apostrophes ignored: "can't" is "cant", never "can". */
+const wordsOf = (s: string): Set<string> => new Set(s.normalize("NFD").replace(/[\p{M}'\u2019]/gu, "").toLowerCase().match(/\p{L}{2,}/gu) ?? []);
+/** Whether at least 60 percent of the words that say something (3 letters or more) are among these. */
+const mostlyIn = (say: string, these: Set<string>): boolean => {
+  const words = [...wordsOf(say)].filter((w) => w.length > 2);
+  return words.length > 0 && words.filter((w) => these.has(w)).length / words.length >= 0.6;
+};
+/** The words of a plain yes or no. An answer of nothing else has its meaning in the question, and that one is the customer's. */
+const YES_NO =
+  /^(?:yea|yeah|yes|yessir|yep|yup|nah|nope|not|never|always|for|sure|thats?|this|its|cool|good|great|fine|bet|okay|all|right|alright|course|absolutely|definitely|def|totally|perfect|you|your|can|could|will|would|does|are|the|and|with|got|get|say|less|any|time|anytime|problem|worries|please|bro|bruh|brother|man|sir|maam|boss|fam|lol|claro|que|dale|vale|bueno|bien|perfecto|seguro|por|supuesto|puedes?|pues|hermano|amigo)$/;
+/** An amount in words that moneyGuard reads only beside a money word ("seventy five to bring it out"). */
+const AMOUNT = /\b(?:(?:twen|thir|for|fif|six|seven|eigh|nine)ty|veinte|treinta|cuarenta|cincuenta|sesenta|setenta|ochenta|noventa|\w*cient[oa]s|quinient[oa]s|bands|racks)\b/i;
+/**
+ * Safe to use with nobody looking first: clearly the owner's own answer. A
+ * customer writes in the same chat and picks his own display name, so he could
+ * plant an answer, and a price the owner gave one person would go to all.
+ */
+// ponytail: words, not meaning. The question is never compared, and a "not" the model leaves out by itself still passes. Ask Claude a second time per lesson if one ever gets through.
+const sure = ({ ask, say }: { ask: string; say: string }, chat: Chat, removed: string[]): boolean =>
+  !chat.cut &&
+  mostlyIn(say, chat.own) &&
+  [...wordsOf(say)].every((w) => chat.own.has(w) || !chat.theirs.has(w)) &&
+  [...wordsOf(say)].some((w) => w.length > 2 && !YES_NO.test(w)) &&
+  ![ask, say].some((s) => AMOUNT.test(s) || moneyGuard("investor", s)) &&
+  !removed.some((r) => mostlyIn(say, wordsOf(r.split("\nSay: ")[1] ?? r)));
+
 interface Chat {
   threadId: string;
   /** The account it is on, for the row's name. */
@@ -103,6 +130,11 @@ interface Chat {
   lastOwn: string;
   /** What the person is called: never in a lesson. */
   who: RegExp | null;
+  /** The words of the OWNER lines in it, and of the THEM lines. */
+  own: Set<string>;
+  theirs: Set<string>;
+  /** Their name was taken out of one of those lines. What is left can say the opposite: "Never Broke Again" and "we never rent without insurance". */
+  cut: boolean;
   text: string;
 }
 
@@ -139,25 +171,29 @@ async function chatsOf(clientId: string, since: Date, until: Date): Promise<Chat
     const auto = (m: (typeof rows)[number]) => runs.some((r) => r.messageId === m.externalId || Math.abs(+r.sentAt! - +m.sentAt) < 2 * 60_000);
     const who = nameWords(t.contact.displayName);
     const lines: Array<{ by: string; at: Date; id: string; text: string }> = [];
+    let cutAt = 0;
     for (const m of rows.reverse()) {
       const text = clean(m.text || m.transcript, 500, t.contact.displayName, who);
-      if (!text) continue;
       const own = m.direction === "out" && !ai.has(same(m.text ?? "")) && !auto(m);
-      lines.push({ by: m.direction !== "out" ? "THEM" : !own ? "AI" : m.sentAt > since ? "OWNER" : "EARLIER", at: m.sentAt, id: m.externalId, text });
+      const by = m.direction !== "out" ? "THEM" : !own ? "AI" : m.sentAt > since ? "OWNER" : "EARLIER";
+      if ((by === "THEM" || by === "OWNER") && same(text) !== same(clean(m.text || m.transcript, 500))) cutAt = +m.sentAt;
+      if (!text) continue;
+      lines.push({ by, at: m.sentAt, id: m.externalId, text });
     }
     // His first line of a chat answers nobody.
     const news = lines.flatMap((l, n) => (l.by === "OWNER" && lines.slice(0, n).some((x) => x.by === "THEM") ? [n] : []));
     const [first, last] = [news[0], news[news.length - 1]];
     if (first === undefined || last === undefined) continue;
     const shown = lines.slice(Math.max(0, first - 6), last + 2).slice(0, LINES);
-    chats.push({ threadId: t.id, handle: t.dmAccount.username ?? "", firstAt: lines[first]!.at, lastOwn: lines[last]!.id, who, text: shown.map((l) => `${l.by}: ${l.text}`).join("\n") });
+    const wordsBy = (by: string) => wordsOf(shown.flatMap((l) => (l.by === by ? [l.text] : [])).join(" "));
+    chats.push({ threadId: t.id, handle: t.dmAccount.username ?? "", firstAt: lines[first]!.at, lastOwn: lines[last]!.id, who, own: wordsBy("OWNER"), theirs: wordsBy("THEM"), cut: cutAt >= +shown[0]!.at, text: shown.map((l) => `${l.by}: ${l.text}`).join("\n") });
   }
   // The oldest first: a pass that cannot read them all goes on from there the next time.
   chats.sort((a, b) => +a.firstAt - +b.firstAt);
   return chats;
 }
 
-/** One brand. Returns how many lessons were offered. */
+/** One brand. Returns how many lessons were stored. */
 async function learnBrand(clientId: string, now: Date): Promise<number> {
   const client = await prisma.client.findUnique({ where: { id: clientId }, select: { name: true, agencyId: true, dmAiBrand: true } });
   if (!client || (await killedAt(client.agencyId))) return 0;
@@ -186,10 +222,11 @@ async function learnBrand(clientId: string, now: Date): Promise<number> {
   for (let i = 0; i < Math.min(chats.length, CHATS * CALLS); i += CHATS) {
     const part = chats.slice(i, i + CHATS);
     // Read again for each call, so the lessons of the one before are known.
-    const [docs, waiting, { removed }] = await Promise.all([
+    const [docs, waiting, { removed }, unchecked] = await Promise.all([
       responderDocs(prisma, clientId),
       prisma.knowledgeFile.findMany({ where: { clientId, scope: KB_SCOPE, kind: "correction", status: "review" }, select: { extractedText: true } }),
       learnMark(prisma, client.agencyId, clientId),
+      learnAuto(prisma, client.agencyId, clientId),
     ]);
     // The backup key takes over here too. That the first one stopped is said where the replies are written (aiReplies.ts).
     const answer = await dmAiOnKeys(brand, (key = apiKey) =>
@@ -199,11 +236,11 @@ async function learnBrand(clientId: string, now: Date): Promise<number> {
           max_tokens: 8000,
           thinking: { type: "adaptive" },
           output_config: { effort: "low", format: { type: "json_schema", schema: LESSONS_SCHEMA } },
-          system: rules(client.name),
+          system: rules(client.name, unchecked),
           messages: [
             {
               role: "user",
-              content: `ALREADY KNOWN\n${pinKnowledge(docs) || "(nothing yet)"}\n\nWaiting for a check:\n${waiting.map((w) => w.extractedText).join("\n\n") || "(nothing)"}\n\nREMOVED\n${removed.join("\n\n") || "(nothing)"}\n\nCHATS\n${part.map((c, n) => `Chat ${n + 1}\n${c.text}`).join("\n\n")}`,
+              content: `ALREADY KNOWN\n${pinKnowledge(docs) || "(nothing yet)"}\n\nWaiting for a check:\n${waiting.map((w) => w.extractedText).join("\n\n") || "(nothing)"}\n\nREMOVED\n${removed.slice(0, 60).join("\n\n") || "(nothing)"}\n\nCHATS\n${part.map((c, n) => `Chat ${n + 1}\n${c.text}`).join("\n\n")}`,
             },
           ],
         },
@@ -224,6 +261,8 @@ async function learnBrand(clientId: string, now: Date): Promise<number> {
     } catch {
       console.error(`[learn] ${clientId}: the answer could not be read`);
     }
+    // Read again: the call takes a while, and a person may have flipped the switch or removed a lesson meanwhile.
+    const [auto, { removed: gone }] = await Promise.all([learnAuto(prisma, client.agencyId, clientId), learnMark(prisma, client.agencyId, clientId)]);
     const perChat = new Map<string, number>();
     for (const l of lessons) {
       const chat = part[Number(l?.chat) - 1];
@@ -231,6 +270,10 @@ async function learnBrand(clientId: string, now: Date): Promise<number> {
       if (!chat || !lesson || (chat.who && [lesson.ask, lesson.say].some((x) => x.search(chat.who!) >= 0))) continue;
       const nth = perChat.get(chat.threadId) ?? 0;
       perChat.set(chat.threadId, nth + 1);
+      const extractedText = `When they ask: ${lesson.ask}\nSay: ${lesson.say}`;
+      // The model is told what was removed, and can still offer it once more.
+      if (gone.includes(extractedText)) continue;
+      const held = auto && !sure(lesson, chat, gone);
       try {
         await prisma.knowledgeFile.create({
           data: {
@@ -241,9 +284,9 @@ async function learnBrand(clientId: string, now: Date): Promise<number> {
             storageKey: "",
             // A pass can read a chat again (it goes on from his line, not from a chat): the same answer is offered once.
             sourceUrl: `learn:${chat.lastOwn}:${nth}`,
-            status: "review",
-            extractedText: `When they ask: ${lesson.ask}\nSay: ${lesson.say}`,
-            note: `They ask: ${lesson.ask}. You answered: ${lesson.say}`,
+            status: auto && !held ? "ready" : "review",
+            extractedText,
+            note: `They ask: ${lesson.ask}. ${held ? LEARN_HELD : "You answered"}: ${lesson.say}`,
             fetchedAt: now,
           },
         });
@@ -273,7 +316,7 @@ export async function learnFromDms(now = new Date()): Promise<void> {
     for (const { clientId } of on) {
       try {
         const n = await learnBrand(clientId, now);
-        if (n) console.log(`[learn] ${clientId}: ${n} offered`);
+        if (n) console.log(`[learn] ${clientId}: ${n} learned`);
       } catch (e) {
         console.error("[learn]", clientId, e instanceof Error ? e.message : e);
       }

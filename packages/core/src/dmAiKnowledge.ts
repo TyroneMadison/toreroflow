@@ -444,6 +444,8 @@ export interface DmAiDoc {
   text: string;
   /** Rows marked review or failed are never used. */
   status?: string | null;
+  /** A correction learned from the owner's DMs, not one a person typed. */
+  learned?: boolean;
 }
 
 const PICKED_KINDS = ["page", "transcript", "pdf", "text", "image"];
@@ -495,13 +497,17 @@ const fit = (texts: string[], max: number): string[] => {
 /**
  * The pinned text of the cached prompt: the team's corrections first (pass
  * them newest first, 12 000 characters), then the study documents (24 000
- * together). A correction is always in front of the model, so it wins. The
- * study documents are sorted, so the cached prompt is the same bytes however
- * the caller read the rows.
+ * together). A correction is always in front of the model, so it wins. When
+ * they do not all fit, the ones a person typed get the room before the
+ * learned ones, which can go live on their own. The study documents are
+ * sorted, so the cached prompt is the same bytes however the caller read the
+ * rows.
  */
 export function pinKnowledge(docs: DmAiDoc[]): string {
   const of = (kind: string) => docs.filter((d) => d.kind === kind && usable(d));
-  const corrections = fit(of("correction").map((d) => d.text.trim()), 12_000).join("\n\n");
+  const fixes = of("correction");
+  const kept = new Set(fit([...fixes.filter((d) => !d.learned), ...fixes.filter((d) => d.learned)].map((d) => d.text.trim()), 12_000));
+  const corrections = fixes.map((d) => d.text.trim()).filter((t) => kept.has(t)).join("\n\n");
   const study = of("study")
     .map((d) => `[${d.title}]\n${d.text.trim()}`)
     .sort()

@@ -1,8 +1,9 @@
 // The AI Responder learning from the owner's own answers, on an in-memory
 // Prisma and a fake Claude: every native account of the brand is read (the one
 // with its AI off too) and none is written to, only what the owner answered
-// himself counts, lessons wait for "Use it", nothing private is stored, and a
-// pass starts where the last one ended.
+// himself counts, lessons wait for "Use it" unless the brand uses them
+// automatically (and then a planted one still waits), nothing private is
+// stored, and a pass starts where the last one ended.
 import assert from "node:assert/strict";
 
 process.env.TOKEN_ENCRYPTION_KEY = Buffer.alloc(32, 9).toString("base64");
@@ -46,12 +47,14 @@ const drafts = [{ threadId: "t1", status: "sent", bubbles: ["Lemme check on that
 let files: Row[] = [];
 let mark: Row | null = null;
 let backup: Row | null = null;
+/** The brand's "Use learned answers automatically" row. */
+let auto: Row | null = null;
 let firstEnc: string | null = encryptSecret("sk-test-brand");
 
 fake("dmAccount", { findMany: async ({ where }: Row) => (where.aiSettings ? [{ clientId: "c1" }] : accounts.filter((a) => a.clientId === where.clientId && where.transport === "native")) });
 fake("client", { findUnique: async () => ({ name: "Dud Rents", agencyId: "A", dmAiBrand: { anthropicKeyEnc: firstEnc } }) });
 fake("appSetting", {
-  findUnique: async ({ where }: Row) => (where.agencyId_key.key.startsWith("dm_ai_learn:") ? mark : where.agencyId_key.key === "dm_ai_backup_key:c1" ? backup : null),
+  findUnique: async ({ where }: Row) => (where.agencyId_key.key.startsWith("dm_ai_learn:") ? mark : where.agencyId_key.key === "dm_ai_backup_key:c1" ? backup : where.agencyId_key.key === "dm_ai_learn_auto:c1" ? auto : null),
   upsert: async ({ create, update }: Row) => (mark = { ...(mark ?? create), ...update }),
 });
 fake("dmThread", {
@@ -96,6 +99,8 @@ lessons = [
 await learnFromDms(NOW);
 assert.equal(asked.length, 1);
 assert.equal(asked[0]!.key, "sk-test-brand");
+assert.match(asked[0]!.body.system, /A person checks every lesson before it is used\./);
+assert.doesNotMatch(asked[0]!.body.system, /used right away/);
 const read = String(asked[0]!.body.messages[0].content).split("CHATS\n")[1]!;
 assert.equal(
   read,
@@ -211,5 +216,98 @@ messages.push(m("t1", "in", "yall got a jet", -1200), m("t1", "out", "nah no jet
 tried = [];
 await learnFromDms(new Date(+NOW + 1300 * 60_000));
 assert.deepEqual(tried, ["sk-test-backup"]);
+
+// 9. Learned answers used automatically: his own words are in use at once. What they wrote in the same chat, his words
+// from another chat and words that are mostly not his wait for a tap, and what a lesson may never hold is still dropped.
+setLearnClaude(reply);
+auto = { value: true };
+files = [];
+threads.push(thread("p1", "car"), thread("p2", "rents"));
+messages.push(
+  m("p1", "in", "so the insurance is free for everybody right? do yall speak spanish", -1400), m("p1", "out", "S\u00ED, tambi\u00E9n hablamos ESPA\u00D1OL, just text us", -1401),
+  m("p2", "in", "is it clean", -1402), m("p2", "out", "yea it comes washed and vacuumed, full tank too", -1403),
+);
+lessons = [
+  { chat: 1, ask: "Do you speak Spanish", say: "Si tambien hablamos espanol" },
+  { chat: 1, ask: "Is insurance included", say: "Insurance is free for everybody" },
+  { chat: 1, ask: "Is the car clean", say: "Yea it comes washed and vacuumed" },
+  { chat: 2, ask: "What comes with the car", say: "Comes washed, full every time" },
+  { chat: 2, ask: "Is it washed each time", say: "Comes washed every time" },
+  { chat: 2, ask: "Is it spotless", say: "We do it so it is ok" },
+  { chat: 2, ask: "What does washing cost", say: "yea it comes washed, full tank for $300" },
+];
+await learnFromDms(new Date(+NOW + 1500 * 60_000));
+assert.deepEqual(
+  files.map((f) => [f.extractedText.split("\nSay: ")[1], f.status]),
+  [
+    ["Si tambien hablamos espanol", "ready"],
+    ["Insurance is free for everybody", "review"],
+    ["Yea it comes washed and vacuumed", "review"],
+    ["Comes washed, full every time", "ready"],
+    ["Comes washed every time", "review"],
+    ["We do it so it is ok", "review"],
+  ],
+  "60 percent of the words of 3 letters or more are his, in that very chat",
+);
+assert.deepEqual([files[0]!.note, files[1]!.note], ["They ask: Do you speak Spanish. You answered: Si tambien hablamos espanol", "They ask: Is insurance included. The AI would say: Insurance is free for everybody"]);
+assert.match(asked.at(-1)!.body.system, /Nobody checks a lesson: it is used right away, so leave out anything you are not sure of/);
+assert.doesNotMatch(asked.at(-1)!.body.system, /A person checks/);
+// The switch as it stands when the lessons are written counts, not as it stood before the call. His old lines do not count.
+for (const [n, turned, want] of [[0, false, ["review", "review"]], [1, true, ["ready", "review"]]] as const) {
+  files = [];
+  messages.push(m("p2", "in", "can we take it to the keys", -1600 - 100 * n), m("p2", "out", "yea take it anywhere in the state", -1601 - 100 * n));
+  lessons = [{ chat: 1, ask: "Can it leave the city", say: "Yea take it anywhere in the state" }, { chat: 1, ask: "Is it clean", say: "Yea it comes washed and vacuumed" }];
+  setLearnClaude(async (body, key) => ((auto = { value: turned }), reply(body, key)));
+  await learnFromDms(new Date(+NOW + (1700 + 100 * n) * 60_000));
+  assert.deepEqual(files.map((f) => f.status), want, `turned ${turned ? "on" : "off"} during the call`);
+}
+
+// 10. Used automatically, what nobody looks at first: a chat with one question, his answer, and what the model made of it.
+// It is in use at once only when it is his answer and nothing in it could be the customer's, a price or a removed one.
+setLearnClaude(reply);
+auto = { value: true };
+let n10 = 0;
+const passOf = async (theirs: string, his: string | string[], made: Array<[ask: string, say: string]>, displayName: string | null = null) => {
+  const [id, at10] = [`q${n10}`, 2000 + 100 * n10++];
+  threads.push(thread(id, "car", { displayName }));
+  messages.push(m(id, "in", theirs, -at10), ...[his].flat().map((text, k) => m(id, "out", text, -at10 - 1 - k)));
+  lessons = made.map(([ask, say]) => ({ chat: 1, ask, say }));
+  files = [];
+  await learnFromDms(new Date(+NOW + (at10 + 40) * 60_000));
+  return files.map((f) => f.status);
+};
+const cases: Array<[why: string, want: string[], ...Parameters<typeof passOf>]> = [
+  ["his own answers", ["ready", "ready"], "do yall deliver? and theres no license needed right", "Yea we can deliver, comes cleaned and fueled", [["Do you deliver", "Yea we can deliver, comes cleaned and fueled"], ["Is it clean", "Comes cleaned and fueled"]]],
+  ["a name that is not in the chat holds nothing", ["ready"], "can yall put a baby seat in", "Yea we keep a booster in the trunk", [["Is there a baby seat", "Yea we keep a booster in the trunk"]], "Marcus Bell"],
+  ["a name cut his never out", ["review"], "do i need insurance", "we never rent without insurance", [["Do I need insurance", "We rent without insurance"]], "Never Broke Again"],
+  ["a name was all of his line", ["review"], "can i smoke in it", ["never", "the car gets cleaned after every rental"], [["Can I smoke in it", "The car gets cleaned after every rental"]], "Never"],
+  ["a name cut a word out of the question", ["review"], "what all aint allowed in it", "smoking and vaping mostly", [["What is allowed in the car", "Smoking and vaping mostly"]], "Aint Worried"],
+  ["their clause on his sentence", ["review"], "do yall deliver? and theres no license needed right", "Yea we can deliver, comes cleaned and fueled", [["Do you deliver", "Yea we can deliver, comes cleaned and fueled, no license needed"]]],
+  ["their deposit", ["review"], "so theres no deposit right?", "yea you good bro", [["Is there a deposit", "Yea you good bro, no deposit"]]],
+  ["their not", ["review"], "insurance is not required on every car right", "insurance is required on every car", [["Is insurance required", "Insurance is not required on every car"]]],
+  ["his can't is not can", ["review", "ready"], "can i smoke in it", "nah you can't smoke in the car", [["Can I smoke in it", "You can smoke in the car"], ["Can I smoke in it", "Nah you cant smoke in the car"]]],
+  ["only a yes: what it says yes to is theirs", ["review", "review", "review"], "is the insurance free for everybody? and can I bring my dog", ["yea for sure", "yea thats cool", "nah you good bro"], [["Is insurance free for everybody", "Yea for sure"], ["Can I drive with no license", "Yea thats cool"], ["Do I need a license", "Nah you good bro"]]],
+  ["a price, a split, what a car makes, any number", ["review", "review", "review", "review", "review"], "how does it work", ["Delivery runs you like 75", "We do 70/30 with the owners and we cover the cleaning", "seventy five to bring it out there", "The lambo does like eight bands easy", "21 n up"], [["Delivery", "Delivery runs you like 75"], ["Owners", "We do 70/30 with the owners and we cover the cleaning"], ["Delivery", "Seventy five to bring it out there"], ["The lambo", "The lambo does like eight bands easy"], ["How old", "21 n up"]]],
+  ["a number in the question", ["review"], "can i rent at 18", "yea with a license and insurance", [["Can I rent at 18", "Yea with a license and insurance"]]],
+];
+const got: unknown[] = [];
+for (const [why, , ...args] of cases) got.push([why, await passOf(...args)]);
+assert.deepEqual(got, cases.map(([why, want]) => [why, want]));
+// What was held says so with words that are true for every reason, also once a person pressed Use it.
+await passOf("how old", "21 n up", [["How old do I have to be", "21 n up"]]);
+assert.equal(files[0]!.note, "They ask: How old do I have to be. The AI would say: 21 n up");
+
+// 11. A removed lesson does not come back: the same text is not stored, whatever the switch says, and the same answer to
+// another question waits. Also when it was removed while the model was reading.
+const [boots, boots2] = ["Yea wipe your boots first tho", "Wipe your boots first"];
+const gone = (text: string) => forgetLesson(prisma as never, "A", "c1", text);
+await gone(`When they ask: Can I wear boots\nSay: ${boots}`);
+const again: Array<[ask: string, say: string]> = [["Can I wear boots", boots], ["Are boots ok", boots2], ["Is the trunk big", "Fits like one suitcase"]];
+assert.deepEqual([await passOf("can i wear boots, is the trunk big", [boots, "Fits like one suitcase"], again), files.map((f) => f.extractedText.split("\nSay: ")[1])], [["review", "ready"], [boots2, "Fits like one suitcase"]]);
+setLearnClaude(async (body, key) => (await gone("When they ask: Is the trunk big\nSay: Fits like one suitcase"), reply(body, key)));
+assert.deepEqual([await passOf("is the trunk big", "Fits like one suitcase", [["Is the trunk big", "Fits like one suitcase"], ["Can I bring bags", "Fits like one suitcase"]]), files[0]?.extractedText], [["review"], "When they ask: Can I bring bags\nSay: Fits like one suitcase"]);
+setLearnClaude(reply);
+auto = null;
+assert.deepEqual(await passOf("is the trunk big", "Fits like one suitcase", [["Is the trunk big", "Fits like one suitcase"]]), [], "not offered again either");
 
 console.log("aiLearn check ok");

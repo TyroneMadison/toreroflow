@@ -215,7 +215,7 @@ export interface RateAnswer {
 // The knowledge base (new)
 // -----------------------------------------------------------------------------
 
-export const KNOWLEDGE_GROUPS = ["Website", "DM study", "Videos", "Files", "Corrections"] as const;
+export const KNOWLEDGE_GROUPS = ["Corrections", "Files", "Website", "DM study", "Videos"] as const;
 export type KnowledgeGroup = (typeof KNOWLEDGE_GROUPS)[number];
 export interface KnowledgeSource {
   id: string;
@@ -236,6 +236,8 @@ export interface KnowledgeSource {
 export interface KnowledgeList {
   sources: KnowledgeSource[];
   counts: KnowledgeCounts;
+  /** Answers learned from the DMs are used with no "Use it". Missing on an older server. */
+  autoLearn?: boolean;
 }
 /** One call of POST /knowledge/files, answered per file: what was stored, and each file the AI cannot read with the reason. */
 export interface FilesAnswer {
@@ -318,6 +320,8 @@ export const aiResponder = {
   readNow: (clientId: string, fileId: string) => api.post<{ source: KnowledgeSource }>(`/clients/${clientId}/dm/ai/knowledge/${fileId}/read`),
   /** "Use it": a source that needed a look becomes ready. */
   accept: (clientId: string, fileId: string) => api.post<{ source: KnowledgeSource }>(`/clients/${clientId}/dm/ai/knowledge/${fileId}/accept`),
+  /** Use learned answers automatically. used: how many waiting ones are in use now. */
+  setAutoLearn: (clientId: string, on: boolean) => api.put<{ autoLearn: boolean; used: number }>(`/clients/${clientId}/dm/ai/knowledge/auto-learn`, { on }),
   /** A book the brand sells, or an ordinary file. */
   setBook: (clientId: string, fileId: string, book: boolean) => api.post<{ source: KnowledgeSource }>(`/clients/${clientId}/dm/ai/knowledge/${fileId}/book`, { book }),
   removeSource: (clientId: string, fileId: string) => api.del<{ ok: true }>(`/clients/${clientId}/dm/ai/knowledge/${fileId}`),

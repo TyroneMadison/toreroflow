@@ -826,6 +826,11 @@ const many = Array.from({ length: 60 }, (_, n) => ({ kind: "correction", title: 
 const pinnedMany = pinKnowledge([...many, { kind: "study", title: "Big", text: "y".repeat(30_000) }]);
 assert.ok(pinnedMany.includes("Correction 0:") && pinnedMany.includes("Correction 38:") && !pinnedMany.includes("Correction 42:"), "corrections stop at 12 000 characters, the newest first");
 assert.equal(pinnedMany.split("Study documents:\n")[1]!.length, 24_000, "the study documents stop at 24 000");
+// Learned answers go live on their own, so many of them never push out what a person typed. The order stays newest first.
+const typed = { kind: "correction", title: "", text: "TYPED weeks ago" };
+const pinnedLearned = pinKnowledge([...many.map((d) => ({ ...d, learned: true })), typed]);
+assert.ok(pinnedLearned.endsWith("\n\nTYPED weeks ago") && pinnedLearned.includes("Correction 38:") && !pinnedLearned.includes("Correction 42:"), "the typed one keeps its room, at its place in time");
+assert.ok(!pinKnowledge([...many, typed]).includes("TYPED"), "among typed ones the oldest still goes");
 const picked = pickKnowledge("how much is the deposit", docs);
 assert.deepEqual(picked.map((c) => [c.kind, c.title]), [["page", "dudrents.com/faq"], ["pdf", "Rental terms"]], "the chunks that match, a website page ahead of the same words in a file");
 assert.ok(picked[0]!.text.includes("Deposit: every car") && picked[0]!.text.includes("Insurance:"), "a short document is one chunk");
