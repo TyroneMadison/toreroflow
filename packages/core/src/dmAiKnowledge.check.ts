@@ -560,7 +560,7 @@ assert.deepEqual(sent(quoted), ["reply", "none", ["1297/3 days\n+ 1000 refundabl
 const quoteHit = hits.find((h) => h.url.includes("/api/bot/quote"))!;
 assert.equal(quoteHit.url, "https://dudrents.biz/api/bot/quote?slug=corvette-c8&days=3", "the quote is asked at the fleet source's own origin");
 assert.equal(quoteHit.auth, `Bearer ${SECRET}`);
-assert.deepEqual(sent(await turn("Corvette for 3 days", withSources, { bubbles: [priceBlock.replace("days\n", "days with pick-up\n")], quote: { ...ask, area: "pickup" } }))[2], ["1197/3 days with pick-up\n+ 1000 refundable deposit\n\nComes with 100 to 150 miles a day\nLicense & Insurance Required"]);
+assert.deepEqual(sent(await turn("Corvette for 3 days", withSources, { bubbles: [priceBlock.replace("days\n", "days with pick-up\n")], quote: { ...ask, area: "pickup" } }))[2], ["1197/3 days with pick-up\n+ 1000 refundable deposit\n\nComes with 100 to 150 miles a day\nLicense & Insurance Required", "https://dudrents.com/fleet/corvette-c8"], "the car's own page goes with its price, also when the model left it out");
 quoteReply = () => json({ error: "nope" }, 500);
 assert.deepEqual(sent(await turn("Corvette for 3 days", withSources, { bubbles: [priceBlock, "dudrents.com/fleet/corvette-c8"], quote: ask })), ["handoff", "site_down", [DM_AI_HOLDING]], "no price read: nothing with a price goes out");
 quoteReply = () => json({ ...siteQuote, start: "2026-12-05", available: false });

@@ -893,6 +893,11 @@ export async function dmAiTurn<W extends { text: string; refused: boolean }>(i: 
       ...i.lines.filter((l) => l.direction === "out").map((l) => noFee(l.text)),
     ],
   });
+  // A car's own page goes out with its price, also when the model left it out: the page is where they book it.
+  const page = links.find((l) => norm(l).endsWith(`/${decision.quote.slug}`));
+  if (page && decision.action === "reply" && wrote.bubbles.some((b) => b.includes("{total}")) && !decision.bubbles.some((b) => norm(b).includes(norm(page).replace(/^https:\/\/(?:www\.)?/, "")))) {
+    decision = { ...decision, bubbles: [...decision.bubbles, page] };
+  }
   // The ebook is for sale. Out of free answers, with a figure of the book in it, or with an answer the rules above took
   // apart, a question it covers gets one line and the link, whatever the model wrote. It is never a reason to call a
   // person in. Someone who bought it and has a problem is, and an answer about a car is never replaced.

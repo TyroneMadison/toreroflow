@@ -513,9 +513,9 @@ const fixed = dmAiSettingsOf({
 const sha = (x: string) => createHash("sha256").update(x).digest("hex");
 // The time the Live section was read is written by the runtime's own locale data, so it stays out of the pin.
 const whole = (i: DmAiPromptInput) => Object.values(dmAiPrompt(i)).join("\n\n").replace(/^The Live section was read .*$/m, "READ");
-assert.equal(sha(whole(promptOf({ settings: fixed }))), "f70d3425d06103e577909cac57bf0c84a16f75646b9c55e25e77447eae4ab988");
-assert.equal(sha(whole(promptOf({ handle: "", channel: "Messenger", settings: dmAiSettingsOf({ handoffTopics: [] }) }))), "2754e65d263ad342ce8316c29a45325ca2bd191042abcc9117acad17d2b2282f");
-assert.equal(sha(owner.stable), "0046dfd0fefb01615a4ff101304a5fd81f3bce235162f814b975d88775b7ea83");
+assert.equal(sha(whole(promptOf({ settings: fixed }))), "9b671e3a26cd3722bbbf940ea223484f1407dee1bcffe257243eed0600e99765");
+assert.equal(sha(whole(promptOf({ handle: "", channel: "Messenger", settings: dmAiSettingsOf({ handoffTopics: [] }) }))), "94b25115cb63dabe3eeb2428693acf821fab7497eedb6aa78226317491313a44");
+assert.equal(sha(owner.stable), "3b81af0e37ede67681ae64fb43730085a298a8b98db1ef813f04dd03971ac1ee");
 
 // ---- TikTok gates (TT1) ----
 const tt = (patch: Partial<DmAiContext> = {}, t: Partial<DmAiContext["thread"]> = {}, s: Record<string, unknown> = {}) =>

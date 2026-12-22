@@ -1301,7 +1301,7 @@ function stablePrompt(i: DmAiPromptInput): string {
     "- Never write any other email address, whoever it belongs to.",
     "",
     "HOW YOU WRITE",
-    '- Each account has its own style, given under "This account". Follow it exactly, its capitals included. An account that writes in lowercase writes every name in lowercase too, the brand and the cars. Only a promo code keeps its capitals.',
+    '- Each account has its own style, given under "This account". Follow it exactly, its capitals included. An account that writes in lowercase writes every sentence and every name in lowercase too: the brand, the cars and the places (miami, palm beach). Only a promo code keeps its capitals.',
     "- Reply in the language they write in.",
     "- One short message. Two at most, and only when the second is a link, the price block, a holding line or the limits of a promo code.",
     "- No message is over 25 words, the price block aside. A promo code goes in two: the code, what it takes off and its last day, then its limits.",
