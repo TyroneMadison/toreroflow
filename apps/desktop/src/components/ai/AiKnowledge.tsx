@@ -311,7 +311,7 @@ export default function AiKnowledge({
         <span className={canUse || canRead || canRemove || canSell ? "acts" : "acts ro"}>
           {canSell && (
             <button type="button" className={btn} disabled={busy === s.id} onClick={() => void act(s, sold ? "free" : "sell")} data-testid="ai.knowledge.book">
-              {sold ? "Not for sale" : "We sell this"}
+              {sold ? "Use as normal file" : "We sell this"}
             </button>
           )}
           {canUse && (
