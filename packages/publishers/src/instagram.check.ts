@@ -3,7 +3,7 @@
 // fields, an echo reads as our side, and igLastMessage reads one conversation
 // as events with the token in the header.
 import assert from "node:assert/strict";
-import { IG_WEBHOOK_FIELDS, igApiEvents, igLastMessage, igSubscribe, parseWebhook } from "./instagram";
+import { IG_WEBHOOK_FIELDS, igApiEvents, igLastMessage, igReact, igSubscribe, parseWebhook, partsFromApi, webhookParts } from "./instagram";
 
 type Call = { url: string; auth: string | null };
 let calls: Call[] = [];
@@ -65,5 +65,28 @@ assert.ok(!calls[0]!.url.includes("IG-TOKEN"), "the token is never in a URL");
 // No conversation yet: nothing, not an error.
 answer = () => ({ status: 200, body: { data: [] } });
 assert.deepEqual(await igLastMessage("IG-TOKEN", ME, "999"), { conversationId: null, events: [] });
+
+// 5. A story reply Instagram does not show says so: it is no emoji. One it does show, or one with a photo, is as before.
+const story = { reply_to: { story: { id: "s1", url: "https://cdn.fbsbx.com/s" } } };
+assert.deepEqual(
+  [webhookParts({ ...story, is_unsupported: true }), webhookParts(story), webhookParts({ ...story, is_unsupported: true, attachments: [{ type: "image", payload: { url: "https://cdn.fbsbx.com/i" } }] }), webhookParts({ is_unsupported: true })].map((ps) => ps.map((p) => p.type)),
+  [["story_reply", "unsupported"], ["story_reply"], ["story_reply", "image"], ["unsupported"]],
+);
+const told = { id: "mid.s", story: { reply_to: { id: "s1" } } };
+assert.deepEqual([partsFromApi({ ...told, is_unsupported: true }), partsFromApi({ ...told, is_unsupported: false })].map((ps) => ps.map((p) => p.type)), [["story_reply", "unsupported"], ["story_reply"]]);
+
+// 6. A reaction on their message. A refused emoji becomes the plain heart, and the caller hears which one is there.
+const heart = "\u2764\uFE0F";
+calls = [];
+answer = () => ({ status: 200, body: { recipient_id: "999" } });
+assert.equal(await igReact("IG-TOKEN", "999", "mid.1", "\u{1F602}"), "\u{1F602}");
+assert.ok(calls[0]!.url.endsWith("/me/messages") && calls[0]!.auth === "Bearer IG-TOKEN");
+let tries = 0;
+answer = () => (tries++ ? { status: 200, body: {} } : { status: 400, body: { error: { message: "Invalid parameter", code: 100 } } });
+assert.deepEqual([await igReact("IG-TOKEN", "999", "mid.1", "\u{1F602}"), tries], [heart, 2]);
+tries = 0;
+answer = () => (tries++, { status: 400, body: { error: { message: "outside of allowed window", code: 10 } } });
+await assert.rejects(igReact("IG-TOKEN", "999", "mid.1", heart), /allowed window/);
+assert.equal(tries, 1, "no second try when the window is closed");
 
 console.log("instagram.check: ok");

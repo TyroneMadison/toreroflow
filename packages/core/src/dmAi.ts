@@ -463,6 +463,9 @@ export const dmAiLeadType = (label: string | null | undefined): "booking" | "inv
 
 export const DM_AI_ACTIONS = ["reply", "handoff", "thanks", "ignore"] as const;
 export type DmAiAction = (typeof DM_AI_ACTIONS)[number];
+/** The reactions the AI may put on a message, by the word the model picks. */
+export const DM_AI_REACTIONS = { heart: "❤️", thumbs_up: "👍", laugh: "😂", fire: "🔥" } as const;
+const REACTION_WORDS = ["none", "heart", "thumbs_up", "laugh", "fire"] as const;
 export const DM_AI_FACTS = ["car", "dates", "area", "age", "insurance"] as const;
 /** What the chat has told the AI so far, a few words each. "" when unknown. */
 export type DmAiFacts = Record<(typeof DM_AI_FACTS)[number], string>;
@@ -490,7 +493,7 @@ const str = { type: "string" } as const;
 export const DM_AI_DECISION_SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["label", "action", "handoff", "dates", "book", "bubbles", "asked", "quote", "facts", "stage", "note", "reason"],
+  required: ["label", "action", "handoff", "dates", "book", "bubbles", "asked", "react", "quote", "facts", "stage", "note", "reason"],
   properties: {
     label: { type: "string", enum: [...DM_AI_MODEL_LABELS] },
     action: { type: "string", enum: [...DM_AI_ACTIONS] },
@@ -501,6 +504,7 @@ export const DM_AI_DECISION_SCHEMA = {
     book: { type: "boolean" },
     bubbles: { type: "array", items: str },
     asked: { type: "boolean" },
+    react: { type: "string", enum: [...REACTION_WORDS] },
     quote: {
       type: "object",
       additionalProperties: false,
@@ -532,6 +536,8 @@ export interface DmAiDecision {
   bubbles: string[];
   /** The last bubble asks them something: this arms the follow-ups. */
   asked: boolean;
+  /** An emoji to put on their newest message, with or without a reply. The worker allows one a day in a chat. */
+  react?: string;
   quote: DmAiQuoteAsk;
   facts: DmAiFacts;
   stage: DmStage;
@@ -555,6 +561,7 @@ const decisionShape = z.object({
   book: z.boolean().catch(false),
   bubbles: z.array(z.string()).catch([]),
   asked: z.boolean().catch(false),
+  react: z.enum(REACTION_WORDS).catch("none"),
   quote: z.object({ slug: z.string().catch(""), days: z.number().catch(0), start: z.string().catch(""), area: z.string().catch("") }).catch(noQuote),
   facts: z.object({ car: line(120), dates: line(120), area: line(120), age: line(120), insurance: line(120) }).catch(noFacts),
   stage: z.enum(DM_STAGES).catch("engaged"),
@@ -659,6 +666,7 @@ export function readDmAiDecision(text: string, s: Pick<DmAiSettings, "links">, e
     ...(d.data.book ? { book: true } : {}),
     bubbles,
     asked: action === "reply" && d.data.asked && d.data.stage !== "won" && ASKS.test(bubbles[bubbles.length - 1] ?? ""),
+    ...(d.data.react !== "none" ? { react: DM_AI_REACTIONS[d.data.react] } : {}),
     quote:
       action === "reply" && /^[a-z0-9-]{1,80}$/.test(slug) && days >= 1 && days <= 60
         ? { slug, days, start: /^\d{4}-\d{2}-\d{2}$/.test(q.start) ? q.start : "", area: q.area.trim().slice(0, 40) }
@@ -1057,9 +1065,10 @@ export interface DmAiGuardCtx {
  * is not the quote's, or another car's rate or deposit hands off without that
  * bubble, (5) earnings and split figures are dropped in every chat, money
  * where the label forbids it, (6) a handoff with nothing to say gets the
- * holding line, when the chat has a label.
+ * holding line, when the chat has a label. A reaction goes with a reply, a
+ * thanks or a silence in a business chat: never with a handoff.
  */
-export function dmAiGuard(d: DmAiDecision, ctx: DmAiGuardCtx = {}): DmAiDecision {
+export function dmAiGuard({ react, ...d }: DmAiDecision, ctx: DmAiGuardCtx = {}): DmAiDecision {
   const label = ctx.locked ?? d.label;
   // The model read a request to stop messaging. dmAiTurn turns that into the opt-out step before it gets
   // here; for any other caller it is silence: nothing is sent and nobody is alerted.
@@ -1116,6 +1125,7 @@ export function dmAiGuard(d: DmAiDecision, ctx: DmAiGuardCtx = {}): DmAiDecision
     handoff: action !== "handoff" ? "none" : handoff === "none" ? "other" : handoff,
     bubbles,
     asked: action === "reply" && d.asked && d.stage !== "won" && ASKS.test(bubbles[bubbles.length - 1] ?? ""),
+    ...(react && action !== "handoff" ? { react } : {}),
     quote: action === "reply" ? d.quote : noQuote(),
     reason,
   };
@@ -1323,8 +1333,8 @@ function stablePrompt(i: DmAiPromptInput): string {
     "",
     "ACTIONS",
     "- reply: one or two messages that answer, or ask the next question.",
-    "- thanks: they sent only a reaction, a like, an emoji or a story mention with no words. One short thanks line of 8 words at most, with no question.",
-    '- ignore: no message is needed. They said thanks or goodbye, or the chat is not a business chat. An answer to a question box or an "ask me anything" story gets none too, unless it is clearly a question or a wish about renting, a price, what is open, delivery or the ebook: then answer it.',
+    "- thanks: they sent only a story mention with no words. One short thanks line of 8 words at most, with no question.",
+    '- ignore: no message is needed. They said thanks or goodbye, they sent only an emoji or a reaction that answers no question of yours, or the chat is not a business chat. An answer to a question box or an "ask me anything" story gets none too, unless it is clearly a question or a wish about renting, a price, what is open, delivery or the ebook: then answer it.',
     `- handoff: a person must take over. Write one short holding line in the account's style and their language (in English: "${DM_AI_HOLDING}"), after at most one message that gives a link or the business number. No question and no promise in it.`,
     "",
     "HANDOFF CODES",
@@ -1347,13 +1357,14 @@ function stablePrompt(i: DmAiPromptInput): string {
     "- pitch: someone selling a service, proposing a collab or looking for a job.",
     "- personal: friends, family and personal talk with no business in it.",
     "- spam: scams, bots and mass messages.",
-    "- When a thanks fits and there is too little to tell (a reaction, a story mention with no words), keep the label the chat has, or pick business when it has none.",
+    "- When there is too little to tell (only an emoji or a reaction, a story mention with no words), keep the label the chat has, or pick business when it has none.",
     "",
     "FIELDS",
     "- dates: each car your messages call open or out. slug: its slug from the Live fleet. days: every single day they want it as YYYY-MM-DD, from the list of coming days (2 days from tomorrow is tomorrow and the day after). open: true when all of those days are inside its open dates, false when one is not. Your messages say the same. Empty when they gave no dates.",
     "- book: true when what they ask now is about starting, running or growing a business, investing to build one, or anything else the ebook teaches. False for renting a car, for putting money or a car into this business, and when they only ask for the ebook or its link.",
     "- bubbles: your messages, in order. Empty for ignore.",
     "- asked: true only when your last message asks them a question.",
+    "- react: the emoji you tap on their newest message, as a person does: heart (a thanks, a kind word, only an emoji), thumbs_up (ok, got it, a plan that is set), laugh (they joke), fire (they are hyped), else none. Most messages get none. Never on a question, a price, a complaint or bad news. It never takes the place of an answer they need.",
     '- handoff: the code when the action is "handoff", else "none".',
     "- facts: what this chat has told you so far, a few words each: car (the car or their daily budget), dates (the start and the number of days), area (pick up or the delivery area, never a street address), age, insurance (yes or no, never a policy). An empty string when unknown. Keep what is already known. No names, handles, phone numbers, emails, street addresses or document numbers in them.",
     `- stage: where they are now, one of ${DM_STAGES.map((k) => `${k} (${DM_STAGE_LABEL[k]})`).join(", ")}.`,
@@ -1443,6 +1454,22 @@ export interface DmAiLine {
   voice?: boolean;
   /** What the story they replied to shows, when it is known. */
   story?: DmAiStory;
+}
+
+/** Only emoji, or nothing at all: Instagram sends some story reactions with no text. A question mark emoji asks something. */
+const EMOJI_ONLY = /^(?:(?![❓❔⁉])[\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\uFE0F\u200D\u20E3\s])*$/u;
+const SOUR = /[👎🖕💩🤮🤢🤡😡🤬😠]/u;
+/**
+ * All they sent since our last message is an emoji on our story: it gets a
+ * like and no words, and no model is asked. The emoji to like it with, or null.
+ * One with no text can also be a voice note or a photo that Instagram does not
+ * show: the worker asks Instagram before it likes one.
+ */
+export function dmAiStoryLike(lines: DmAiLine[]): string | null {
+  const fresh = lines.slice(lines.map((l) => l.direction).lastIndexOf("out") + 1);
+  const swipe = (l: DmAiLine) => !!l.kinds?.length && l.kinds.every((k) => k === "story_reply") && EMOJI_ONLY.test(l.text ?? "") && !SOUR.test(l.text ?? "");
+  if (!fresh.length || !fresh.every(swipe)) return null;
+  return /[😂🤣😹😆]/u.test(fresh.at(-1)!.text ?? "") ? DM_AI_REACTIONS.laugh : DM_AI_REACTIONS.heart;
 }
 
 /** On one line: nothing they typed, and no display name, can start a line of the chat the model reads. */

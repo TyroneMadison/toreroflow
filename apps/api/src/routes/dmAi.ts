@@ -440,7 +440,7 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
         orderBy: { lastMessageAt: "asc" },
         take: 50,
       }),
-      prisma.dmAiDraft.findMany({ where: { dmAccount: { clientId: client.id }, createdAt: { gte: from } }, select: { status: true, kind: true, sentHow: true, costCents: true, threadId: true }, take: 20000 }),
+      prisma.dmAiDraft.findMany({ where: { dmAccount: { clientId: client.id }, kind: { not: "like" }, createdAt: { gte: from } }, select: { status: true, kind: true, sentHow: true, costCents: true, threadId: true }, take: 20000 }),
       prisma.dmAiDraft.aggregate({ where: { dmAccount: { clientId: client.id }, createdAt: { gte: monthFrom } }, _sum: { costCents: true } }),
       prisma.dmContact.groupBy({ by: ["stage"], where: { dmAccount: { clientId: client.id } }, _count: { _all: true } }),
       prisma.dmContact.findMany({
@@ -814,7 +814,7 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
       ];
       // A handoff rule, a photo or a source that is down comes back as a handoff with its code and the holding line.
       const d = r.decision;
-      return { action: d.action, label: d.label, handoff: d.handoff, asked: d.asked, bubbles: dmAiOneMessage(d.bubbles), reason: d.reason, note: d.note, ...(d.book ? { book: true } : {}), rule: r.rule, sources, source: used[0]?.name ?? null, used };
+      return { action: d.action, label: d.label, handoff: d.handoff, asked: d.asked, bubbles: dmAiOneMessage(d.bubbles), reason: d.reason, note: d.note, ...(d.react ? { react: d.react } : {}), ...(d.book ? { book: true } : {}), rule: r.rule, sources, source: used[0]?.name ?? null, used };
     } catch (e) {
       return reply.status(502).send({ error: modelError(e, request.log).text });
     }
@@ -1044,7 +1044,7 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
     const q = request.query;
     const socials = (await dmSocialAccounts(client.id, INBOX_PLATFORMS)).filter((s) => !q.accountId || s.id === q.accountId);
     if (q.accountId && !socials.length) return reply.status(404).send({ error: "account not found" });
-    const own = { dmAccount: { clientId: client.id, ...(q.accountId ? { socialAccountId: q.accountId } : {}) }, status: "sent", sentHow: "auto" };
+    const own = { dmAccount: { clientId: client.id, ...(q.accountId ? { socialAccountId: q.accountId } : {}) }, status: "sent", sentHow: "auto", kind: { not: "like" } };
     const limit = Math.min(Math.max(Number(q.limit) || 50, 1), 100);
     const [found, sentToday] = await Promise.all([
       prisma.dmAiDraft.findMany({
@@ -1387,7 +1387,7 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
         select: { id: true, createdAt: true, dmAccount: { select: { platform: true } }, contact: { select: { externalId: true } } },
         take: CAP,
       }),
-      prisma.dmAiDraft.findMany({ where: { dmAccountId: { in: dmIds }, createdAt: { gte: w.from } }, select: { createdAt: true, status: true, kind: true, sentHow: true, costCents: true }, take: CAP }),
+      prisma.dmAiDraft.findMany({ where: { dmAccountId: { in: dmIds }, kind: { not: "like" }, createdAt: { gte: w.from } }, select: { createdAt: true, status: true, kind: true, sentHow: true, costCents: true }, take: CAP }),
       prisma.dmAutomation.findMany({ where: { clientId: client.id }, select: { id: true, name: true, status: true } }),
     ]);
     // A thread's first message says what started it, when it is one we hold.

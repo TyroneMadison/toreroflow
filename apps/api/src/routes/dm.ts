@@ -451,7 +451,8 @@ export async function dmRoutes(app: FastifyInstance): Promise<void> {
       const ai = await aiOfThread(t.id, t.dmAccountId);
       // AI Responder: what the AI did in this chat, for Lead details and the AI tag on its own messages.
       const aiRows = await prisma.dmAiDraft.findMany({
-        where: { threadId: t.id },
+        // A like is on the message it is about (its reactions), not a message of its own.
+        where: { threadId: t.id, kind: { not: "like" } },
         select: { kind: true, status: true, asked: true, sentHow: true, bubbles: true, sendAt: true, sentAt: true, createdAt: true },
         orderBy: { createdAt: "desc" },
         take: 200,

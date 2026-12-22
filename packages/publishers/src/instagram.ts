@@ -219,7 +219,7 @@ export function webhookParts(m: RawMessage): IgPart[] {
         out.push({ type: "unsupported", url });
     }
   }
-  if (m.is_unsupported && !out.length) out.push({ type: "unsupported" });
+  if (m.is_unsupported && out.every((p) => p.type === "story_reply")) out.push({ type: "unsupported" });
   return out;
 }
 
@@ -402,6 +402,7 @@ export interface IgApiMessage {
   shares?: { data?: { link?: string; name?: string; description?: string; id?: string }[] };
   story?: { reply_to?: { link?: string; id?: string }; mention?: { link?: string; id?: string } };
   is_unsupported?: boolean;
+  reactions?: { data?: { emoji?: string; users?: { id?: string }[] }[] };
 }
 
 const isPermalink = (u?: string | null) => Boolean(u && /^https:\/\/(www\.)?instagram\.com\//.test(u));
@@ -440,7 +441,7 @@ export function partsFromApi(m: IgApiMessage): IgPart[] {
       title: s.description || s.name || null,
     });
   }
-  if (m.is_unsupported && !parts.length) parts.push({ type: "unsupported" });
+  if (m.is_unsupported && parts.every((p) => p.type === "story_reply")) parts.push({ type: "unsupported" });
   return parts;
 }
 
@@ -680,6 +681,23 @@ export async function igMarkSeen(token: string, recipientId: string): Promise<vo
 /** The typing dots in their chat (AI replies, F5). Instagram clears them on the next message. */
 export async function igTyping(token: string, recipientId: string, on = true): Promise<void> {
   await graph("/me/messages", token, json({ recipient: { id: recipientId }, sender_action: on ? "typing_on" : "typing_off" }));
+}
+
+/**
+ * A reaction on one of their messages, as a person taps one. Meta takes any
+ * emoji. A refused one is tried once more as "love", the heart it has always
+ * taken. Gives back the emoji that is on the message now.
+ */
+export async function igReact(token: string, recipientId: string, mid: string, emoji: string): Promise<string> {
+  const react = (reaction: string) => graph("/me/messages", token, json({ recipient: { id: recipientId }, sender_action: "react", payload: { message_id: mid, reaction } }));
+  try {
+    await react(emoji);
+    return emoji;
+  } catch (e) {
+    if (!(e instanceof InstagramError) || e.code !== 100) throw e;
+    await react("love");
+    return "❤️";
+  }
 }
 
 export async function igProfile(

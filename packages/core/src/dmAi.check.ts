@@ -44,6 +44,7 @@ import {
   dmAiRequest,
   dmAiSettingsOf,
   dmAiSettingsPatchSchema,
+  dmAiStoryLike,
   dmAiTranscript,
   fillDmAiQuote,
   inQuietHours,
@@ -303,7 +304,7 @@ const walk = (node: Node, where: string): void => {
 };
 walk(DM_AI_DECISION_SCHEMA as unknown as Node, "decision");
 const props = DM_AI_DECISION_SCHEMA.properties;
-assert.deepEqual(Object.keys(props).sort(), Object.keys(read({ dates: [{ slug: "urus", days: ["2026-12-27"], open: true }], book: true })).sort(), "the schema and the decision hold the same fields");
+assert.deepEqual(Object.keys(props).sort(), Object.keys(read({ dates: [{ slug: "urus", days: ["2026-12-27"], open: true }], book: true, react: "heart" })).sort(), "the schema and the decision hold the same fields");
 assert.deepEqual(Object.keys(props.quote.properties).sort(), Object.keys(quoted.quote).sort());
 assert.deepEqual(Object.keys(props.facts.properties).sort(), Object.keys(read().facts).sort());
 assert.deepEqual(props.label.enum, [...DM_AI_MODEL_LABELS]);
@@ -393,9 +394,27 @@ for (const code of DM_AI_MODEL_CODES) assert.match(owner.stable, new RegExp(`^- 
 for (const label of DM_AI_MODEL_LABELS) assert.match(owner.stable, new RegExp(`^- ${label}: `, "m"), `the prompt explains the label ${label}`);
 const rules = owner.stable.slice(0, owner.stable.indexOf("KNOWLEDGE (the same for every chat)"));
 assert.doesNotMatch(rules, /\$\s?\d|\d{3}/, "the fixed rules hold placeholders only, never a typed price");
-// A wordless reaction is a thanks, so a lone emoji is no example of a chat it cannot place (Q21).
+// An emoji gets a like and no words, so a lone emoji is no example of a chat it cannot place (Q21).
 assert.doesNotMatch(rules, /lone emoji|pick-up/, "one order for a lone emoji, one spelling of pick up");
-assert.match(rules, /^- thanks: they sent only a reaction, a like, an emoji or a story mention with no words\./m);
+assert.match(rules, /^- thanks: they sent only a story mention with no words\./m);
+assert.match(rules, /^- ignore: .*only an emoji or a reaction that answers no question of yours/m);
+assert.match(rules, /^- react: .*Most messages get none\. Never on a question, a price, a complaint or bad news\./m);
+// The reaction: read by its word, kept with a reply or a silence, gone with a handoff, a no-reply label or a word nobody knows.
+assert.deepEqual([read({ react: "laugh" }).react, read({ react: "none" }).react, read({ react: "skull" }).react, read({}).react], ["\u{1F602}", undefined, undefined, undefined]);
+// An emoji on a story, or a story reaction Instagram sends with no text: a like, with no model.
+const swipe = (text: string | null, kinds = ["story_reply"]): DmAiLine => ({ direction: "in", text, kinds });
+const said = (direction: "in" | "out", text: string): DmAiLine => ({ direction, text });
+const heart = "\u2764\uFE0F";
+for (const x of ["\u{1F525}", "\u{1F525}\u{1F525} \u{1F60D}", heart, "\u{1F44F}\u{1F3FE}", "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}", "\u{1F1ED}\u{1F1F9}", "", null]) assert.equal(dmAiStoryLike([swipe(x)]), heart, `a heart on ${x}`);
+assert.equal(dmAiStoryLike([swipe("\u{1F602}\u{1F602}")]), "\u{1F602}");
+assert.equal(dmAiStoryLike([said("in", "How much"), said("out", "Which one?"), swipe("\u{1F525}"), swipe("\u{1F60D}")]), heart, "only what came after our last message counts");
+for (const x of ["how much \u{1F525}", "4", "?", "\u2753", "\u{1F525}?", "\u{1F44E}", "\u{1F595}"]) assert.equal(dmAiStoryLike([swipe(x)]), null, `the model reads ${x}`);
+assert.equal(dmAiStoryLike([said("in", "How much for the urus"), swipe("\u{1F525}")]), null, "a question nobody answered yet");
+assert.equal(dmAiStoryLike([swipe("\u{1F525}"), said("in", "how much")]), null, "words after the emoji");
+assert.equal(dmAiStoryLike([said("out", "Want it?"), said("in", "\u{1F44D}")]), null, "a thumbs up in the chat can be a yes");
+assert.equal(dmAiStoryLike([swipe(null, ["story_reply", "image"])]), null, "a photo sent on a story");
+assert.equal(dmAiStoryLike([swipe(null, ["story_mention"])]), null, "a mention gets its thanks");
+assert.equal(dmAiStoryLike([said("out", "Lmk")]), null);
 assert.ok(owner.stable.endsWith(`KNOWLEDGE (the same for every chat)\n${dud.pinned}`), "the pinned knowledge closes the cached part");
 assert.ok(sys.stable.endsWith("KNOWLEDGE (the same for every chat)\n(none yet: hand off anything specific)"));
 // The cached part is the same bytes for every account, day and chat of the brand.
@@ -513,9 +532,9 @@ const fixed = dmAiSettingsOf({
 const sha = (x: string) => createHash("sha256").update(x).digest("hex");
 // The time the Live section was read is written by the runtime's own locale data, so it stays out of the pin.
 const whole = (i: DmAiPromptInput) => Object.values(dmAiPrompt(i)).join("\n\n").replace(/^The Live section was read .*$/m, "READ");
-assert.equal(sha(whole(promptOf({ settings: fixed }))), "9b671e3a26cd3722bbbf940ea223484f1407dee1bcffe257243eed0600e99765");
-assert.equal(sha(whole(promptOf({ handle: "", channel: "Messenger", settings: dmAiSettingsOf({ handoffTopics: [] }) }))), "94b25115cb63dabe3eeb2428693acf821fab7497eedb6aa78226317491313a44");
-assert.equal(sha(owner.stable), "3b81af0e37ede67681ae64fb43730085a298a8b98db1ef813f04dd03971ac1ee");
+assert.equal(sha(whole(promptOf({ settings: fixed }))), "3f9d9675b866af75c62f00bea1d03cf40920f2db72380b3324863969f3637ac3");
+assert.equal(sha(whole(promptOf({ handle: "", channel: "Messenger", settings: dmAiSettingsOf({ handoffTopics: [] }) }))), "76bb28340235fef89f0ebd479a7a9c89f24156e27515d117f7f9c61d445748c8");
+assert.equal(sha(owner.stable), "75eff9a1b6be05cbb085f873d70796c3b087e966d3c94b08bbe8f9d114c751da");
 
 // ---- TikTok gates (TT1) ----
 const tt = (patch: Partial<DmAiContext> = {}, t: Partial<DmAiContext["thread"]> = {}, s: Record<string, unknown> = {}) =>
@@ -719,6 +738,12 @@ assert.equal(failed(["{total}/{days} days delivered"], { ...ask, area: "Broward"
 
 // dmAiGuard, in its order.
 const dec = (patch: Partial<DmAiDecision> = {}): DmAiDecision => ({ ...read(), ...patch });
+// A reaction goes with a reply or a silence, never with a handoff or a no-reply label.
+assert.deepEqual(
+  [dec({ react: "\u{1F525}" }), dec({ react: "\u{1F525}", action: "ignore", bubbles: [] }), dec({ react: "\u{1F525}", action: "handoff", handoff: "complaint" }), dec({ react: "\u{1F525}", label: "spam" })].map((d) => dmAiGuard(d).react),
+  ["\u{1F525}", "\u{1F525}", undefined, undefined],
+);
+assert.equal(dmAiGuard(dec({ react: "\u{1F525}" }), { force: { code: "photo", why: "Sent a photo" } }).react, undefined, "a forced handoff");
 const view = (d: DmAiDecision) => [d.action, d.handoff, d.bubbles];
 const photoForce = { code: "photo" as const, why: "Sent a photo, video or file" };
 assert.deepEqual(dmAiGuard(dec()), dec(), "a plain reply passes untouched");

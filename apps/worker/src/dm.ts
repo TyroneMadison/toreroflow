@@ -237,7 +237,12 @@ async function tookBack(threadId: string, mid: string): Promise<void> {
   await prisma.dmAiDraft.updateMany({ where: { ...theirs, status: { in: ["draft", "queued"] } }, data: { status: "discarded", reason: "They took the message back", sendAt: null } });
   await prisma.dmAiDraft.updateMany({ where: { ...theirs, note: { not: null } }, data: { note: null } });
   const newest = await prisma.dmMessage.findFirst({ where: { threadId, direction: "in", unsentAt: null }, orderBy: [{ sentAt: "desc" }, { id: "desc" }], select: { externalId: true } });
-  if (newest) await prisma.dmAiDraft.deleteMany({ where: { threadId, forExternalId: newest.externalId, status: "discarded", reason: WROTE_AGAIN } });
+  if (!newest) return;
+  const dropped = { threadId, status: "discarded", reason: WROTE_AGAIN };
+  const like = await prisma.dmAiDraft.deleteMany({ where: { ...dropped, forExternalId: `${newest.externalId}#react` } });
+  await prisma.dmAiDraft.deleteMany({ where: { ...dropped, forExternalId: newest.externalId } });
+  // A like that was the whole answer has a turn that was skipped, not dropped: it goes with the like.
+  if (like.count) await prisma.dmAiDraft.deleteMany({ where: { threadId, forExternalId: newest.externalId, status: "skipped" } });
 }
 
 /** A change to a message we already have. Unknown mids are ignored, as fewchat does. */

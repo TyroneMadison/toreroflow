@@ -25,8 +25,8 @@ const style = read("style.md");
 /** The public line of dudrents.com (business.phone in its lib/config.ts). */
 const BUSINESS_PHONE = "(561) 517-3771";
 const HANDLES = ["@dud.rents_", "@dudthecarguy"];
-/** The two study rows are pinned together inside this many characters. */
-const MAX_CHARS = 24_000;
+/** The two study rows are pinned together inside 24 000 characters (core pinKnowledge), their two titles included. */
+const MAX_CHARS = 23_960;
 
 const BANNED: [RegExp, string][] = [
   [/[\u2014\u2013]/, "an em or en dash"],
@@ -45,8 +45,8 @@ const BANNED: [RegExp, string][] = [
 for (const [name, text] of [["answers.md", answers], ["style.md", style]] as const) {
   for (const [re, what] of BANNED) assert.equal(text.match(re)?.[0], undefined, `${name} holds ${what}`);
   for (const h of text.match(/@[\w.]*\w/g) ?? []) assert.ok(HANDLES.includes(h), `${name} names ${h}, only the two accounts may appear`);
-  // Every run of 3 or more digits is a part of the business number: no price, no year, no ZIP, no other phone.
-  for (const n of text.match(/\d{3,}/g) ?? []) assert.ok(BUSINESS_PHONE.includes(n), `${name} holds the number ${n}`);
+  // Every run of 3 or more digits is a part of the business number: no price, no year, no ZIP, no other phone. A car's name (C300, S580, 530i) is none of these.
+  for (const n of text.match(/(?<![A-Z\d])\d{3,}(?![\di])/g) ?? []) assert.ok(BUSINESS_PHONE.includes(n), `${name} holds the number ${n}`);
 }
 
 assert.ok(answers.includes(BUSINESS_PHONE), "answers.md holds the business number for the wants a person case");
@@ -55,6 +55,8 @@ assert.match(answers, /does not sell insurance/i, "answers.md says Dud Rents doe
 // The delivery answer fits the rules around it: a picked car gets its link and no question about days, and "might be free" is no deal.
 assert.match(answers, /then give the fee of that county[^\n]*A car is picked: its page link when it was not sent yet, not a question\. Ask the days only when they want a price for their days\.$/m);
 assert.match(answers, /^- Never make, accept or hint at a deal \(delivery right by West Palm Beach aside, see Delivery\)\./m);
+// "bmw amg" was once answered with a lesson about who makes what. It is a choice to ask.
+assert.match(answers, /^- Go for the booking, not for being right\.[^\n]*ask which one as a quick choice[^\n]*"BMW AMG"/m);
 for (const h of HANDLES) assert.ok(style.includes(h), `style.md covers ${h}`);
 // The fixed rule sends nothing to a bare greeting (unsure). The style guide sits in the same prompt and must not say greet back.
 assert.match(style, /only a greeting[^\n]*gets no reply[^\n]*`unsure`/, "style.md says a first message that is only a greeting gets no reply");
