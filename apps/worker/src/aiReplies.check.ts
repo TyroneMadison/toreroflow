@@ -1018,7 +1018,7 @@ const tdisc = chat("Are you open on Sundays?");
 await aiTick(T0);
 const DISCLOSURE = "Hi, you are chatting with Sample Client's automated assistant. Ask for a real person anytime.";
 const first = db.drafts.find((d) => d.threadId === tdisc.id)!;
-assert.deepEqual(first.bubbles, [DISCLOSURE, HOURS], "no brand row: the disclosure is on by default");
+assert.deepEqual(first.bubbles, [`${DISCLOSURE}\n${HOURS}`], "no brand row: the disclosure is on by default, in the same message as the answer: never two in a row");
 assert.match(writes[0]!.stable, /^You answer Instagram direct messages for Sample Client\. You are an AI assistant for Sample Client\.$/m);
 const said = (text: string, s: number) => says(tdisc, text, s);
 const sent = (d: Row, s: number) => {
@@ -1028,19 +1028,19 @@ const sent = (d: Row, s: number) => {
 sent(first, 0);
 said("And Saturdays?", 100);
 // A busy tick stored one of its own bubbles 90 s after the draft's sentAt: still the AI, not a person.
-db.messages.push({ id: id("m"), threadId: tdisc.id, externalId: id("mid.late"), direction: "out", text: HOURS, status: "sent", sentAt: at(90), unsentAt: null, attachments: null });
+db.messages.push({ id: id("m"), threadId: tdisc.id, externalId: id("mid.late"), direction: "out", text: first.bubbles[0], status: "sent", sentAt: at(90), unsentAt: null, attachments: null });
 const second = await draftThread(tdisc.id, "auto", at(200));
 assert.deepEqual(second!.bubbles, [HOURS], "not on the second reply, even with a late own bubble");
 sent(second!, 200);
 db.messages.push({ id: id("m"), threadId: tdisc.id, externalId: id("mid.team"), direction: "out", text: "Hey, it's Dud", status: "sent", sentAt: at(400), unsentAt: null, attachments: null });
 said("Thanks Dud, one more thing", 500);
 const third = await draftThread(tdisc.id, "auto", at(600));
-assert.equal(third!.bubbles[0], DISCLOSURE, "again after a person took over");
+assert.equal(third!.bubbles[0], `${DISCLOSURE}\n${HOURS}`, "again after a person took over");
 db.brand = { disclose: true, discloseText: "Automated assistant for Sample Client here." };
 said("ok", 700);
 db.drafts = db.drafts.filter((d) => d.threadId !== tdisc.id);
 const own = await draftThread(tdisc.id, "auto", at(800));
-assert.equal(own!.bubbles[0], "Automated assistant for Sample Client here.", "the brand's own wording");
+assert.equal(own!.bubbles[0], `Automated assistant for Sample Client here.\n${HOURS}`, "the brand's own wording");
 
 // 12. The brand's own Claude key reaches the writer; an agency name in a reply hands off.
 reset();
@@ -1289,7 +1289,7 @@ for (const [mode, known, wrote, sent, reason, stored] of [
   await draftQuietThreads(T0);
   assert.deepEqual(
     [alertCalls.map((c) => c.body.reason), t.aiHandoffReason, db.drafts[0]!.status, db.drafts[0]!.bubbles],
-    [[reason], `${stored}: Asked for the number`, mode === "autopilot" ? "queued" : "draft", [...sent]],
+    [[reason], `${stored}: Asked for the number`, mode === "autopilot" ? "queued" : "draft", [sent.join("\n")]],
     `${mode}, ${known.length ? "a number known" : "no number known"}, ${wrote.length} written: ${reason}`,
   );
 }
@@ -1364,7 +1364,7 @@ assert.match(writes[0]!.volatile, /^These live sources could not be read just no
 // One list of private ranges, core's isPublicIp (publicIp.check.ts): this side keeps none of its own to drift.
 assert.doesNotMatch(fs.readFileSync(new URL("./publicHost.ts", import.meta.url), "utf8"), /BlockList/);
 
-// 15. Follow-ups: a reply that asked something is followed 7 minutes later and once more 7 minutes after that.
+// 15. Follow-ups: a reply that asked something is followed 10 minutes later and once more 10 minutes after that.
 // Then the chat went quiet and the AI waits for them.
 const ASKS = "Which dates are you thinking?";
 /** A chat where the AI asked something, the question is sent, and follow-up 1 waits. */
@@ -1381,11 +1381,11 @@ const asked = async (patch: Row = {}) => {
 const chain = await asked();
 assert.deepEqual([chain.ask.status, chain.ask.kind, chain.ask.asked, sends().length], ["sent", "reply", true, 1]);
 assert.deepEqual([chain.f1!.kind, chain.f1!.status, chain.f1!.bubbles, chain.f1!.forExternalId, chain.f1!.origin], ["follow1", "queued", [], `${chain.mid}#follow1`, "auto"], "armed with no words yet");
-assert.equal(+chain.f1!.sendAt, +chain.ask.sentAt + 7 * 60_000, "7 minutes after the question went out");
+assert.equal(+chain.f1!.sendAt, +chain.ask.sentAt + 10 * 60_000, "10 minutes after the question went out");
 await sendDueDrafts(at(200));
 assert.equal(sends().length, 1, "not before its time");
 leaving = [];
-await sendDueDrafts(at(421));
+await sendDueDrafts(at(601));
 assert.deepEqual(sends().map((c) => c.body!.message.text), [ASKS, "Still want the Urus?"], "written when it is due, then sent");
 assert.match(writes.at(-1)!.volatile, /^About this turn: follow-up 1 of 2\. .*Never ask your last question again/m);
 assert.match(writes.at(-1)!.user, /\nTHEM: Do you have the Urus\?\nYOU: Which dates are you thinking\?\n/);
@@ -1395,36 +1395,31 @@ assert.deepEqual(leaving, [{ kind: "follow1", bubbles: ["Still want the Urus?"],
 // A nudge learns nothing: the label, the facts and the stage are as the reply left them.
 assert.deepEqual([chain.t.aiLabel, chain.t.aiFacts, db.contacts.find((c) => c.id === chain.t.contactId)!.stage], ["booking", null, "engaged"]);
 const f2 = db.drafts[2]!;
-assert.deepEqual([f2.kind, f2.status, f2.forExternalId, +f2.sendAt], ["follow2", "queued", `${chain.mid}#follow2`, +chain.f1!.sentAt + 7 * 60_000], "7 minutes after follow-up 1");
+assert.deepEqual([f2.kind, f2.status, f2.forExternalId, +f2.sendAt], ["follow2", "queued", `${chain.mid}#follow2`, +chain.f1!.sentAt + 10 * 60_000], "10 minutes after follow-up 1");
 assert.equal(chain.t.aiLabel, "booking", "not quiet while one is still to come");
-await sendDueDrafts(at(421 + 421));
+await sendDueDrafts(at(601 + 601));
 assert.match(writes.at(-1)!.volatile, /^About this turn: follow-up 2 of 2, the last one\./m);
 assert.deepEqual([sends().length, f2.status, db.drafts.length], [3, "sent", 3], "two follow-ups, and no third row");
 assert.equal(chain.t.aiLabel, "quiet", "then the chat is labeled Went quiet");
 await sendDueDrafts(at(23 * 3600));
 assert.equal(sends().length, 3, "and nothing more is sent");
 assert.equal(alertCalls.length, 0, "going quiet is not a handoff: no text");
-// They come back and the AI asks something new: it gets its reply, and the count does not start over.
-says(chain.t, "Yes", 1000);
+// They come back and the AI asks something new: the count starts over, so this silence gets its own two and then stops too.
+says(chain.t, "Yes", 1300);
 answer = decision({ label: "booking", bubbles: ["How many days?"], asked: true });
-await draftQuietThreads(at(1040));
-await sendDueDrafts(at(1050));
-assert.deepEqual([sends().length, sends().at(-1)!.body!.message.text, db.drafts.length, chain.t.aiLabel], [4, "How many days?", 4, "booking"], "answered, with no follow-up after it, and not called quiet");
-// A third follow-up that waited from before this rule is dropped, not sent.
-db.drafts.push({ id: "old3", dmAccountId: "ig", threadId: chain.t.id, forExternalId: `${db.messages.filter((m) => m.threadId === chain.t.id && m.direction === "in").at(-1)!.externalId}#follow3`, status: "queued", kind: "follow3", bubbles: [], sendAt: at(1100), createdAt: at(1050), updatedAt: at(1050) });
-await sendDueDrafts(at(1101));
-assert.deepEqual([sends().length, db.drafts.at(-1)!.status, db.drafts.at(-1)!.reason], [4, "discarded", "Two follow-ups went out in the last 24 hours"]);
-// They answered after the first one: one is left for the next question.
-const half = await asked();
-await sendDueDrafts(at(421));
-says(half.t, "Yes", 500);
-answer = decision({ label: "booking", bubbles: ["How many days?"], asked: true });
-await draftQuietThreads(at(540));
-await sendDueDrafts(at(550));
+await draftQuietThreads(at(1340));
+await sendDueDrafts(at(1350));
+assert.deepEqual([sends().length, sends().at(-1)!.body!.message.text, db.drafts.at(-1)!.kind, db.drafts.at(-1)!.status, chain.t.aiLabel], [4, "How many days?", "follow1", "queued", "booking"], "answered, with follow-ups of its own");
 answer = decision({ label: "booking", bubbles: ["Got the C8 open too"] });
-await sendDueDrafts(at(980));
-await sendDueDrafts(at(2000));
-assert.deepEqual([sends().map((c) => c.body!.message.text), db.drafts.filter((d) => d.kind.startsWith("follow") && d.status === "sent").length, half.t.aiLabel], [[ASKS, "Still want the Urus?", "How many days?", "Got the C8 open too"], 2, "quiet"], "two in all");
+await sendDueDrafts(at(1960));
+answer = decision({ label: "booking", bubbles: ["Just lmk"] });
+await sendDueDrafts(at(2570));
+await sendDueDrafts(at(9000));
+assert.deepEqual([sends().slice(4).map((c) => c.body!.message.text), chain.t.aiLabel], [["Got the C8 open too", "Just lmk"], "quiet"], "two more for the new silence, never a third");
+// A third one that waits for the same silence is dropped, not sent.
+db.drafts.push({ id: "old3", dmAccountId: "ig", threadId: chain.t.id, forExternalId: `${db.messages.filter((m) => m.threadId === chain.t.id && m.direction === "in").at(-1)!.externalId}#follow3`, status: "queued", kind: "follow3", bubbles: [], sendAt: at(9100), createdAt: at(9000), updatedAt: at(9000) });
+await sendDueDrafts(at(9101));
+assert.deepEqual([sends().length, db.drafts.at(-1)!.status, db.drafts.at(-1)!.reason], [6, "discarded", "Two follow-ups went out since they last wrote"]);
 // The chat's row says they wrote last, and the newest line is a person's (a mirrored chat's row starts with a
 // guess): the AI says nothing, and the row is put right.
 reset();
@@ -1443,11 +1438,11 @@ assert.deepEqual([sends().length, db.drafts.length], [1, 1], "no question, no fo
 // A follow-up waits for the model, so a reply due in the same beat goes out first, even when its time is later.
 const both = await asked();
 answer = decision();
-chat("Are you open on Sundays?", { lastInboundAt: at(378), windowEndsAt: at(24 * 3600) });
-await draftQuietThreads(at(420));
+chat("Are you open on Sundays?", { lastInboundAt: at(558), windowEndsAt: at(24 * 3600) });
+await draftQuietThreads(at(600));
 assert.ok(db.drafts[2]!.sendAt > both.f1!.sendAt, "the reply is due after the follow-up");
 answer = decision({ label: "booking", bubbles: ["Still want the Urus?"] });
-await sendDueDrafts(at(426));
+await sendDueDrafts(at(606));
 assert.deepEqual(sends().map((c) => c.body!.message.text), [ASKS, HOURS, "Still want the Urus?"]);
 // One row per step, also after a retry: a step that has its row is never armed a second time, and the send stands.
 reset();
@@ -1460,7 +1455,7 @@ await sendDueDrafts(T0);
 assert.deepEqual([db.drafts[0]!.status, db.drafts.filter((d) => d.kind === "follow1").length], ["sent", 1], "never two rows for one step");
 // A row is sent by one tick only: two at once, one send.
 const once = await asked();
-await Promise.all([sendDueDrafts(at(421)), sendDueDrafts(at(421))]);
+await Promise.all([sendDueDrafts(at(601)), sendDueDrafts(at(601))]);
 assert.deepEqual([sends().length, once.f1!.status], [2, "sent"], "the question and one follow-up, not two");
 // No time left before the window closes for the next one: the chain ends there, and a label a person set is kept.
 const short = await asked({ windowEndsAt: at(12 * 60) });
@@ -1487,7 +1482,7 @@ const cancels: Array<[string, (t: Row) => void, string]> = [
 for (const [name, change, why] of cancels) {
   const { t, f1 } = await asked();
   change(t);
-  await sendDueDrafts(at(421));
+  await sendDueDrafts(at(601));
   assert.deepEqual([sends().length, f1!.status, f1!.reason], [1, "discarded", why], name);
   assert.equal(db.drafts.filter((d) => d.kind === "follow2").length, 0, `${name}: the chain is over`);
   assert.equal(t.aiLabel === "quiet", false, `${name}: not labeled quiet, the chat did not go quiet`);
@@ -1497,23 +1492,23 @@ const stopped = await asked();
 says(stopped.t, "STOP", 100);
 await draftQuietThreads(at(200));
 assert.deepEqual([stopped.f1!.status, stopped.f1!.reason, stopped.t.aiOff], ["discarded", "They asked not to be messaged", true]);
-await sendDueDrafts(at(421));
+await sendDueDrafts(at(601));
 assert.equal(sends().length, 1);
 // The model writes no nudge: dropped, and their silence stands (Went quiet). The model fails: a failed row, no label.
 const declined = await asked();
 answer = decision({ label: "booking", action: "ignore", bubbles: [] });
-await sendDueDrafts(at(421));
+await sendDueDrafts(at(601));
 assert.deepEqual([sends().length, declined.f1!.status, declined.f1!.reason, declined.t.aiLabel, db.drafts.length], [1, "discarded", "The AI wrote no follow-up", "quiet", 2]);
 const broke = await asked();
 answer = new Error("overloaded");
-await sendDueDrafts(at(421));
+await sendDueDrafts(at(601));
 assert.deepEqual([sends().length, broke.f1!.status, broke.t.aiLabel, db.drafts.length], [1, "failed", "booking", 2]);
 // A nudge is not tried again, and its row says why in plain words, never what the SDK answered.
 assert.equal(broke.f1!.reason, `The follow-up could not be written: ${DM_AI_ERROR_TEXT.busy}`);
 // A follow-up that names the owner is never sent either.
 const named = await asked();
 answer = decision({ label: "booking", bubbles: ["Madison can hold it for you, still interested?"] });
-await sendDueDrafts(at(421));
+await sendDueDrafts(at(601));
 assert.deepEqual([sends().length, named.f1!.status], [1, "discarded"]);
 // The model takes its time, and nothing is read while it writes. What came in meanwhile (their answer, a STOP,
 // the owner's own reply, a switch someone flipped) is on the rows by then, so they are read once more before
@@ -1530,14 +1525,14 @@ const meanwhile: Array<[string, (t: Row) => void, string]> = [
 for (const [name, change, why] of meanwhile) {
   const { t, f1 } = await asked();
   onWrite = () => change(t);
-  await sendDueDrafts(at(421));
+  await sendDueDrafts(at(601));
   assert.deepEqual([sends().length, f1!.status, f1!.reason, f1!.model, f1!.sendAt], [1, "discarded", why, "claude-check", null], `while the follow-up was written: ${name}`);
   assert.equal(db.drafts.filter((d) => d.kind === "follow2").length, 0, `while the follow-up was written: ${name}: the chain is over`);
 }
 // The STOP that came in then is read by the next beat, as any message of theirs.
 const stopLate = await asked();
 onWrite = () => says(stopLate.t, "STOP", 302);
-await sendDueDrafts(at(421));
+await sendDueDrafts(at(601));
 await draftQuietThreads(at(400));
 assert.deepEqual([sends().length, stopLate.t.aiOff], [1, true], "a STOP during the write: nothing sent, and the next beat turns the AI off there");
 

@@ -18,6 +18,7 @@ import {
   DM_AI_LABEL_NAME,
   DM_AI_LABELS,
   DM_AI_MAX_BUBBLES,
+  dmAiOneMessage,
   DM_AI_MODEL,
   DM_AI_MODEL_CODES,
   DM_AI_MODEL_LABELS,
@@ -221,6 +222,10 @@ const ok = read({ bubbles: ["Hi! We are open 7 AM to 8 PM \u2014 see you.", "Boo
 assert.equal(ok.action, "reply");
 assert.deepEqual(ok.bubbles, ["Hi We are open 7 AM to 8 PM, see you", "Book here: https://sample.link/book"], "no em dash, no exclamation mark, no period at the end, the account's own link stays");
 assert.equal(DM_AI_MAX_BUBBLES, 2);
+// One reply is one message. Only parts that do not fit together stay apart, whole.
+assert.deepEqual(dmAiOneMessage(["Its open", "Want to reserve it?"]), ["Its open\nWant to reserve it?"]);
+assert.deepEqual([dmAiOneMessage([]), dmAiOneMessage(["Hey"])], [[], ["Hey"]]);
+assert.deepEqual(dmAiOneMessage(["a".repeat(600), "b".repeat(600)]).map((b) => b.length), [600, 600]);
 assert.equal(read({ bubbles: ["a", "b", "c", "d", "e"] }).bubbles.length, 2, "two bubbles at most");
 assert.deepEqual(read({ bubbles: ["Hmm...", "\u00A1Hola! 5 \u2013 7 d\u00EDas."] }).bubbles, ["Hmm...", "Hola 5 - 7 d\u00EDas"], "an ellipsis stays, an en dash becomes a hyphen");
 // Links: the allow list sees a link with or without its https:// (C4), and compares without the scheme and www.
@@ -754,13 +759,13 @@ assert.deepEqual(view(dmAiGuard(dec({ action: "thanks", bubbles: ["Appreciate yo
 assert.deepEqual(view(dmAiGuard(dec({ action: "ignore", bubbles: [] }))), ["ignore", "none", []]);
 
 // ---- 9. follow-ups, the lead type, the cost ----
-assert.deepEqual([...DM_AI_FOLLOW_MS], [7 * 60_000, 7 * 60_000], "two follow-ups, 7 minutes apart, and no third one");
+assert.deepEqual([...DM_AI_FOLLOW_MS], [10 * 60_000, 10 * 60_000], "two follow-ups, 10 minutes apart, and no third one");
 const askedAt = at("2026-11-27T15:00:00Z");
 const inboundAt = at("2026-11-27T14:59:00Z");
 const windowEnds = new Date(inboundAt.getTime() + 24 * 3600_000);
 const f1 = dmAiFollowAt(1, askedAt, windowEnds)!;
 const f2 = dmAiFollowAt(2, f1, windowEnds)!;
-assert.deepEqual([f1, f2].map((d) => d.toISOString()), ["2026-11-27T15:07:00.000Z", "2026-11-27T15:14:00.000Z"], "7 minutes, then 7 more");
+assert.deepEqual([f1, f2].map((d) => d.toISOString()), ["2026-11-27T15:10:00.000Z", "2026-11-27T15:20:00.000Z"], "10 minutes, then 10 more");
 assert.equal(dmAiFollowAt(1, askedAt, new Date(askedAt.getTime() + 16 * 60_000)), null, "too close to the end of the reply window");
 assert.equal(dmAiFollowAt(1, askedAt, null), null, "no open window");
 const ours = (patch: Partial<DmAiContext> = {}, t: Partial<DmAiContext["thread"]> = {}, s: Record<string, unknown> = {}) => ctx(patch, { lastDirection: "out", ...t }, s);

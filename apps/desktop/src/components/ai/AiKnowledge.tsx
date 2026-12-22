@@ -1,4 +1,5 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { DM_AI_FILE_MAX_MB } from "@toreroflow/core";
 import Pf from "../Pf";
 import { useToast } from "../Toasts";
 import { ApiError, type ClientSummary } from "../../lib/api";
@@ -23,7 +24,7 @@ import "./areas.css";
  */
 
 const MAX_FILES = 10;
-const MAX_BYTES = 25 * 1024 * 1024;
+const MAX_BYTES = DM_AI_FILE_MAX_MB * 1024 * 1024;
 const POLL_MS = 5000;
 /** Questions anyone might ask, so the panel works for every brand. */
 const PRESETS = ["Is anything free this weekend?", "How much is it?", "Do I need a deposit?", "How do I book?"];
@@ -98,8 +99,8 @@ export default function AiKnowledge({
   const addFiles = async (picked: FileList) => {
     const all = [...picked];
     const ok = all.filter((f) => f.size <= MAX_BYTES);
-    // One file over 25 MB refuses its whole call on the server, so it stays out of the call and is listed with the rest.
-    let tally: UploadTally = { added: 0, refused: all.filter((f) => f.size > MAX_BYTES).map((f) => ({ name: f.name, error: "Each file can be up to 25 MB." })) };
+    // One file over the cap refuses its whole call on the server, so it stays out of the call and is listed with the rest.
+    let tally: UploadTally = { added: 0, refused: all.filter((f) => f.size > MAX_BYTES).map((f) => ({ name: f.name, error: `Each file can be up to ${DM_AI_FILE_MAX_MB} MB.` })) };
     setBusy("files");
     try {
       // The route takes 10 files a call.
@@ -115,7 +116,7 @@ export default function AiKnowledge({
         tally = uploadTally(tally, body) ?? tally;
       }
     } catch (e) {
-      if (e instanceof ApiError && e.status === 413) toast.error("That upload is too big. Add up to 10 files at a time, 25 MB each.");
+      if (e instanceof ApiError && e.status === 413) toast.error(`That upload is too big. Add up to ${MAX_FILES} files at a time, ${DM_AI_FILE_MAX_MB} MB each.`);
       else if (noRoute(e)) toast.error("This server cannot add files to the knowledge base yet.");
       else toast.fail("Could not add the files", e);
     } finally {
@@ -196,7 +197,7 @@ export default function AiKnowledge({
             <I name="i-upload" />
             {busy === "files" ? "Adding..." : "Add files"}
           </button>
-          <p className="wa-sum">PDF, PNG, JPG and text files, up to 25 MB each</p>
+          <p className="wa-sum">PDF and text files up to {DM_AI_FILE_MAX_MB} MB each, PNG and JPG up to 3.5 MB</p>
         </div>
       ) : (
         <div
@@ -218,7 +219,7 @@ export default function AiKnowledge({
           </span>
           <span className="lt">
             <b>Drop files here</b>
-            <small>PDF, PNG, JPG and text files. Up to 25 MB each.</small>
+            <small>PDF and text files up to {DM_AI_FILE_MAX_MB} MB each. PNG and JPG up to 3.5 MB.</small>
           </span>
           <button type="button" className="ibx-btn" disabled={busy === "files"} onClick={() => fileInput.current?.click()} data-testid="ai.knowledge.add">
             {busy === "files" ? "Adding..." : "Choose files"}

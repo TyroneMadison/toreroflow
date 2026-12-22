@@ -142,7 +142,7 @@ export function queueNote(r: DmAiQueueRow, accounts: DmAiAccountView[]): string 
 export const REPLY_WAIT_TEXT = `${DM_AI_REPLY_WAIT_MS / 1000} seconds`;
 /** 7 and 14: the minutes after its question at which it follows up. */
 export const FOLLOW_MINUTES = DM_AI_FOLLOW_MS.map((_, i) => DM_AI_FOLLOW_MS.slice(0, i + 1).reduce((sum, ms) => sum + ms, 0) / 60_000);
-/** "7 and 14 minutes": the follow-ups after it asked something. */
+/** "10 and 20 minutes": the follow-ups after it asked something. */
 export const FOLLOW_TEXT = `${FOLLOW_MINUTES.join(" and ")} minutes`;
 /** "7m, 14m" for a tile. */
 export const FOLLOW_SHORT = FOLLOW_MINUTES.map((m) => `${m}m`).join(", ");

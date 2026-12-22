@@ -945,10 +945,10 @@ assert.deepEqual(
     ],
     handoff: null,
     texted: null,
-    events: [{ at: follow1At.toISOString(), text: "No reply for 7 minutes. Follow-up 1 of 2" }],
+    events: [{ at: follow1At.toISOString(), text: "No reply for 10 minutes. Follow-up 1 of 2" }],
   },
 );
-assert.equal(follow2At.getTime(), follow1At.getTime() + 7 * 60_000, "follow-up 2 is 7 minutes after follow-up 1");
+assert.equal(follow2At.getTime(), follow1At.getTime() + 10 * 60_000, "follow-up 2 is 10 minutes after follow-up 1");
 assert.equal(lead.off, false, "the chat's own switch is still there");
 // The composer only ever holds a reply or a holding line (C21): a follow-up or a thanks is never a draft there.
 assert.deepEqual(draftQueries.find((w) => w.OR)!.kind, { in: ["reply", "handoff"] });
@@ -979,11 +979,12 @@ aiRow = null;
 const base = aiThread({ id: "tA", aiLabel: "booking" });
 const steps = (t: Row, rows: Row[]) => threadAiInfo(t as never, rows as never, true).followUps.map((f) => `${f.step} ${f.state}`);
 assert.deepEqual(steps(base, [askRow]), ["1 scheduled", "2 scheduled"], "nothing sent yet: both, worked out from the question");
-// They answered and the AI asked something new: the two of the day are counted over the whole chat.
+// They answered and the AI asked something new: the count starts over with their last message.
 const earlier = (kind: string, m: number) => sentByAi({ kind, sentAt: minsAgo(m), createdAt: minsAgo(m) });
-assert.deepEqual(steps(base, [askRow, earlier("follow1", 70)]), ["1 scheduled"], "one went out before: one is left");
-assert.deepEqual(steps(base, [askRow, earlier("follow2", 70), earlier("follow1", 77)]), [], "both went out before: no more today");
-assert.deepEqual(steps(base, [askRow, earlier("follow2", 25 * 60), earlier("follow1", 25 * 60 + 7)]), ["1 scheduled", "2 scheduled"], "yesterday's do not count");
+const back = { ...base, lastInboundAt: minsAgo(32) };
+assert.deepEqual(steps(back, [askRow, earlier("follow1", 70)]), ["1 scheduled", "2 scheduled"], "one went out before they wrote back: two are left");
+assert.deepEqual(steps(back, [askRow, earlier("follow2", 70), earlier("follow1", 80)]), ["1 scheduled", "2 scheduled"], "both went out before they wrote back: two more");
+assert.deepEqual(steps(back, [askRow, earlier("follow2", 31), earlier("follow1", 31)]), [], "both went out since they last wrote: no more until they write");
 assert.deepEqual(steps(base, [sentByAi({ asked: false, sentAt: askedAt })]), [], "no question, no follow-ups");
 assert.deepEqual(steps({ ...base, lastInboundAt: minsAgo(5) }, [follow1Row, askRow]), [], "they wrote back: the follow-ups are over");
 assert.deepEqual(steps(base, [sentByAi({ kind: "follow1", status: "discarded", sentAt: null, createdAt: follow1At }), askRow]), [], "a follow-up that was dropped ends the chain");
@@ -1004,7 +1005,7 @@ for (const [stopped, why] of [
 const handedOff = threadAiInfo({ ...base, aiHandoffAt: minsAgo(5), aiHandoffReason: "deal: Asked for a lower price", aiAlertAt: minsAgo(4) } as never, [follow1Row, askRow] as never, true);
 assert.equal(handedOff.handoff, "deal");
 assert.ok(handedOff.texted, "when the owner was texted");
-assert.deepEqual(handedOff.events.map((e) => e.text), ["No reply for 7 minutes. Follow-up 1 of 2", "Handed to your team: Asked for a lower price", "The owner got a text about this chat"]);
+assert.deepEqual(handedOff.events.map((e) => e.text), ["No reply for 10 minutes. Follow-up 1 of 2", "Handed to your team: Asked for a lower price", "The owner got a text about this chat"]);
 assert.equal(threadAiInfo({ ...base, aiHandoffAt: minsAgo(5), aiHandoffReason: "Asked about price" } as never, [], true).handoff, null, "an older row with no code");
 assert.equal(threadAiInfo({ ...base, aiHandoffAt: minsAgo(5), aiHandoffReason: "Asked about price" } as never, [], true).events[0]!.text, "Handed to your team: Asked about price");
 aiDrafts = [];

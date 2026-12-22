@@ -207,7 +207,7 @@ type AiThread = Pick<
  * Follow-up rows are made one after the other, so a step with no row yet gets
  * the time it would go out (core dmAiFollowAt) with state "scheduled". A step
  * that will not go out ends the list: nothing is promised that the gates
- * would stop, and never more than the two a chat gets in 24 hours. sending: the AI sends on its own in this chat at all (the
+ * would stop, and never more than the two a chat gets each time they go quiet. sending: the AI sends on its own in this chat at all (the
  * account is on autopilot, no kill switch, the chat is open and not a
  * friend's). The caller knows; without it no step is promised.
  */
@@ -220,7 +220,8 @@ export function threadAiInfo(t: AiThread, rows: AiRow[], sending: boolean, now =
     const stopped =
       !sending ||
       t.aiOff || !!t.pausedAt || !!t.aiHandoffAt || (!!t.aiPausedUntil && t.aiPausedUntil > now) || t.aiLabel === "quiet" || (DM_AI_NO_REPLY as readonly string[]).includes(t.aiLabel ?? "");
-    let left = DM_AI_FOLLOW_MS.length - sent.filter((r) => r.kind.startsWith("follow") && r.sentAt!.getTime() > now.getTime() - 24 * 3600_000).length;
+    // Two for each time they go quiet (the worker counts the same way): what went out before they last wrote does not count.
+    let left = DM_AI_FOLLOW_MS.length - sent.filter((r) => r.kind.startsWith("follow") && (!t.lastInboundAt || r.sentAt! > t.lastInboundAt)).length;
     let prev = ask.sentAt;
     for (const step of [1, 2] as const) {
       const row = rows.find((r) => r.kind === `follow${step}` && r.createdAt >= ask.sentAt!);

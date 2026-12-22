@@ -4,7 +4,7 @@
 // file ends on ready (with text), review (it disagrees with the website, with
 // the first disagreement in the note) or failed (with the reason in the note),
 // never on ready with no text. Only a file inside the brand's own knowledge
-// folder is read, up to 25 MB. File text goes to the model as data, the
+// folder is read, up to 200 MB. File text goes to the model as data, the
 // agency's key is in no log and no note, and Ideas and Studio files (scope
 // "studio") are read exactly as before. Then what a reply is given: ready rows
 // only, never a row that needs a look or failed, corrections newest first.
@@ -140,10 +140,10 @@ const lost = add({ name: "gone.txt" }, "soon gone");
 fs.rmSync(path.join(STORAGE, lost.storageKey));
 await failed(lost, /no longer stored/, "a file that is no longer on disk");
 
-// The size cap: a file over 25 MB is refused by its size, before a byte of it is read.
+// The size cap: a file over 200 MB is refused by its size, before a byte of it is read.
 const huge = add({ name: "huge.txt" }, "x");
-fs.truncateSync(path.join(STORAGE, huge.storageKey), 25 * 1024 * 1024 + 1);
-await failed(huge, /over 25 MB/, "a file over the cap");
+fs.truncateSync(path.join(STORAGE, huge.storageKey), 200 * 1024 * 1024 + 1);
+await failed(huge, /over 200 MB/, "a file over the cap");
 
 // Only a file in the brand's own knowledge folder: a row cannot point the reader at anything else on the disk.
 fs.mkdirSync(path.join(STORAGE, "c2", "knowledge"), { recursive: true });
@@ -236,6 +236,13 @@ const differs = add({ name: "Old fees.txt" }, "The under 21 fee is $150. Airport
 await extractKnowledgeFile(differs.id);
 assert.deepEqual([differs.status, differs.note], ["review", "Says $150 under 21 fee, website says $100"]);
 assert.equal(differs.extractedText, "The under 21 fee is $150. Airport delivery is free.");
+// A book: all of it is kept, and each part of it is checked, so a wrong fact on its last page still holds it.
+asked.length = 0;
+answer = (body) => says((body.messages[0].content as string).includes("LAST-PAGE") ? "Says $150 under 21 fee, website says $100" : "SAME");
+const book = add({ name: "book.txt" }, `${"The under 21 fee is $100 per rental.\n\n".repeat(6000)}LAST-PAGE the under 21 fee is $150.`);
+await extractKnowledgeFile(book.id);
+assert.deepEqual([book.status, book.note, asked.length], ["review", "Says $150 under 21 fee, website says $100", 3]);
+assert.ok(book.extractedText.length > 200_000 && book.extractedText.endsWith("LAST-PAGE the under 21 fee is $150."), "nothing of the book is cut");
 // The note is one plain line, whatever came back.
 answer = () => says(`1. Says   the fee is $150 \u2014 website says $100 ${"and more ".repeat(60)}`);
 const wordy = add({ name: "wordy.txt" }, "The under 21 fee is $150.");

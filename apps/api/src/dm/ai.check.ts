@@ -396,7 +396,7 @@ assert.match(written[0]!.volatile, /^About this turn: Asked about a refund\. A p
 res = await call("POST", "/clients/c1/dm/ai/test", OWNER, { accountId: "sa-ig", text: "Are you open on Sundays?" });
 // A test message counts as the start of a chat: the automated-assistant line (on by default) comes first.
 const DISCLOSURE = "Hi, you are chatting with Sample Client's automated assistant. Ask for a real person anytime.";
-assert.deepEqual(tried(res), { action: "reply", label: "business", handoff: "none", asked: false, bubbles: [DISCLOSURE, "We are open Sundays 9 to 5"], reason: "hours" });
+assert.deepEqual(tried(res), { action: "reply", label: "business", handoff: "none", asked: false, bubbles: [`${DISCLOSURE}\nWe are open Sundays 9 to 5`], reason: "hours" });
 assert.equal(res.json().rule, false, "no rule matched");
 assert.equal(res.json().sources, undefined, "no live sources yet");
 assert.match(written[1]!.stable, /^You answer Instagram direct messages for Sample Client\. You are an AI assistant for Sample Client\.$/m);
@@ -404,7 +404,7 @@ assert.match(written[1]!.user, /^Person: Test\n\nConversation so far \(oldest fi
 // Earlier lines of the same chat (C15) reach the model in front of the test message; a line that is not one is refused.
 answer = decision({ label: "booking", bubbles: ["Which day works for you?"], asked: true });
 res = await call("POST", "/clients/c1/dm/ai/test", OWNER, { accountId: "sa-ig", text: "When is it free?", lines: [{ direction: "in", text: "Do you have the Escalade?" }, { direction: "out", text: "Yes we do" }] });
-assert.deepEqual(tried(res), { action: "reply", label: "booking", handoff: "none", asked: true, bubbles: [DISCLOSURE, "Which day works for you?"], reason: "hours" });
+assert.deepEqual(tried(res), { action: "reply", label: "booking", handoff: "none", asked: true, bubbles: [`${DISCLOSURE}\nWhich day works for you?`], reason: "hours" });
 assert.match(written[2]!.user, /\nTHEM: Do you have the Escalade\?\nYOU: Yes we do\nTHEM: When is it free\?\n/);
 assert.equal((await call("POST", "/clients/c1/dm/ai/test", OWNER, { accountId: "sa-ig", text: "hi", lines: [{ direction: "up", text: "x" }] })).statusCode, 400);
 assert.equal(written.length, 3);
@@ -414,7 +414,7 @@ answer = decision({ label: "spam" });
 res = await call("POST", "/clients/c1/dm/ai/test", OWNER, { accountId: "sa-ig", text: "Grow your page fast" });
 assert.deepEqual([res.json().action, res.json().bubbles], ["ignore", []], "the native account stays silent");
 res = await call("POST", "/clients/c1/dm/ai/test", OWNER, { accountId: "sa-ig2", text: "Grow your page fast" });
-assert.deepEqual([res.json().action, res.json().label, res.json().bubbles.at(-1)], ["reply", "spam", "We are open Sundays 9 to 5"], "an account through Zernio is not silenced by a label");
+assert.deepEqual([res.json().action, res.json().label, res.json().bubbles.at(-1)], ["reply", "spam", `${DISCLOSURE}\nWe are open Sundays 9 to 5`], "an account through Zernio is not silenced by a label");
 // A model error reaches the screen as one plain sentence (core): never the SDK's JSON, a request id or a key.
 const sdkError = (status: number, type: string, message: string) =>
   Object.assign(new Error(`${status} {"type":"error","error":{"type":"${type}","message":"${message}"},"request_id":"req_011CSECRETID"} ${process.env.ANTHROPIC_API_KEY}`), { status, error: { error: { type, message } } });
@@ -607,7 +607,7 @@ assert.equal(written.length, 1);
 // Otherwise the model, with the live sources, on the brand's key, the brand's own line first.
 res = await call("POST", "/clients/c1/dm/ai/test", OWNER, { accountId: "sa-ig", text: "What are your hours?" });
 assert.equal(res.statusCode, 200);
-assert.deepEqual(res.json().bubbles, ["Automated assistant here.", "We are open Sundays 9 to 5"]);
+assert.deepEqual(res.json().bubbles, ["Automated assistant here.\nWe are open Sundays 9 to 5"]);
 assert.equal(res.json().sources.length, 2);
 assert.equal(written[1]!.apiKey, CLAUDE_KEY, "written on the brand's key");
 assert.match(written[1]!.volatile, /LIVE SOURCE: Fleet and availability \(from https:\/\/dudrents\.com\/fleet\)/);
@@ -774,7 +774,7 @@ const about = kbAdd({ clientId: "c1", scope: KB_SCOPE, kind: "page", name: "Abou
 res = await call("POST", `${KB}/links`, OWNER, { url: "https://dudrents.com/about", whole: false });
 assert.deepEqual([res.statusCode, res.json().reason], [409, "already_read"]);
 
-// Dropped files: 25 MB each, 10 a call. What a file is comes from its bytes, never from its name. Each becomes a row the worker reads.
+// Dropped files: 200 MB each, 10 a call. What a file is comes from its bytes, never from its name. Each becomes a row the worker reads.
 const upload = (files: Array<[string, Buffer]>) => {
   const b = "----aicheck";
   const crlf = String.fromCharCode(13, 10);
@@ -842,7 +842,7 @@ assert.match(res.json().error, /^None of these files could be added\./);
 // The caps stay, and they refuse the whole call: nothing of it is kept, a good file that came first included.
 const refusedUploads: Array<[Array<[string, Buffer]>, number, string]> = [
   [Array.from({ length: 11 }, (_, i): [string, Buffer] => [`f${i}.txt`, Buffer.from("x")]), 413, "more than 10 files"],
-  [[["ok.txt", Buffer.from("x")], ["big.pdf", Buffer.concat([Buffer.from("%PDF-1.4 "), Buffer.alloc(25 * 1024 * 1024)])]], 413, "a file over 25 MB"],
+  [[["ok.txt", Buffer.from("x")], ["big.pdf", Buffer.concat([Buffer.from("%PDF-1.4 "), Buffer.alloc(200 * 1024 * 1024)])]], 413, "a file over 200 MB"],
 ];
 for (const [files, status, why] of refusedUploads) {
   res = await upload(files);

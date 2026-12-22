@@ -225,7 +225,7 @@ export function dayLabel(iso: string, now = Date.now()): string {
   return `${head}, ${clock(d)}`;
 }
 
-/** What the AI did in a chat, said in a line between the bubbles ("No reply for 7 minutes. Follow-up 1 of 2"). */
+/** What the AI did in a chat, said in a line between the bubbles ("No reply for 10 minutes. Follow-up 1 of 2"). */
 export interface ThreadNote {
   at: string;
   text: string;
@@ -280,7 +280,7 @@ export function threadItems(messages: DmMessageView[], now = Date.now(), notes?:
  */
 export const AI_STAYS_OUT = `Reply yourself and the AI stays out of this chat for ${DM_AI_DEFAULTS.resumeAfterHours} hours`;
 
-/** "7 min", "14 min": when follow-up 1 and 2 go out after its question. */
+/** "10 min", "20 min": when follow-up 1 and 2 go out after its question. */
 const FOLLOW_STEPS = FOLLOW_MINUTES.map((m) => `${m} min`);
 
 /** "2:19 PM" today, "tomorrow 1:13 PM", "yesterday 9:02 AM", else "Nov 12, 4:10 PM". */
@@ -291,7 +291,7 @@ export function nearTime(iso: string, now = Date.now()): string {
   return diff === 0 ? clock(d) : diff === 1 ? `tomorrow ${clock(d)}` : diff === -1 ? `yesterday ${clock(d)}` : `${shortDate(iso)}, ${clock(d)}`;
 }
 
-/** One row of the follow-up timeline in Lead details: "7 min", "Sent 2:19 PM". */
+/** One row of the follow-up timeline in Lead details: "10 min", "Sent 2:19 PM". */
 export interface FollowRow {
   step: number;
   name: string;
