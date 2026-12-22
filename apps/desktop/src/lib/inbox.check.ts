@@ -115,13 +115,13 @@ eq(
   show(
     threadItems(chat, now, [
       { at: "2026-11-27T09:21:00Z", text: "Handed to a person. A text was sent." },
-      { at: "2026-11-27T09:19:00Z", text: "No reply for 5 minutes. Follow-up 1 of 3" },
+      { at: "2026-11-27T09:19:00Z", text: "No reply for 7 minutes. Follow-up 1 of 2" },
       { at: "2026-11-27T08:00:00Z", text: "from a page that is not loaded" },
       { at: "not a date", text: "unreadable" },
       { at: "2026-11-27T09:19:10Z", text: "  " },
     ]),
   ),
-  ["|", "a:single*", "b:single", "~No reply for 5 minutes. Follow-up 1 of 3", "c:first", "d:last", "~Handed to a person. A text was sent."],
+  ["|", "a:single*", "b:single", "~No reply for 7 minutes. Follow-up 1 of 2", "c:first", "d:last", "~Handed to a person. A text was sent."],
   "notes sit by time and break the run",
 );
 eq(show(threadItems([], now, [{ at: "2026-11-27T09:19:00Z", text: "Labeled Spam. No reply." }])), ["~Labeled Spam. No reply."], "a note with no message on screen still shows");
@@ -134,16 +134,15 @@ eq(show(threadItems(chat, now, null)), show(threadItems(chat, now)), "an older s
   const at20 = new Date(2026, 11, 20, 14, 20).getTime();
   const plain = (rows: ReturnType<typeof followRows>) => rows.map((r) => ({ ...r, text: r.text.replace(/\s/g, " ") }));
   eq(
-    plain(followRows([{ step: 3, at: local(21, 13, 13), state: "scheduled" }, { step: 1, at: local(20, 14, 19), state: "sent" }, { step: 2, at: local(20, 14, 29), state: "scheduled" }], at20)),
+    plain(followRows([{ step: 2, at: local(21, 0, 26), state: "scheduled" }, { step: 1, at: local(20, 14, 19), state: "sent" }], at20)),
     [
-      { step: 1, name: "5 min", text: "Sent 2:19 PM", sent: true },
-      { step: 2, name: "10 min", text: "Scheduled 2:29 PM", sent: false },
-      { step: 3, name: "23 hours", text: "Scheduled tomorrow 1:13 PM", sent: false },
+      { step: 1, name: "7 min", text: "Sent 2:19 PM", sent: true },
+      { step: 2, name: "14 min", text: "Scheduled tomorrow 12:26 AM", sent: false },
     ],
     "the follow-up timeline",
   );
   eq(followRows(undefined), [], "an older server sends no follow-ups: no timeline");
-  eq(followRows([{ step: 2, at: null, state: "skipped" }], at20), [{ step: 2, name: "10 min", text: "Skipped", sent: false }], "a step with no time says its state");
+  eq(followRows([{ step: 2, at: null, state: "skipped" }], at20), [{ step: 2, name: "14 min", text: "Skipped", sent: false }], "a step with no time says its state");
   eq(followRows([{ step: 1 }], at20)[0]!.text, "Scheduled", "no state reads as scheduled");
   eq(nearTime(local(19, 9, 2), at20).replace(/\s/g, " "), "yesterday 9:02 AM", "yesterday");
 }

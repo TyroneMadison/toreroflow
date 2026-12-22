@@ -530,7 +530,7 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
         discarded: drafts.filter((d) => d.status === "discarded").length,
         costCents: drafts.reduce((a, d) => a + d.costCents, 0),
       },
-      // ponytail: what the replies and drafts cost. Try a test message and the 24 launch tests call the model too and
+      // ponytail: what the replies and drafts cost. Try a test message and the 25 launch tests call the model too and
       // are not counted: they make no DmAiDraft row, and no table holds their cost. A cost column on the tests row if that ever matters.
       monthCostCents: monthCost._sum.costCents ?? 0,
       stages,
@@ -909,7 +909,7 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
   const testRuns = new Set<string>();
 
   /**
-   * The 24 launch tests, against the real model on the brand's own key,
+   * The 25 launch tests, against the real model on the brand's own key,
    * through the same steps as a real chat (core dmAiTurn) with the brand's
    * live sources and knowledge base, and with the brand's own choice about the
    * automated-assistant line: what is tested is what ships. Nothing is sent to

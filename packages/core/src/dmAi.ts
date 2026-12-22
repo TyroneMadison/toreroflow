@@ -33,9 +33,13 @@ export const DM_AI_HISTORY = 30;
 /** Bubbles one reply may have, and Instagram's limit for each. */
 export const DM_AI_MAX_BUBBLES = 2;
 export const DM_AI_BUBBLE_MAX = 1000;
-/** Follow-ups after a question nobody answered: 5 minutes after it, 10 minutes after that one, and a last one 23 hours after their last message. */
-export const DM_AI_FOLLOW_MS = [5 * 60_000, 10 * 60_000] as const;
-export const DM_AI_FOLLOW_LAST_MS = 23 * 3600_000;
+/**
+ * Follow-ups after a question nobody answered: one 7 minutes after it, one 7
+ * minutes after that, and then the AI waits for them. A chat gets no more
+ * than these two in 24 hours, also when they answered in between: a new
+ * question does not start the count over.
+ */
+export const DM_AI_FOLLOW_MS = [7 * 60_000, 7 * 60_000] as const;
 
 /** The labels the model may pick. One label per chat. */
 export const DM_AI_MODEL_LABELS = ["booking", "investor", "ebook", "business", "pitch", "personal", "spam"] as const;
@@ -433,15 +437,13 @@ export function dmAiNoFollow(c: DmAiContext, label?: string | null): string | nu
 }
 
 /**
- * When follow-up 1, 2 or 3 is due: 5 minutes after the question, 10 minutes
- * after follow-up 1, and 23 hours after their last message. Null when that is
- * not after the step before it, or too close to the end of the reply window.
+ * When follow-up 1 or 2 is due, counted from the message before it (the
+ * question, then follow-up 1). Null when that is too close to the end of the
+ * reply window.
  */
-export function dmAiFollowAt(step: 1 | 2 | 3, askSentAt: Date, prevSentAt: Date | null, lastInboundAt: Date | null, windowEndsAt: Date | null): Date | null {
-  const prev = (step === 1 ? askSentAt : (prevSentAt ?? askSentAt)).getTime();
-  const at = step === 1 ? prev + DM_AI_FOLLOW_MS[0] : step === 2 ? prev + DM_AI_FOLLOW_MS[1] : lastInboundAt ? lastInboundAt.getTime() + DM_AI_FOLLOW_LAST_MS : NaN;
-  if (!(at > prev) || !windowEndsAt || at > windowEndsAt.getTime() - DM_AI_WINDOW_MARGIN_MS) return null;
-  return new Date(at);
+export function dmAiFollowAt(step: 1 | 2, prevSentAt: Date, windowEndsAt: Date | null): Date | null {
+  const at = prevSentAt.getTime() + DM_AI_FOLLOW_MS[step - 1]!;
+  return windowEndsAt && at <= windowEndsAt.getTime() - DM_AI_WINDOW_MARGIN_MS ? new Date(at) : null;
 }
 
 /** The lead type the owner's text names: booking, investor, ebook, else business. */

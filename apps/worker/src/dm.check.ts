@@ -373,12 +373,20 @@ assert.equal(await own("mid.p4", "Got it", NOW - 8_000), null);
 assert.equal(waiting2.status, "discarded");
 db.settings[0]!.pauseOnTeamReply = true;
 
-// 12. AI replies off for the account: nothing is paused and nothing is dropped.
+// 12. AI replies off for the account: the pause is kept all the same, so turning the AI on an hour later does not
+// cut into a chat a person has.
 db.settings[0]!.enabled = false;
-const untouched = draft({});
-assert.equal(await own("mid.p5", "Hello", NOW - 7_000), null);
-assert.equal(untouched.status, "queued");
+assert.equal(+(await own("mid.p5", "Hello", NOW - 7_000)), NOW - 7_000 + 12 * HOUR);
 db.settings[0]!.enabled = true;
+
+// 12b. A chat mirrored through Zernio guessed "they wrote last" from an unread dot, with the time of the owner's own
+// reply in milliseconds. Instagram's read gives that reply in whole seconds: it is still the newest message.
+const replied = Math.floor(NOW / 1000) * 1000 - 60_000;
+db.contacts.push({ id: "ct-g", dmAccountId: "acc2", externalId: "779", handle: "sam.sample", displayName: "sam.sample", lastSeenAt: null });
+db.threads.push({ id: "th-g", dmAccountId: "acc2", contactId: "ct-g", source: "zernio", externalId: "g1", status: "open", unread: 1, lastDirection: "in", lastMessageAt: new Date(replied + 640), lastInboundAt: null, readAt: null, aiPausedUntil: null });
+await deliver([echo("mid.g1", "Send me the dates", replied, "779")], ME2);
+const tg = db.threads.find((x) => x.id === "th-g")!;
+assert.deepEqual([tg.lastDirection, +tg.lastMessageAt], ["out", replied + 640], "our reply was the last word, and its time does not go back");
 
 // 13. C30: someone first mirrored through Zernio keeps their row, so their tags, an AI off and a pause carry over,
 // and the chat becomes a native one.

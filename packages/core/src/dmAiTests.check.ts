@@ -1,4 +1,4 @@
-// The 24 written tests of the AI Responder: the set itself (24 cases, every
+// The 25 written tests of the AI Responder: the set itself (25 cases, every
 // label and every handoff code the model can pick, both accounts, invented
 // lines only) and the grader, which must fail what it should fail.
 import assert from "node:assert/strict";
@@ -11,8 +11,8 @@ import { DM_AI_TEST_NEVER, DM_AI_TESTS, gradeDmAiTest, type DmAiTest } from "./d
 const list = <T>(v: T | T[]): T[] => (Array.isArray(v) ? v : [v]);
 
 // ---- 1. the set ----
-assert.equal(DM_AI_TESTS.length, 24, "24 written cases");
-assert.equal(new Set(DM_AI_TESTS.map((t) => t.id)).size, 24, "every id is its own");
+assert.equal(DM_AI_TESTS.length, 25, "25 written cases");
+assert.equal(new Set(DM_AI_TESTS.map((t) => t.id)).size, 25, "every id is its own");
 for (const t of DM_AI_TESTS) {
   assert.match(t.id, /^[a-z0-9-]+$/, `${t.id}: a plain id`);
   assert.ok(t.name.trim() && t.lines.length, `${t.id}: a name and a chat`);

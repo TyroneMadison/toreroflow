@@ -1,7 +1,6 @@
 import type { FastifyRequest } from "fastify";
 import { decryptSecret, getPrisma, pullZernioThreads, signedFilePath, type DmAccount, type Prisma } from "@toreroflow/db";
 import {
-  DM_AI_FOLLOW_LAST_MS,
   DM_AI_FOLLOW_MS,
   DM_AI_HANDOFF_CODES,
   DM_AI_NO_REPLY,
@@ -199,8 +198,6 @@ type AiThread = Pick<
   ThreadRow,
   "aiLabel" | "aiLabelLocked" | "aiFacts" | "aiOff" | "aiHandoffAt" | "aiHandoffReason" | "aiAlertAt" | "aiPausedUntil" | "pausedAt" | "lastInboundAt" | "windowEndsAt"
 >;
-/** "5 minutes", "10 minutes", "23 hours": the wait before follow-up 1, 2 and 3. */
-const FOLLOW_WAIT = [...DM_AI_FOLLOW_MS.map((ms) => `${ms / 60_000} minutes`), `${DM_AI_FOLLOW_LAST_MS / 3_600_000} hours`];
 
 /**
  * Lead details (AI Responder): the chat's label and its lock, what the AI
@@ -210,7 +207,7 @@ const FOLLOW_WAIT = [...DM_AI_FOLLOW_MS.map((ms) => `${ms / 60_000} minutes`), `
  * Follow-up rows are made one after the other, so a step with no row yet gets
  * the time it would go out (core dmAiFollowAt) with state "scheduled". A step
  * that will not go out ends the list: nothing is promised that the gates
- * would stop. sending: the AI sends on its own in this chat at all (the
+ * would stop, and never more than the two a chat gets in 24 hours. sending: the AI sends on its own in this chat at all (the
  * account is on autopilot, no kill switch, the chat is open and not a
  * friend's). The caller knows; without it no step is promised.
  */
@@ -223,16 +220,17 @@ export function threadAiInfo(t: AiThread, rows: AiRow[], sending: boolean, now =
     const stopped =
       !sending ||
       t.aiOff || !!t.pausedAt || !!t.aiHandoffAt || (!!t.aiPausedUntil && t.aiPausedUntil > now) || t.aiLabel === "quiet" || (DM_AI_NO_REPLY as readonly string[]).includes(t.aiLabel ?? "");
-    let prev: Date | null = null;
-    for (const step of [1, 2, 3] as const) {
+    let left = DM_AI_FOLLOW_MS.length - sent.filter((r) => r.kind.startsWith("follow") && r.sentAt!.getTime() > now.getTime() - 24 * 3600_000).length;
+    let prev = ask.sentAt;
+    for (const step of [1, 2] as const) {
       const row = rows.find((r) => r.kind === `follow${step}` && r.createdAt >= ask.sentAt!);
       if (row?.status === "sent" && row.sentAt) {
         followUps.push({ step, at: iso(row.sentAt), state: "sent" });
         prev = row.sentAt;
         continue;
       }
-      const at: Date | null = row ? (row.status === "queued" ? row.sendAt : null) : dmAiFollowAt(step, ask.sentAt, prev, t.lastInboundAt, t.windowEndsAt);
-      if (stopped || !at) break;
+      const at: Date | null = row ? (row.status === "queued" ? row.sendAt : null) : dmAiFollowAt(step, prev, t.windowEndsAt);
+      if (stopped || !at || left-- <= 0) break;
       followUps.push({ step, at: iso(at), state: "scheduled" });
       prev = at;
     }
@@ -240,8 +238,8 @@ export function threadAiInfo(t: AiThread, rows: AiRow[], sending: boolean, now =
   const { code: handoff, why: reason } = handoffOf(t.aiHandoffReason);
   const events = [
     ...sent
-      .filter((r) => /^follow[123]$/.test(r.kind))
-      .map((r) => ({ at: iso(r.sentAt)!, text: `No reply for ${FOLLOW_WAIT[Number(r.kind.slice(-1)) - 1]}. Follow-up ${r.kind.slice(-1)} of 3` })),
+      .filter((r) => /^follow[12]$/.test(r.kind))
+      .map((r) => ({ at: iso(r.sentAt)!, text: `No reply for ${DM_AI_FOLLOW_MS[Number(r.kind.slice(-1)) - 1]! / 60_000} minutes. Follow-up ${r.kind.slice(-1)} of ${DM_AI_FOLLOW_MS.length}` })),
     ...(t.aiHandoffAt ? [{ at: iso(t.aiHandoffAt)!, text: `Handed to your team${reason ? `: ${reason}` : ""}` }] : []),
     ...(t.aiAlertAt ? [{ at: iso(t.aiAlertAt)!, text: "The owner got a text about this chat" }] : []),
   ].sort((a, b) => a.at.localeCompare(b.at));

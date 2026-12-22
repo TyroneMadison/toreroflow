@@ -411,7 +411,8 @@ export async function dmRoutes(app: FastifyInstance): Promise<void> {
   /**
    * A reply by the team (F5): the AI draft it came from counts as sent (as is
    * or edited), any other waiting draft is dropped, and with "Pause when your
-   * team replies" on the AI waits in this chat for the hours set.
+   * team replies" on the AI waits in this chat for the hours set, also when
+   * it is turned on for the account only after this reply.
    */
   async function teamReplied(t: { id: string; dmAccountId: string }, text: string | null, draftId: string | undefined, userId: string | null, now: Date) {
     if (draftId) {
@@ -426,7 +427,7 @@ export async function dmRoutes(app: FastifyInstance): Promise<void> {
     }
     await prisma.dmAiDraft.updateMany({ where: { threadId: t.id, status: { in: ["draft", "queued"] } }, data: { status: "discarded", reason: "The team replied", sendAt: null } });
     const s = dmAiSettingsOf((await prisma.dmAiSettings.findUnique({ where: { dmAccountId: t.dmAccountId } })) as unknown as Record<string, unknown> | null);
-    if (s.enabled && s.pauseOnTeamReply) {
+    if (s.pauseOnTeamReply) {
       // 0 hours: until someone presses "Let the AI answer again".
       const until = s.resumeAfterHours ? new Date(now.getTime() + s.resumeAfterHours * 3600_000) : new Date(Date.UTC(9999, 0, 1));
       await prisma.dmThread.update({ where: { id: t.id }, data: { aiPausedUntil: until } });

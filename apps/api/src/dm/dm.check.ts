@@ -907,7 +907,7 @@ draftUpdates.length = 0;
 
 // One chat: Lead details, the follow-up timeline, and the AI tag on the messages the AI sent.
 const askedAt = minsAgo(30);
-const follow1At = minsAgo(25);
+const follow1At = minsAgo(23);
 thread = aiThread({ id: "tA", aiLabel: "booking", aiLabelLocked: true, aiFacts: { car: "Urus", dates: "2 days", area: "", age: "", insurance: "" }, lastDirection: "out" });
 const said = (mid: string, direction: string, text: string, sentAt: Date, sentByUserId: string | null = null) =>
   messages.push({ id: mid, threadId: "tA", externalId: `mid.${mid}`, direction, text, attachments: null, replyToExternalId: null, reactions: null, unsentAt: null, editedAt: null, transcript: null, status: "sent", error: null, sentAt, sentByUserId });
@@ -931,8 +931,7 @@ assert.deepEqual(
   [null, null, "reply", null, "follow1", null],
   "the AI's own messages carry its tag: not theirs, not one a person sent with the same words, not the same words at another time",
 );
-const follow2At = dmAiFollowAt(2, askedAt, follow1At, thread.lastInboundAt, thread.windowEndsAt)!;
-const follow3At = dmAiFollowAt(3, askedAt, follow2At, thread.lastInboundAt, thread.windowEndsAt)!;
+const follow2At = dmAiFollowAt(2, follow1At, thread.windowEndsAt)!;
 const lead = res.json().thread.ai;
 assert.deepEqual(
   { label: lead.label, locked: lead.locked, facts: lead.facts, followUps: lead.followUps, handoff: lead.handoff, texted: lead.texted, events: lead.events },
@@ -943,14 +942,13 @@ assert.deepEqual(
     followUps: [
       { step: 1, at: follow1At.toISOString(), state: "sent" },
       { step: 2, at: follow2At.toISOString(), state: "scheduled" },
-      { step: 3, at: follow3At.toISOString(), state: "scheduled" },
     ],
     handoff: null,
     texted: null,
-    events: [{ at: follow1At.toISOString(), text: "No reply for 5 minutes. Follow-up 1 of 3" }],
+    events: [{ at: follow1At.toISOString(), text: "No reply for 7 minutes. Follow-up 1 of 2" }],
   },
 );
-assert.equal(follow2At.getTime(), follow1At.getTime() + 10 * 60_000, "follow-up 2 is 10 minutes after follow-up 1");
+assert.equal(follow2At.getTime(), follow1At.getTime() + 7 * 60_000, "follow-up 2 is 7 minutes after follow-up 1");
 assert.equal(lead.off, false, "the chat's own switch is still there");
 // The composer only ever holds a reply or a holding line (C21): a follow-up or a thanks is never a draft there.
 assert.deepEqual(draftQueries.find((w) => w.OR)!.kind, { in: ["reply", "handoff"] });
@@ -958,7 +956,7 @@ assert.deepEqual(draftQueries.find((w) => w.OR)!.kind, { in: ["reply", "handoff"
 // Nothing is promised that the gates would stop: where the AI does not send on its own (the account is off or
 // on drafts, the kill switch is on, the chat is done, the person is a friend), only what went out is listed.
 const leadSteps = async () => (await call("GET", "/clients/c1/dm/threads/tA", VIEWER)).json().thread.ai.followUps.map((f: Row) => `${f.step} ${f.state}`);
-assert.deepEqual(await leadSteps(), ["1 sent", "2 scheduled", "3 scheduled"]);
+assert.deepEqual(await leadSteps(), ["1 sent", "2 scheduled"]);
 const notSending: Array<[string, () => void, () => void]> = [
   ["the AI is off for the account", () => void (aiRow = { enabled: false, mode: "autopilot" }), () => void (aiRow = { enabled: true, mode: "autopilot" })],
   ["the account writes drafts only", () => void (aiRow = { enabled: true, mode: "drafts" }), () => void (aiRow = { enabled: true, mode: "autopilot" })],
@@ -980,7 +978,12 @@ aiRow = null;
 // The timeline, case by case (the pure function behind it).
 const base = aiThread({ id: "tA", aiLabel: "booking" });
 const steps = (t: Row, rows: Row[]) => threadAiInfo(t as never, rows as never, true).followUps.map((f) => `${f.step} ${f.state}`);
-assert.deepEqual(steps(base, [askRow]), ["1 scheduled", "2 scheduled", "3 scheduled"], "nothing sent yet: all three, worked out from the question");
+assert.deepEqual(steps(base, [askRow]), ["1 scheduled", "2 scheduled"], "nothing sent yet: both, worked out from the question");
+// They answered and the AI asked something new: the two of the day are counted over the whole chat.
+const earlier = (kind: string, m: number) => sentByAi({ kind, sentAt: minsAgo(m), createdAt: minsAgo(m) });
+assert.deepEqual(steps(base, [askRow, earlier("follow1", 70)]), ["1 scheduled"], "one went out before: one is left");
+assert.deepEqual(steps(base, [askRow, earlier("follow2", 70), earlier("follow1", 77)]), [], "both went out before: no more today");
+assert.deepEqual(steps(base, [askRow, earlier("follow2", 25 * 60), earlier("follow1", 25 * 60 + 7)]), ["1 scheduled", "2 scheduled"], "yesterday's do not count");
 assert.deepEqual(steps(base, [sentByAi({ asked: false, sentAt: askedAt })]), [], "no question, no follow-ups");
 assert.deepEqual(steps({ ...base, lastInboundAt: minsAgo(5) }, [follow1Row, askRow]), [], "they wrote back: the follow-ups are over");
 assert.deepEqual(steps(base, [sentByAi({ kind: "follow1", status: "discarded", sentAt: null, createdAt: follow1At }), askRow]), [], "a follow-up that was dropped ends the chain");
@@ -1001,7 +1004,7 @@ for (const [stopped, why] of [
 const handedOff = threadAiInfo({ ...base, aiHandoffAt: minsAgo(5), aiHandoffReason: "deal: Asked for a lower price", aiAlertAt: minsAgo(4) } as never, [follow1Row, askRow] as never, true);
 assert.equal(handedOff.handoff, "deal");
 assert.ok(handedOff.texted, "when the owner was texted");
-assert.deepEqual(handedOff.events.map((e) => e.text), ["No reply for 5 minutes. Follow-up 1 of 3", "Handed to your team: Asked for a lower price", "The owner got a text about this chat"]);
+assert.deepEqual(handedOff.events.map((e) => e.text), ["No reply for 7 minutes. Follow-up 1 of 2", "Handed to your team: Asked for a lower price", "The owner got a text about this chat"]);
 assert.equal(threadAiInfo({ ...base, aiHandoffAt: minsAgo(5), aiHandoffReason: "Asked about price" } as never, [], true).handoff, null, "an older row with no code");
 assert.equal(threadAiInfo({ ...base, aiHandoffAt: minsAgo(5), aiHandoffReason: "Asked about price" } as never, [], true).events[0]!.text, "Handed to your team: Asked about price");
 aiDrafts = [];
