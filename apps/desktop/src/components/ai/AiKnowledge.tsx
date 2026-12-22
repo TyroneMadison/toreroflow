@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { DM_AI_BOOK_FREE, DM_AI_FILE_MAX_MB } from "@toreroflow/core";
 import Pf from "../Pf";
 import { useToast } from "../Toasts";
@@ -17,10 +17,11 @@ import "./areas.css";
  * Knowledge and PhoneKnowledge), and the same adders and list inside setup
  * step 1 (`embedded`). What the AI answers from: files dropped or picked,
  * links (one page or the whole site), the DM study, video transcripts and the
- * corrections a thumbs-down taught it. A source that needs a look waits for
- * "Use it". The Ask panel sends a question through the test route, so nothing
- * goes to a real person, and shows the answer, whether it was read live or
- * from the stored sources, and the label. Viewers read only.
+ * corrections a thumbs-down or the owner's own DMs taught it. A source that
+ * needs a look waits for "Use it", and a switch over the corrections lets the
+ * learned ones skip that. The Ask panel sends a question through the test
+ * route, so nothing goes to a real person, and shows the answer, whether it
+ * was read live or from the stored sources, and the label. Viewers read only.
  */
 
 const MAX_FILES = 10;
@@ -50,20 +51,29 @@ export default function AiKnowledge({
   const toast = useToast();
   const [list, setList] = useState<KnowledgeSource[] | null>(null);
   const [err, setErr] = useState(false);
-  /** "files", "link", or the id of the source being changed. */
+  /** Learned answers go live on their own. null: this server cannot say, so there is no switch. */
+  const [autoLearn, setAutoLearn] = useState<boolean | null>(null);
+  /** Goes up when the switch is pressed and again when its save is done: odd while it saves. */
+  const flips = useRef(0);
+  /** "files", "link", "auto", or the id of the source being changed. */
   const [busy, setBusy] = useState<string | null>(null);
   const [over, setOver] = useState(false);
   const [link, setLink] = useState("");
   const [whole, setWhole] = useState(true);
   const [confirm, setConfirm] = useState<KnowledgeSource | null>(null);
+  /** The groups a person opened or folded. Until then only the corrections are open: a site and its videos are hundreds of rows. */
+  const [folds, setFolds] = useState<Record<string, boolean>>({});
   /** The files of the last drop that were not added, each with the reason. */
   const [refused, setRefused] = useState<UploadTally["refused"]>([]);
   const fileInput = useRef<HTMLInputElement>(null);
 
   const load = useCallback(async () => {
+    const at = flips.current;
     try {
       const r = await aiResponder.knowledge(client.id);
       setList(Array.isArray(r?.sources) ? r.sources : []);
+      // A list asked for before the save was done can still hold the switch's old side.
+      if (at === flips.current && at % 2 === 0) setAutoLearn(r?.autoLearn ?? null);
       setErr(false);
     } catch (e) {
       // A server without this route yet answers 404: an empty knowledge base, not an error.
@@ -140,6 +150,25 @@ export default function AiKnowledge({
     } catch (e) {
       if (noRoute(e)) toast.error("This server cannot add links to the knowledge base yet.");
       else toast.fail("Could not add the link", e);
+    } finally {
+      setBusy(null);
+    }
+  };
+  const setAuto = async (on: boolean) => {
+    setBusy("auto");
+    flips.current += 1;
+    setAutoLearn(on);
+    try {
+      const r = await aiResponder.setAutoLearn(client.id, on).finally(() => (flips.current += 1));
+      setAutoLearn(r.autoLearn);
+      if (on) toast.success(r.used ? `${plural(r.used, "waiting answer")} now in use.` : "On. New answers go live on their own from now.");
+      void changed();
+    } catch (e) {
+      setAutoLearn(!on);
+      if (noRoute(e)) toast.error("This server cannot change the knowledge base yet.");
+      else toast.fail("Could not change it", e);
+      // The save can have gone through with its answer lost: show what the server has now.
+      void load();
     } finally {
       setBusy(null);
     }
@@ -297,7 +326,7 @@ export default function AiKnowledge({
     const flagged = pill.cls === "warn" || pill.cls === "bad";
     const btn = isPhone ? "mb-btn sm" : "ibx-btn";
     const canUse = !viewer && s.status === "review";
-    const canRead = !viewer && (s.kind === "site" || pill.cls === "bad");
+    const canRead = !viewer && (s.kind === "site" || s.kind === "pdf" || sold || pill.cls === "bad");
     // The server keeps this row (a video's transcript, the DM study): no Remove, and its group says why.
     const canRemove = !viewer && s.removable !== false;
     return (
@@ -339,6 +368,18 @@ export default function AiKnowledge({
       </div>
     );
   };
+  const groups = groupSources(list, KNOWLEDGE_GROUPS);
+  const autoRow = !viewer && !embedded && autoLearn !== null && (
+    <div className="au-optrow" data-testid="ai.knowledge.auto">
+      <span className="lt">
+        <b>Use learned answers automatically</b>
+        <small>{autoLearn ? "New answers learned from your DMs go live on their own. Remove any you do not like and it will not come back." : "New answers learned from your DMs wait for Use it."}</small>
+      </span>
+      <Switch on={autoLearn} label="Use learned answers automatically" disabled={busy === "auto"} onChange={(v) => void setAuto(v)} />
+    </div>
+  );
+  // The switch shows before there is a correction. Corrections are the first group, so an empty one goes on top.
+  if (autoRow && !groups.some((g) => g.group === "Corrections")) groups.unshift({ group: "Corrections", rows: [] });
   const sources = (
     <>
       {isPhone && !embedded && (
@@ -359,12 +400,25 @@ export default function AiKnowledge({
           </div>
         )}
         {!list.length && <p className="wa-qempty">{viewer ? "Nothing in the knowledge base yet." : "Nothing here yet. Add a file or a link, and the AI starts reading it."}</p>}
-        {groupSources(list, KNOWLEDGE_GROUPS).map((g) => (
-          <Fragment key={g.group}>
-            <div className="wa-kgh">
+        {groups.map((g) => (
+          <details key={g.group} className="wa-kfold" open={folds[g.group] ?? g.group === "Corrections"} data-testid="ai.knowledge.group">
+            {/* The click is taken over, so what is open is only ever what the state says. */}
+            <summary
+              className="wa-kgh"
+              onClick={(e) => {
+                e.preventDefault();
+                setFolds((f) => ({ ...f, [g.group]: !(f[g.group] ?? g.group === "Corrections") }));
+              }}
+            >
               <b>{g.group}</b>
               <span>{g.rows.length}</span>
-            </div>
+              {/* What a folded group would hide. */}
+              {(["info", "warn", "bad"] as const).map((cls) => {
+                const some = g.rows.filter((s) => sourcePill(s.status).cls === cls);
+                return some.length > 0 && <span key={cls} className={`au-pill ${cls}`}>{`${some.length} ${sourcePill(some[0]!.status).label.toLowerCase()}`}</span>;
+              })}
+              <I name="i-chev" className="chev" />
+            </summary>
             {/* Rows the server keeps have no Remove: its own reason, once for the group and not on every row. */}
             {!viewer &&
               keptWhy(g.rows).map((why) => (
@@ -372,8 +426,9 @@ export default function AiKnowledge({
                   {why}
                 </p>
               ))}
+            {g.group === "Corrections" && autoRow}
             {g.rows.map(row)}
-          </Fragment>
+          </details>
         ))}
       </section>
     </>

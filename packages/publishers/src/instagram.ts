@@ -778,8 +778,9 @@ export function isMediaHost(url: string | null | undefined): boolean {
 /**
  * Fetch media bytes from an allowed host, or null when it is gone or expired.
  * Redirects are followed by hand so each hop is checked against the list.
+ * timeoutMs: for one hop, reading the body included.
  */
-export async function pullMedia(url: string | null | undefined, range?: string): Promise<Response | null> {
+export async function pullMedia(url: string | null | undefined, range?: string, timeoutMs = 15_000): Promise<Response | null> {
   let current = url ?? null;
   for (let hop = 0; hop < 4 && current; hop++) {
     if (!isMediaHost(current)) return null;
@@ -788,7 +789,7 @@ export async function pullMedia(url: string | null | undefined, range?: string):
       "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36",
     };
     if (range) headers.Range = range;
-    const res = await fetch(current, { headers, redirect: "manual", signal: AbortSignal.timeout(15_000) }).catch(() => null);
+    const res = await fetch(current, { headers, redirect: "manual", signal: AbortSignal.timeout(timeoutMs) }).catch(() => null);
     if (!res) return null;
     if (res.status >= 300 && res.status < 400) {
       const loc = res.headers.get("location");

@@ -24,7 +24,7 @@ process.env.PDFTOTEXT_PATH = path.join(STORAGE, "no-such-pdftotext");
 
 const { getPrisma, groundingFor, KB_SCOPE, responderDocs } = await import("@toreroflow/db");
 const { pickKnowledge, pinKnowledge } = await import("@toreroflow/core");
-const { extractKnowledgeFile, setKnowledgeClaude } = await import("./knowledge");
+const { extractKnowledgeFile, setKnowledgeClaude, setKnowledgeRun } = await import("./knowledge");
 
 type Row = Record<string, any>;
 // What the worker logs is kept, not printed: at the end the key may be in none of it.
@@ -207,6 +207,43 @@ const later = add({ kind: "image", name: "later.png" }, png);
 await assert.rejects(extractKnowledgeFile(later.id), (e: Error) => /overloaded/.test(e.message) && !e.message.includes(KEY), "the queue keeps what a failed job said, so the key is not in it");
 assert.deepEqual([later.status, later.note], ["failed", "This file could not be read just now. Press Read now to try again."]);
 assert.ok(!String(later.note).includes(KEY), "a note never holds what an error said");
+
+// --- A PDF whose pages are pictures of text is read page by page -------------
+// pdftotext gives a stray line and one form feed a page; pdftoppm writes one picture a page.
+let stray = "One stray line.";
+let pageCount = 12;
+const drawn: string[] = [];
+setKnowledgeRun(async (bin, args) => {
+  if (!bin.includes("pdftoppm")) return { stdout: stray + "\f".repeat(pageCount) };
+  const [from, to] = [Number(args[args.indexOf("-f") + 1]), Number(args[args.indexOf("-l") + 1])];
+  const prefix = args[args.length - 1]!;
+  drawn.push(path.dirname(prefix));
+  for (let p = from; p <= to; p++) fs.writeFileSync(`${prefix}-${String(p).padStart(2, "0")}.jpg`, `page ${p}`);
+  return { stdout: "" };
+});
+const pagesOf = (body: any): string[] => body.messages[0].content.filter((c: any) => c.type === "image").map((c: any) => Buffer.from(c.source.data, "base64").toString());
+answer = (body) => (pagesOf(body)[0] === "page 11" ? says("NONE") : says(`Words of ${pagesOf(body).join(", ")}.`));
+let from = asked.length;
+const drawnBook = add({ kind: "book", name: "Drawn.pdf", storageKey: "c1/knowledge/drawn.pdf" }, "%PDF-1.4");
+await extractKnowledgeFile(drawnBook.id);
+assert.deepEqual([drawnBook.status, drawnBook.kind, drawnBook.note], ["ready", "book", null], "a book saved as pictures is read, and stays a book");
+assert.equal(drawnBook.extractedText, "Words of page 1, page 2, page 3, page 4, page 5.\n\nWords of page 6, page 7, page 8, page 9, page 10.", "every page, in order, with the empty ones left out");
+assert.equal(asked.length - from, 3, "five pages a call");
+assert.ok(drawn.length === 3 && drawn.every((d) => !fs.existsSync(d)), "and the pictures are deleted");
+// Half a book is never taken for all of it: one failed call fails the read, and the pictures still go.
+answer = (body) => {
+  if (pagesOf(body)[0] === "page 6") throw new Error("529 overloaded");
+  return says("Words.");
+};
+const half = add({ kind: "book", name: "Half.pdf", storageKey: "c1/knowledge/half.pdf" }, "%PDF-1.4");
+await assert.rejects(extractKnowledgeFile(half.id), /overloaded/);
+assert.deepEqual([half.status, half.extractedText], ["failed", ""]);
+assert.ok(drawn.every((d) => !fs.existsSync(d)));
+// A PDF with real text in it costs no call.
+[stray, pageCount, from] = ["Real words on the page. ".repeat(20), 2, asked.length];
+const typed = add({ kind: "book", name: "Typed.pdf", storageKey: "c1/knowledge/typed.pdf" }, "%PDF-1.4");
+await extractKnowledgeFile(typed.id);
+assert.ok(typed.extractedText.startsWith("Real words") && asked.length === from, "a PDF with its text in it is read for nothing");
 
 // --- A file is checked against the website before it is used ----------------
 // The website is the authority. Its stored pages, and rows that must never be part of the check.

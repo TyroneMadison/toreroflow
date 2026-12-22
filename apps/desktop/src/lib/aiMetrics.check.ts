@@ -409,6 +409,16 @@ for (const t of ["Drop files here", "Choose files", "Add files", "Read the whole
 for (const t of ["uploadTally(tally, body)", "uploadTally(tally, e.body)", "uploadDone(tally)", "ai.knowledge.refused", "keptWhy(g.rows)", "s.removable !== false", "saidBy(e)"]) {
   if (!kb.includes(t)) throw new Error(`the knowledge base lost "${t}"`);
 }
+// Corrections come first and are the one group that starts open: a site and its videos are hundreds of rows.
+if (!read("src/lib/aiResponder.ts").includes('KNOWLEDGE_GROUPS = ["Corrections", ')) throw new Error("the corrections are not on top of the knowledge base");
+if (!kb.includes('open={folds[g.group] ?? g.group === "Corrections"}')) throw new Error("the knowledge base groups do not fold");
+// Learned answers used automatically: one switch over the corrections, there with no correction yet, never in the setup step,
+// for a viewer or on a server that does not send it, and a failed save puts it back and asks the server again. It shows the
+// side the save answered, and a list asked for before that never puts it back on the old one.
+for (const t of ["Use learned answers automatically", "New answers learned from your DMs go live on their own. Remove any you do not like and it will not come back.", "New answers learned from your DMs wait for Use it.", "!viewer && !embedded && autoLearn !== null && (", 'groups.unshift({ group: "Corrections", rows: [] })', "r?.autoLearn ?? null", "aiResponder.setAutoLearn(client.id, on)", "setAutoLearn(!on)", "setAutoLearn(r.autoLearn)", "if (at === flips.current && at % 2 === 0) setAutoLearn("]) {
+  if (!kb.includes(t)) throw new Error(`the knowledge base lost "${t}"`);
+}
+if (!/setAutoLearn\(!on\);[^}]*void load\(\);/.test(kb)) throw new Error("a failed save of the switch does not ask the server which side it is on");
 if (/accept=/.test(kb)) throw new Error("the file picker filters by extension: the server decides from the bytes");
 for (const [f, src] of [["AiReplies", ai], ["AiKnowledge", kb]] as const) if (src.includes("The AI could not answer")) throw new Error(`${f} puts its own words in front of the server's sentence again`);
 const sent = read("src/components/ai/AiSent.tsx");
@@ -422,7 +432,7 @@ for (const [f, src] of [["AiKnowledge", kb], ["AiSent", sent]] as const) {
 }
 // One client module holds every AI Responder route.
 const client = read("src/lib/aiResponder.ts");
-for (const t of ["/dm/ai/tests/run", "/dm/ai/deploy", "/dm/ai/sent", "/rate", "/dm/ai/knowledge", "/knowledge/files", "/knowledge/links", "/read", "/accept", "/dm/ai/brand/check", "needs_alert", "aiLabel"]) {
+for (const t of ["/dm/ai/tests/run", "/dm/ai/deploy", "/dm/ai/sent", "/rate", "/dm/ai/knowledge", "/knowledge/files", "/knowledge/links", "/read", "/accept", "/knowledge/auto-learn", "/dm/ai/brand/check", "needs_alert", "aiLabel"]) {
   if (!client.includes(t)) throw new Error(`the AI Responder client lost ${t}`);
 }
 // Every reason and field the final routes send that a screen reads is in the client's types.

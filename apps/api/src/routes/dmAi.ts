@@ -56,7 +56,7 @@ import {
   type DmMetricRange,
   type DmStage,
 } from "@toreroflow/core";
-import { backupKeyName, decryptSecret, dmAiWriter, encryptSecret, enqueue, forgetLesson, getPrisma, KB_NEVER_HOSTS, Prisma, withBackupKey, type DmAiDraft } from "@toreroflow/db";
+import { backupKeyName, decryptSecret, dmAiWriter, encryptSecret, enqueue, forgetLesson, getPrisma, KB_NEVER_HOSTS, learnAuto, Prisma, responderDocs, setLearnAuto, withBackupKey, type DmAiDraft } from "@toreroflow/db";
 import { actingUserId } from "../auth/actingUser";
 import { dmWriteGuard } from "../dm/guard";
 import { publicHost, readableLink } from "../dm/knowledgeLink";
@@ -283,6 +283,7 @@ const rateSchema = z
 
 const toggleSchema = z.object({ off: z.boolean().optional(), resume: z.literal(true).optional() }).strict();
 const bookSchema = z.object({ book: z.boolean() }).strict();
+const autoLearnSchema = z.object({ on: z.boolean() }).strict();
 const killSchema = z.object({ stopped: z.boolean() }).strict();
 /** keys: try the saved Claude keys too. Only a person's press asks for it: each try is a paid call. */
 const checkSchema = z.object({ keys: z.boolean().optional() }).strict();
@@ -391,23 +392,13 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
     const of = (status: string) => groups.find((g) => g.status === status)?._count._all ?? 0;
     return { total: groups.reduce((n, g) => n + g._count._all, 0), ready: of("ready"), reading: of("processing"), review: of("review") };
   };
-  /** What the AI answers from: the ready rows, newest first (so corrections are newest first). The text is data for the model, never instructions. */
-  // ponytail: the worker loads the same rows (loadResponderKnowledge). One shared loader in packages/db once both sides are merged.
-  const responderDocs = async (clientId: string): Promise<DmAiDoc[]> =>
-    (
-      await prisma.knowledgeFile.findMany({
-        where: { clientId, scope: KB_SCOPE, status: "ready", kind: { not: "site" } },
-        select: { kind: true, name: true, extractedText: true, status: true },
-        orderBy: { createdAt: "desc" },
-        take: 2000,
-      })
-    ).map((r) => ({ kind: r.kind, title: r.name, text: r.extractedText, status: r.status }));
 
   /**
    * The corrections saved for a brand, and how many of them are in front of
    * the model: core pinKnowledge keeps the newest ones that fit its room for
-   * them, and an older one that no longer fits is left out without a word.
-   * The screens get both numbers, so that is never silent.
+   * them (the typed ones before the learned ones), and one that no longer fits
+   * is left out without a word. The screens get both numbers, so that is never
+   * silent.
    */
   const correctionsOf = (docs: DmAiDoc[]): { saved: number; used: number } => {
     const all = docs.filter((k) => k.kind === "correction" && k.text.trim());
@@ -542,7 +533,7 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
         discarded: drafts.filter((d) => d.status === "discarded").length,
         costCents: drafts.reduce((a, d) => a + d.costCents, 0),
       },
-      // ponytail: what the replies and drafts cost. Try a test message and the 26 launch tests call the model too and
+      // ponytail: what the replies and drafts cost. Try a test message and the launch tests call the model too and
       // are not counted: they make no DmAiDraft row, and no table holds their cost. A cost column on the tests row if that ever matters.
       monthCostCents: monthCost._sum.costCents ?? 0,
       stages,
@@ -786,7 +777,7 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
     const settings = dmAiSettingsOf(row as unknown as Record<string, unknown> | null);
     const name = await prisma.client.findUnique({ where: { id: client.id }, select: { name: true } });
     const lines = [...(body.lines ?? []), { direction: "in" as const, text: body.text }];
-    const knowledge = await responderDocs(client.id);
+    const knowledge = await responderDocs(prisma, client.id);
     try {
       const r = await dmAiTurn({
         clientId: client.id,
@@ -953,7 +944,7 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
   const testRuns = new Set<string>();
 
   /**
-   * The 26 launch tests, against the real model on the brand's own key,
+   * The launch tests, against the real model on the brand's own key,
    * through the same steps as a real chat (core dmAiTurn) with the brand's
    * live sources and knowledge base, and with the brand's own choice about the
    * automated-assistant line: what is tested is what ships. Nothing is sent to
@@ -977,7 +968,7 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
       const [rows, name, knowledge] = await Promise.all([
         prisma.dmAiSettings.findMany({ where: { dmAccountId: { in: ig.map((s) => s.dmAccount?.id).filter((x): x is string => !!x) } } }),
         prisma.client.findUnique({ where: { id: client.id }, select: { name: true } }),
-        responderDocs(client.id),
+        responderDocs(prisma, client.id),
       ]);
       // Each case names its account: "guy" is the personal one (all lowercase), "rents" the business one.
       // ponytail: matched by that word in the handle, else the first and the last Instagram account. A field on the account if a second brand ever runs these.
@@ -1135,7 +1126,7 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
       update: data,
     });
     // How many corrections the AI reads now: when used is under saved, the oldest ones no longer fit.
-    return { rating: body.rating, taught: fix, corrections: correctionsOf(await responderDocs(clientId)) };
+    return { rating: body.rating, taught: fix, corrections: correctionsOf(await responderDocs(prisma, clientId)) };
   });
 
   // -------------------------------------------------------------------------
@@ -1177,11 +1168,20 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
   app.get<{ Params: { id: string } }>("/clients/:id/dm/ai/knowledge", async (request, reply) => {
     const client = await ownedClient(request.params.id, request.user.agencyId);
     if (!client) return reply.status(404).send({ error: "client not found" });
-    const [rows, counts] = await Promise.all([
+    const [rows, counts, autoLearn] = await Promise.all([
       prisma.knowledgeFile.findMany({ where: kbTop(client.id), select: kbSelect, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 1000 }),
       kbCounts(client.id),
+      learnAuto(prisma, request.user.agencyId, client.id),
     ]);
-    return { sources: rows.map(sourceView), counts };
+    return { sources: rows.map(sourceView), counts, autoLearn };
+  });
+
+  /** Use learned answers automatically: what the learner reads in the owner's own DMs is used with no "Use it", and what waits now too, but not what the learner held back for a look. */
+  app.put<{ Params: { id: string } }>("/clients/:id/dm/ai/knowledge/auto-learn", async (request, reply) => {
+    const { on } = autoLearnSchema.parse(request.body ?? {});
+    const client = await ownedClient(request.params.id, request.user.agencyId);
+    if (!client) return reply.status(404).send({ error: "client not found" });
+    return { used: await setLearnAuto(prisma, request.user.agencyId, client.id, on), autoLearn: on };
   });
 
   /**

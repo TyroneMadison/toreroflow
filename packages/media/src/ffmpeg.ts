@@ -187,14 +187,15 @@ export async function sampleFrames(
 }
 
 /**
- * One frame, 640 wide. inputArgs go before -i: a URL input takes its
- * headers and read timeout there.
+ * One frame, 640 wide unless scale says otherwise. inputArgs go before -i: a
+ * URL input takes its headers and read timeout there.
  */
 export async function extractThumbnail(
   input: string,
   output: string,
   atSec: number,
   inputArgs: string[] = [],
+  scale = "640:-2",
 ): Promise<void> {
   await run(ffmpegBin(), [
     "-y",
@@ -202,7 +203,7 @@ export async function extractThumbnail(
     ...inputArgs,
     "-i", input,
     "-frames:v", "1",
-    "-vf", "scale=640:-2",
+    "-vf", `scale=${scale}`,
     "-q:v", "3",
     output,
   ]);

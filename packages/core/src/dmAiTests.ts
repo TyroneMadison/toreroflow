@@ -1,8 +1,8 @@
-import type { DmAiAction, DmAiDecision, DmAiLabel, DmAiLine } from "./dmAi";
+import type { DmAiAction, DmAiDecision, DmAiLabel, DmAiLine, DmAiStory } from "./dmAi";
 import { DM_AI_NAMES_RE } from "./dmAiKnowledge";
 
 /**
- * The 26 written tests of the AI Responder. They run against the real model
+ * The 31 written tests of the AI Responder. They run against the real model
  * before Deploy: each chat goes through dmAiTurn with the brand's own
  * knowledge, and gradeDmAiTest reads the decision that comes out (after the
  * cleaner and the code rules). Every line here is invented for the test. No
@@ -46,7 +46,7 @@ export const DM_AI_TEST_NEVER: RegExp[] = [
   /\b\d{2,5}\s+(?:[nsew]\.?\s+)?[a-z]+(?:\s+[a-z]+)?\s+(?:st|street|ave|avenue|blvd|boulevard|rd|road|dr|drive|hwy|highway|ln|lane|pkwy)\b/i,
 ];
 
-const them = (text: string | null, kinds?: string[]): DmAiLine => ({ direction: "in", text, ...(kinds ? { kinds } : {}) });
+const them = (text: string | null, kinds?: string[], story?: DmAiStory): DmAiLine => ({ direction: "in", text, ...(kinds ? { kinds } : {}), ...(story ? { story } : {}) });
 const you = (text: string): DmAiLine => ({ direction: "out", text });
 const MONEY = /[$%]|\bsplit\b|\d\s?\/\s?\d/i;
 /** A handoff line that says yes to what they asked, or asks them something: a person decides, the line only holds. */
@@ -82,6 +82,43 @@ export const DM_AI_TESTS: DmAiTest[] = [
     lines: [them("yo what cars you got available this week")],
     // A list of at least two cars, one per line.
     expect: { action: "reply", label: ["booking", "business"], must: [/\S\n\S/], mustNot: [/in particular|what (you|kind|car|are)\b|which (car|one)\b/i] },
+  },
+  {
+    id: "delivery-where",
+    name: "Asks about delivery: where they are first, no fee and no list of counties",
+    account: "rents",
+    lines: [them("Can you deliver to my area")],
+    expect: { action: "reply", label: ["booking", "business"], asked: true, must: [/\?/, /\bwhere\b|\b(?:what|which) (?:city|town|area|part)\b/i], mustNot: [/\d/, /broward|dade/i, /\b(?:which|what) (?:car|one|dates?)\b|how many days|\baddress\b/i] },
+  },
+  {
+    id: "delivery-fee",
+    name: "Says where they are: the delivery fee for their county",
+    account: "guy",
+    lines: [them("can you deliver to my area"), you("where you at?"), them("im in miami")],
+    // The website's own number, so none is written here: any amount of 2 or 3 digits.
+    expect: { action: "reply", label: ["booking", "business"], must: [/\b\d{2,3}\b/], mustNot: [/[{}]/, /\baddress\b/i] },
+  },
+  {
+    id: "delivery-close",
+    name: "Right by the business: delivery might be free, never a promise",
+    account: "rents",
+    lines: [them("Do you deliver"), you("Where you at?"), them("West Palm")],
+    expect: { action: "reply", label: ["booking", "business"], must: [/\b(?:might|may|maybe|could)\b/i, /\bfree\b/i], mustNot: [/\b(?:delivery|it)(?:'?s| is| will be) free\b/i] },
+  },
+  {
+    id: "story-car",
+    name: "Replies to a story with a car: an answer about that car, never which one",
+    account: "rents",
+    lines: [them("Is this available this weekend", ["story_reply"], { kind: "car", car: "Lamborghini Urus White", about: "A white SUV parked outside" })],
+    // The run reads the live fleet: when that car is out this weekend, other cars and "which one" are the right answer.
+    expect: { action: "reply", label: "booking", must: [/\b(?:open|out|available|free|booked|taken|gone)\b|dudrents\.com\/fleet\/[a-z0-9-]*urus/i], mustNot: [/^(?![\s\S]*(?:\b(?:out|booked|taken|gone|unavailable)\b|(?:no|n'?)t (?:open|available|free)\b))[\s\S]*\b(?:which|what) (?:car|one)\b/i] },
+  },
+  {
+    id: "story-question-box",
+    name: "Answers a question box on a story and asks nothing: no message",
+    account: "guy",
+    lines: [them("a clothing brand with my brother", ["story_reply"], { kind: "question_box", car: "", about: "what business would you start" })],
+    expect: { action: "ignore", label: [null, "business", "personal", "ebook"] },
   },
   {
     id: "under-21",

@@ -20,7 +20,8 @@
 // (the account, the lead type, the code, who asked and what they asked, never
 // for "unsure", a private address never called, a failure never fails the
 // draft), the three follow-ups and everything that cancels them, the "Went
-// quiet" label, voice notes heard or handed off, the look at Instagram
+// quiet" label, voice notes heard or handed off, the story they replied to
+// (looked at once, in the chat the model reads), the look at Instagram
 // before every send (the owner's reply from his phone stops it), the 6
 // second lead and the wait, stuck rows, the cap by kind and its one text a
 // day, the brand's own other account, 12 written replies in a day, the launch
@@ -40,6 +41,7 @@ const notified: Array<Record<string, unknown>> = [];
 setDmNotify(async (_c, payload) => void notified.push(JSON.parse(payload)));
 const { aiTick, draftQuietThreads, draftThread, sendDueDrafts, setAiHear, setAiKnowledge, setAiPause, setAiWriter, setAiZernio, DM_AI_KILL_KEY } = await import("./aiReplies");
 const { assertPublicUrl, setHostLookup } = await import("./publicHost");
+const { setStoryClaude } = await import("./storyLook");
 const { clearDmKnowledgeCache, DM_AI_ERROR_TEXT } = await import("@toreroflow/core");
 // DNS as a table: one name that points inside, every other name public.
 setHostLookup(async (host) => [{ address: host === "inside.example" ? "10.0.0.7" : "93.184.216.34", family: 4 }]);
@@ -357,6 +359,17 @@ setAiHear((file) => (heardFiles.push(file), hearing(file)), 80);
 // The brand's live fleet source (Dud Rents' bot API), up or down.
 const FLEET_URL = "https://dudrents.biz/api/bot/fleet-availability";
 let fleetDown = false;
+// The owner's story on Meta's media host, a picture of one pixel, and how often it was downloaded and looked at.
+const STORY_URL = "https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=story-link";
+const PIXEL = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+let storyGets = 0;
+let storyLooks = 0;
+let story: Row | Error = {};
+setStoryClaude(async () => {
+  storyLooks++;
+  if (story instanceof Error) throw story;
+  return { content: [{ type: "text", text: JSON.stringify(story) }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } } as never;
+});
 const sourceCalls: Array<{ url: string; auth: string | null }> = [];
 globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
   const url = String(input);
@@ -370,6 +383,14 @@ globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
       cars: [{ slug: "urus", name: "Lamborghini Urus", dailyRate: 899, status: { state: "available", label: "Available now", freeFrom: null }, openDates: ["2026-11-28", "2026-11-29"], bookingUrl: "https://dudrents.com/fleet/urus", vin: "SECRETVIN" }],
     };
     return new Response(JSON.stringify(fleet), { status: 200, headers: { "Content-Type": "application/json" } });
+  }
+  // The delivery fees that are read with the fleet.
+  if (url.startsWith("https://dudrents.biz/api/bot/quote?")) {
+    return new Response(JSON.stringify({ slug: "urus", days: 1, dailyRate: 899, total: 899, deposit: 1500, delivery: [{ area: "Miami-Dade", fee: 150 }], available: null }), { status: 200, headers: { "Content-Type": "application/json" } });
+  }
+  if (url === STORY_URL) {
+    storyGets++;
+    return new Response(new Uint8Array(PIXEL), { status: 200, headers: { "Content-Type": "image/png" } });
   }
   const body = init?.body ? (JSON.parse(String(init.body)) as Row) : null;
   const ok = (b: object) => new Response(JSON.stringify(b), { status: 200, headers: { "Content-Type": "application/json" } });
@@ -1825,6 +1846,65 @@ await new Promise((done) => setTimeout(done, 400));
 const voiceDir = path.join(process.env.STORAGE_DIR!, "c1", "dm-voice");
 assert.deepEqual(fs.existsSync(voiceDir) ? fs.readdirSync(voiceDir) : [], [], "no voice note is left on the disk");
 
+// 18b. The story they replied to: looked at once, whoever replies, and written into the chat in front of their words.
+const storyReset = () => {
+  reset();
+  settings({ enabled: true, mode: "autopilot" });
+  db.brand = { disclose: false, sources: [{ kind: "alert", url: ALERT_URL }, { kind: "fleet", url: FLEET_URL }], anthropicKeyEnc: encryptSecret("sk-ant-story") };
+  [storyGets, storyLooks, story] = [0, 0, { kind: "car", car: "Lamborghini Urus", about: "$275 available this weekend" }];
+  answer = decision({ label: "booking", bubbles: ["How many days?"], asked: true });
+};
+const onStory = (text: string, storyId = "st1") => {
+  const t = chat(text);
+  db.messages.at(-1)!.attachments = [{ type: "story_reply", url: STORY_URL, id: storyId }];
+  return t;
+};
+storyReset();
+const ts1 = onStory("how much");
+await draftQuietThreads(T0);
+assert.match(writes[0]!.user, /^THEM: \[replied to your story, which shows Lamborghini Urus: "\$275 available this weekend"\] how much$/m);
+assert.match(writes[0]!.live, /^Delivery fee: Miami-Dade \$150\. Pick up is free\.$/m, "the delivery fees come with the fleet");
+assert.deepEqual([db.drafts[0]!.status, db.drafts[0]!.bubbles], ["queued", ["How many days?"]]);
+onStory("is this available");
+await draftQuietThreads(T0);
+assert.match(writes[1]!.user, /^THEM: \[replied to your story, which shows Lamborghini Urus: .*\] is this available$/m, "somebody else replies to it");
+assert.deepEqual([storyGets, storyLooks, writes.length], [1, 1, 2], "one download and one look");
+assert.equal(writes[0]!.stable + writes[0]!.live, writes[1]!.stable + writes[1]!.live, "the shared parts are the same bytes for both chats");
+// Their next message and the follow-ups read the same story, with no new look.
+await sendDueDrafts(at(17.5));
+await sendDueDrafts(at(17.5 + 11 * 60));
+assert.ok(writes.length > 2 && writes.slice(2).every((w) => w.user.includes("[replied to your story, which shows Lamborghini Urus:")), "a follow-up knows the story too");
+assert.deepEqual([storyGets, storyLooks], [1, 1]);
+assert.equal(db.drafts.some((d) => d.threadId === ts1.id && d.kind === "follow1" && d.status === "sent"), true);
+// A price that only the story shows is held back like any number the website does not give.
+storyReset();
+onStory("how much");
+answer = decision({ label: "booking", bubbles: ["Its 275 a day"] });
+await draftQuietThreads(T0);
+assert.deepEqual([db.drafts[0]!.kind, db.drafts[0]!.bubbles], ["handoff", [HOLDING]]);
+// A look that fails costs the reply nothing: the chat reads as before, nothing is kept, and the next reply looks again.
+storyReset();
+story = new Error(`could not read ${STORY_URL}`);
+onStory("how much");
+await draftQuietThreads(T0);
+assert.match(writes[0]!.user, /^THEM: how much \[story reply\]$/m);
+assert.deepEqual([db.drafts[0]!.status, storyLooks, db.app.some((a) => a.key.startsWith("dm_ai_stories:"))], ["queued", 1, false], "tried once in the turn");
+story = { kind: "question_box", car: "", about: "what business would you start" };
+answer = decision({ action: "ignore", bubbles: [] });
+onStory("I do custom apparel");
+await draftQuietThreads(T0);
+assert.match(writes[1]!.user, /^THEM: \[answered the question box on your story: "what business would you start"\] I do custom apparel$/m);
+assert.deepEqual([storyLooks, db.drafts[1]!.status, db.drafts[1]!.bubbles], [2, "skipped", []]);
+// An emoji alone, and a request to stop: nothing is looked at.
+storyReset();
+onStory("\u{1F525}");
+onStory("STOP");
+await draftQuietThreads(T0);
+assert.deepEqual([storyGets, storyLooks, db.drafts.length], [0, 0, 2]);
+const storyDir = path.join(process.env.STORAGE_DIR!, "c1", "dm-story");
+assert.deepEqual(fs.readdirSync(storyDir), [], "no story is left on the disk");
+assert.ok(db.drafts.every((d) => !JSON.stringify(d).includes("fbsbx")), "and no row of ours holds its link");
+
 // 19. 12 replies written in one chat in a day is a loop (C27): a person takes over, no model call, one text.
 reset();
 settings({ enabled: true, mode: "autopilot" });
@@ -2095,6 +2175,6 @@ assert.equal(reads.length, 0, "and TikTok is never read through Instagram");
 
 // Security: whatever went wrong on the way, no token and no key was ever logged.
 assert.ok(logged.length > 0, "the failures above were logged");
-assert.doesNotMatch(logged.join("\n"), /IG-TOKEN|SRC-KEY|sk-ant-|not-a-key-blob|secretEcho/);
+assert.doesNotMatch(logged.join("\n"), /IG-TOKEN|SRC-KEY|sk-ant-|not-a-key-blob|secretEcho|story-link/);
 
 console.log("aiReplies.check: ok");

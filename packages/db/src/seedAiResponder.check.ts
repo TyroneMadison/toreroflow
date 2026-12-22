@@ -52,6 +52,9 @@ for (const [name, text] of [["answers.md", answers], ["style.md", style]] as con
 assert.ok(answers.includes(BUSINESS_PHONE), "answers.md holds the business number for the wants a person case");
 assert.match(answers, /full coverage/i, "answers.md says full coverage is required");
 assert.match(answers, /does not sell insurance/i, "answers.md says Dud Rents does not sell insurance");
+// The delivery answer fits the rules around it: a picked car gets its link and no question about days, and "might be free" is no deal.
+assert.match(answers, /then give the fee of that county[^\n]*A car is picked: its page link when it was not sent yet, not a question\. Ask the days only when they want a price for their days\.$/m);
+assert.match(answers, /^- Never make, accept or hint at a deal \(delivery right by West Palm Beach aside, see Delivery\)\./m);
 for (const h of HANDLES) assert.ok(style.includes(h), `style.md covers ${h}`);
 // The fixed rule sends nothing to a bare greeting (unsure). The style guide sits in the same prompt and must not say greet back.
 assert.match(style, /only a greeting[^\n]*gets no reply[^\n]*`unsure`/, "style.md says a first message that is only a greeting gets no reply");

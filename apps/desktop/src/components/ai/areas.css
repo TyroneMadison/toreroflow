@@ -328,9 +328,15 @@
 .wa-klink .au-check{width:auto;flex:none;white-space:nowrap}
 .wa-klist.in{border-radius:18px;background:var(--ibx-p2);box-shadow:var(--ibx-ring)}
 .wa-tally{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
-.wa-kgh{display:flex;align-items:center;gap:8px;padding:12px 18px 4px;border-top:1px solid var(--ibx-hs);font-size:10.5px;letter-spacing:.14em;text-transform:uppercase;color:var(--text-3);font-weight:600}
+.wa-kfold{border-top:1px solid var(--ibx-hs)}
+.wa-klist .wa-kfold:first-child{border-top:0}
+/* a group folds: its head is the button */
+.wa-kgh{display:flex;align-items:center;gap:8px;min-height:44px;padding:0 18px;list-style:none;cursor:pointer;font-size:10.5px;letter-spacing:.14em;text-transform:uppercase;color:var(--text-3);font-weight:600}
 .wa-kgh b{font-weight:600}
-.wa-klist .wa-kgh:first-child{border-top:0}
+.wa-kgh::-webkit-details-marker{display:none}
+.wa-kgh .au-pill{letter-spacing:0;text-transform:none}
+.wa-kgh .chev{width:16px;height:16px;margin-left:auto;transition:transform .15s ease}
+.wa-kfold[open]>.wa-kgh .chev{transform:rotate(180deg)}
 .wa-krow{display:flex;align-items:center;gap:12px;min-height:52px;padding:6px 18px}
 .wa-krow+.wa-krow{border-top:1px solid var(--ibx-hs)}
 .wa-krow .au-kw{min-width:46px;justify-content:center}
@@ -338,6 +344,9 @@
 .wa-krow .lt small.why{color:var(--ibx-warn);white-space:normal}
 /* why a group's kept rows have no Remove, in the server's words */
 .wa-kwhy{margin:0;padding:2px 18px 6px;font-size:12px;line-height:1.4;color:var(--text-3)}
+/* the switch over the corrections */
+.wa-klist .au-optrow{padding:6px 18px;border-top:0}
+.wa-klist .au-optrow+.wa-krow{border-top:1px solid var(--ibx-hs)}
 .wa-krow .acts{display:flex;align-items:center;gap:10px;flex:none}
 .au-notice.wa-note{padding:8px 14px}
 .au-notice.wa-note .grow{white-space:normal}
