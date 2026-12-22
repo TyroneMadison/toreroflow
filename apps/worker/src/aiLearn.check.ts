@@ -41,7 +41,7 @@ const messages = [
   // Still going on: read in the next pass.
   m("t7", "in", "can I smoke in it", 20), m("t7", "out", "nah no smoking", 10),
 ];
-const drafts = [{ threadId: "t1", bubbles: ["Lemme check on that"] }, { threadId: "t6", bubbles: ["yea its open friday"] }];
+const drafts = [{ threadId: "t1", status: "sent", bubbles: ["Lemme check on that"] }, { threadId: "t6", status: "sent", bubbles: ["yea its open friday"] }];
 let files: Row[] = [];
 let mark: Row | null = null;
 
@@ -60,7 +60,7 @@ fake("dmThread", {
   },
 });
 fake("dmMessage", { findMany: async ({ where, take }: Row) => messages.filter((x) => x.threadId === where.threadId && x.sentAt <= where.sentAt.lte).sort((a, b) => +b.sentAt - +a.sentAt).slice(0, take) });
-fake("dmAiDraft", { findMany: async ({ where }: Row) => drafts.filter((d) => d.threadId === where.threadId) });
+fake("dmAiDraft", { findMany: async ({ where }: Row) => drafts.filter((d) => d.threadId === where.threadId && where.status.in.includes(d.status)) });
 fake("dmAutomationRun", { findMany: async ({ where }: Row) => (where.contactExternalId === "ig_t6" ? [{ messageId: "x_t6_49", sentAt: ago(49) }] : []) });
 fake("knowledgeFile", {
   findMany: async ({ where }: Row) => files.filter((f) => (where.status === "review" ? f.status === "review" : f.status === "ready")),
@@ -121,7 +121,7 @@ assert.match(String(asked[1]!.body.messages[0].content), /Waiting for a check:\n
 const { forgetLesson } = await import("@toreroflow/db");
 await forgetLesson(prisma as never, "A", "c1", files[0]!.extractedText);
 files = files.slice(1);
-drafts.push({ threadId: "t1", bubbles: ["yea smoking is fine"] }, { threadId: "t1", bubbles: ["one sec", "we bring it anywhere"] });
+drafts.push({ threadId: "t1", status: "failed", bubbles: ["yea smoking is fine"] }, { threadId: "t1", status: "sent", bubbles: ["one sec", "we bring it anywhere"] });
 messages.push(m("t1", "in", "ok see you", -70), m("t1", "out", "yea smoking is fine", -71), m("t1", "out", "one sec\nwe bring it anywhere", -72), m("t1", "out", "bet see you then", -73));
 await learnFromDms(new Date(+NOW + 180 * 60_000));
 const third = String(asked[2]!.body.messages[0].content);
@@ -167,7 +167,15 @@ per = [];
 await learnFromDms(new Date(+NOW + 720 * 60_000));
 assert.deepEqual([per, seen.length, new Set(seen).size], [[10], 160, 160]);
 
-// 6. What a lesson may never hold.
+// 6. His answer counts also when they wrote a lot after it.
+messages.push(m("t1", "in", "do yall do weddings", -800), m("t1", "out", "yea we do weddings", -801));
+for (let n = 0; n < 20; n++) messages.push(m("t1", "in", `more ${n}`, -802 - n));
+let long = "";
+setLearnClaude(async (body) => ((long = String((body.messages[0] as Row).content)), { content: [{ type: "text", text: '{"lessons":[]}' }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } }) as never);
+await learnFromDms(new Date(+NOW + 900 * 60_000));
+assert.match(long, /THEM: do yall do weddings\nOWNER: yea we do weddings\nTHEM: more 0/);
+
+// 7. What a lesson may never hold.
 for (const [ask, say] of [["Rate", "its $300"], ["Rate", "300 a day"], ["Rate", "three hundred a day"], ["Rate", "Its 300 for the day"], ["Deposit", "Deposit is 1000 and you get it back"], ["Miles", "99 cents a mile"], ["Discount", "10% off"], ["Your number", "561-555-0100"], ["Where", "pull up to 5500 nw 7th ave"], ["Who made this", "Toreroflow does it"], ["Who to ask", "hit up @someone"], ["x", "yes it is"]])
   assert.equal(lessonOf({ ask, say }), null, say);
 assert.deepEqual(lessonOf({ ask: "Minimum age", say: "18 \u2014 you just need a license" }), { ask: "Minimum age", say: "18, you just need a license" });
