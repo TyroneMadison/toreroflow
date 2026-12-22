@@ -276,7 +276,7 @@ fake("systemAlert", {
 });
 
 // ---- Claude, Instagram and Zernio, faked ----
-let writes: Array<{ stable: string; volatile: string; user: string; apiKey?: string }> = [];
+let writes: Array<{ stable: string; live: string; volatile: string; user: string; apiKey?: string }> = [];
 // What the model answers: a whole decision. The cleaner takes the exclamation mark and the last period out of it.
 const HOURS = "Hi We are open 7 AM to 8 PM";
 const HOLDING = "Lemme check on that";
@@ -986,11 +986,11 @@ answer = decision({ label: "booking", bubbles: ["The Urus is open tomorrow: http
 const tk = chat("Is the Urus free tomorrow?");
 await aiTick(T0);
 assert.equal(writes.length, 1);
-assert.match(writes[0]!.volatile, /LIVE SOURCE: Fleet and availability \(from https:\/\/dudrents\.com\/fleet\)/, "the live fleet is in the prompt");
-assert.match(writes[0]!.volatile, /- Lamborghini Urus \(urus\): \$899\/day\. Available now\. Open in the next 30 days: 2026-11-28 to 2026-11-29\. Book: https:\/\/dudrents\.com\/fleet\/urus/);
+assert.match(writes[0]!.live, /LIVE SOURCE: Fleet and availability \(from https:\/\/dudrents\.com\/fleet\)/, "the live fleet is in the prompt");
+assert.match(writes[0]!.live, /- Lamborghini Urus \(urus\): \$899\/day\. Available now\. Open in the next 30 days: 2026-11-28 to 2026-11-29\. Book: https:\/\/dudrents\.com\/fleet\/urus/);
 assert.match(writes[0]!.stable, /give exactly team@sample\.test\.$/m);
-assert.match(writes[0]!.volatile, /Today is Friday, November 27, 2026/);
-assert.doesNotMatch(writes[0]!.stable, /LIVE SOURCE|Today is/, "nothing of one day or one chat is in the cached part");
+assert.match(writes[0]!.live, /Today is Friday, November 27, 2026/);
+assert.doesNotMatch(writes[0]!.stable, /LIVE SOURCE|Today is/, "nothing of one day or one chat is in the part that never changes");
 assert.doesNotMatch(JSON.stringify(writes[0]), /SECRETVIN|bot-key-1234/, "private keys never reach the model");
 assert.equal(sourceCalls.at(-1)!.auth, "Bearer bot-key-1234", "the source key goes in the header");
 const dk = db.drafts.find((d) => d.threadId === tk.id)!;
@@ -1020,7 +1020,7 @@ const thours = chat("what are your hours?");
 await draftQuietThreads(T0);
 assert.equal(writes.length, 2, "a question that does not need the fleet is answered");
 assert.match(writes[1]!.volatile, /These live sources could not be read just now: Fleet and availability\./);
-assert.match(writes[1]!.volatile, /LIVE SOURCE: Fleet and availability: could not be read just now\./);
+assert.match(writes[1]!.live, /LIVE SOURCE: Fleet and availability: could not be read just now\./);
 assert.deepEqual([db.drafts.find((d) => d.threadId === thours.id)!.status, thours.aiHandoffAt], ["queued", null]);
 
 // 10. Opt-out: the AI and the DM automations stop in that chat, queued replies dropped, nothing sent.

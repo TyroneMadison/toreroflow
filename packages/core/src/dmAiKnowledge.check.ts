@@ -373,7 +373,7 @@ assert.equal((await turn("How much is the Urus this weekend?", {}, {}, { rules: 
 const priced = await turn("How much is the Corvette this weekend?", withSources, { bubbles: ["Its 399 a day"] });
 assert.deepEqual(sent(priced), ["reply", "none", ["Its 399 a day"]], "with live sources the listed rates are answered");
 assert.doesNotMatch(priced.prompt.volatile, /About this turn/, "no hint for a plain message");
-assert.match(priced.prompt.volatile, /^LIVE SOURCE: Fleet and availability \(from https:\/\/dudrents\.com\/fleet\)\n- Corvette C8 \(corvette-c8\): \$399\/day\. Deposit \$1000 refundable\./m, "the live sources reach the prompt");
+assert.match(priced.prompt.live, /^LIVE SOURCE: Fleet and availability \(from https:\/\/dudrents\.com\/fleet\)\n- Corvette C8 \(corvette-c8\): \$399\/day\. Deposit \$1000 refundable\./m, "the live sources reach the prompt");
 assert.equal(priced.sources.length, 1);
 assert.deepEqual(sent(await turn("Can you knock some off?", withSources)), ["handoff", "deal", [DM_AI_HOLDING]], "a custom deal still hands off");
 assert.deepEqual(sent(await turn("Is it negotiable?", withSources)), ["handoff", "deal", [DM_AI_HOLDING]], "negotiable");
@@ -502,7 +502,7 @@ let reads = 0;
 reply = async (url) => (url.includes("/api/bot/quote") ? quoteReply() : reads++ ? json(fleetJson) : json({}, 500));
 const blip = await turn("is the Corvette free tomorrow?", withSources);
 assert.deepEqual([blip.d.action, reads], ["reply", 2], "one failed read does not hand the chat off");
-assert.doesNotMatch(blip.prompt.volatile, /could not be read just now/);
+assert.doesNotMatch(blip.prompt.live + blip.prompt.volatile, /could not be read just now/);
 clearDmKnowledgeCache();
 reply = async (url) => (url.includes("/api/bot/quote") ? quoteReply() : json(fleetJson));
 
@@ -714,12 +714,12 @@ assert.deepEqual(sent(await turn("any deals right now?", every, { label: "bookin
 assert.equal((await turn("ok", every, { label: "booking", bubbles: [offer] }, { lines: [{ direction: "out", text: offer }, { direction: "in", text: "ok" }] })).d.action, "reply", "said before: no news");
 
 // Cost: the fleet, the promo codes and the tolls are in every prompt. Yachts, chauffeur, hotels and the guides only on their own topic.
-const shownIn = (p: DmAiPrompt) => [...p.volatile.matchAll(/^LIVE SOURCE: ([^(:]+?) \(/gm)].map((m) => m[1]);
+const shownIn = (p: DmAiPrompt) => [...`${p.live}\n${p.volatile}`.matchAll(/^LIVE SOURCE: ([^(:]+?) \(/gm)].map((m) => m[1]);
 const plain = await turn("is the corvette open saturday", every);
 assert.deepEqual(shownIn(plain.prompt), ["Fleet and availability", "Tolls and deposits", "Specials and promo codes"]);
 assert.equal(plain.sources.length, kinds.length, "every source is still read and handed back");
-assert.doesNotMatch(plain.prompt.volatile, /dudrents\.com\/yachts\/details|guides\/best-drives/, "and the links of a source that is not shown are not listed");
-assert.deepEqual(shownIn((await turn("do you have a yacht for saturday", every)).prompt), ["Fleet and availability", "Yacht charters", "Tolls and deposits", "Specials and promo codes"]);
+assert.doesNotMatch(plain.prompt.live + plain.prompt.volatile, /dudrents\.com\/yachts\/details|guides\/best-drives/, "and the links of a source that is not shown are not listed");
+assert.deepEqual(shownIn((await turn("do you have a yacht for saturday", every)).prompt), ["Fleet and availability", "Tolls and deposits", "Specials and promo codes", "Yacht charters"]);
 assert.ok(shownIn((await turn("any tips on where to drive it", every)).prompt).includes("Articles"), "the guides, when they ask for one");
 // The same in Spanish (the AI answers in their language): a yacht, a driver, a hotel or the guides brings its source.
 const enEspanol = [
@@ -733,6 +733,67 @@ assert.deepEqual(shownIn((await turn("hola, tienen el corvette disponible este f
 // What the chat already knows counts, and so do their last few messages: the source stays while the chat is about it.
 assert.ok(shownIn((await turn("how much", every, {}, { facts: { car: "yacht day charter" } })).prompt).includes("Yacht charters"));
 assert.ok(shownIn((await turn("ok", every, {}, { lines: [{ direction: "in", text: "need a chauffeur friday" }, { direction: "out", text: "What time?" }, { direction: "in", text: "ok" }] })).prompt).includes("Chauffeur service"));
+// The live part is cached for every chat and account of the brand, so it must be the same bytes until the website's
+// data or the day changes. The website stamps every read with generatedAt, and here every read has its own.
+const site = reply;
+let served = 0;
+const stamped = (over: Record<string, unknown> = {}): typeof reply => async (url, signal) => {
+  const kind = url.split("/").pop()!;
+  return json({ ...((over[kind] ?? (await (await site(url, signal)).json())) as object), generatedAt: later(++served * 1000).toISOString() });
+};
+const livePart = async (over: Record<string, unknown> = {}, now = t0) => {
+  clearDmKnowledgeCache();
+  reply = stamped(over);
+  return (await turn("is the corvette open saturday", every, {}, { now })).prompt.live;
+};
+const live = await livePart();
+const ownLink = { label: "Ebook", url: "https://stan.store/dudthecarguy" };
+const elsewhere = await turn("Im 19, do you have a yacht for saturday", every, {}, {
+  now: later(7 * 60_000),
+  handle: "dudthecarguy",
+  name: "Sample Person",
+  settings: dmAiSettingsOf({ enabled: true, instructions: "all lowercase, always.", links: [ownLink], lessons: [{ id: "l1", text: "Parking is free.", from: "team", at: "" }] }),
+  label: "booking",
+  labelLocked: true,
+  facts: { car: "Urus", dates: "2 days" },
+  knowledge: [{ kind: "page", title: "dudrents.com/faq", text: "Underage drivers: 18 to 20 pay a $100 fee." }],
+  lines: [{ direction: "in", text: "Can you knock some off?" }, { direction: "out", text: "How many days?" }, { direction: "in", text: "Im 19, do you have a yacht for saturday" }],
+});
+assert.equal(served, 2 * kinds.length, "every source was read again, with a new time on it");
+assert.equal(elsewhere.prompt.live, live, "the other account, another chat, 7 minutes later and with a yacht question: the same bytes");
+assert.equal(await livePart({}, later(9 * 3_600_000)), live, "and all day long");
+assert.doesNotMatch(live, /generatedAt|dud\.rents_|10:00/, "no time of a read, no handle");
+assert.notEqual(await livePart({ fleet: { ...twoCars, cars: [{ ...twoCars.cars[0]!, openDates: ["2026-12-03", "2026-12-04"] }, twoCars.cars[1]!] } }), live, "a car's open dates changed");
+assert.notEqual(await livePart({ promos: { promos: [{ ...promoJson.promos[0]!, percentOff: 20 }] } }), live, "a promo changed");
+assert.match(await livePart({}, later(86_400_000)), /^Today is Thursday, December 3, 2026 /, "the day changed");
+// What is paid in full on every call holds nothing of a shared source: only the source this chat is about, with its links.
+assert.doesNotMatch(plain.prompt.volatile, /LIVE SOURCE|LIVE, more|Corvette|NEWYEAR15|says about tolls/);
+assert.match(plain.prompt.volatile, /^You may send these links when they help, as written or without the https:\/\/ part: the links listed under LIVE\. Never send any other link\.$/m);
+assert.deepEqual([...elsewhere.prompt.volatile.matchAll(/^LIVE SOURCE: .*$/gm)].map((m) => m[0]), ["LIVE SOURCE: Yacht charters (from https://dudrents.com/yachts)"]);
+assert.doesNotMatch(elsewhere.prompt.volatile, /Corvette|NEWYEAR15|says about tolls/);
+// Nothing is lost: with all seven on topic, every source and every link of theirs is in the prompt, and the account's own.
+const all = await turn("any tips for a yacht, a chauffeur and a hotel", every, {}, { settings: { ...turnSettings, links: [ownLink] } });
+assert.equal(new Set(shownIn(all.prompt)).size, kinds.length);
+const listed = [all.prompt.live, all.prompt.volatile].map((p) => /^You may send these links when they help, as written or without the https:\/\/ part: (.*?)\.(?: Never send any other link\.)?$/m.exec(p)![1]!).join("; ").split("; ");
+for (const u of [...knowledgeLinks(all.sources), "Ebook: " + ownLink.url]) assert.ok(listed.includes(u), "still listed: " + u);
+assert.ok(knowledgeLinks(all.sources).length >= 10);
+for (const kind of ["yachts", "chauffeur", "hotels", "tolls"]) assert.ok((all.prompt.live + all.prompt.volatile).includes("What the website says about " + kind));
+// A shared source that names the address of a source not in this prompt: that address is no link to send either.
+const [page, yachts] = [res("page", { text: "https://dudrents.biz/api/bot/yachts" }), res("yachts", {})];
+assert.deepEqual([knowledgeLinks([page]), knowledgeLinks([page], [page, yachts])], [["https://dudrents.biz/api/bot/yachts"], []]);
+// The price check reads the on-topic sources too: a yacht's own price goes out.
+const charter = "The Sample 60 is $1,250 for 4 hours";
+clearDmKnowledgeCache();
+reply = stamped({ yachts: { about: charter } });
+assert.deepEqual(sent(await turn("how much is the yacht", every, { bubbles: [charter] })), ["reply", "none", [charter]], "the price the yacht source gives");
+// An on-topic source that is down is named to the model, and the cached part stays the same bytes.
+clearDmKnowledgeCache();
+reply = async (url, signal) => (url.endsWith("/yachts") ? json({}, 500) : site(url, signal));
+const noYachts = (await turn("how much is the yacht", every)).prompt;
+assert.match(noYachts.volatile, /^These live sources could not be read just now: Yacht charters\. If the answer depends on one of them, hand off and never guess\.$/m);
+assert.equal(noYachts.live, live, "the live part does not know about it");
+clearDmKnowledgeCache();
+reply = site;
 // A link they got earlier from a source that is not shown now still passes the cleaner.
 assert.deepEqual(sent(await turn("send that link again", every, { label: "business", bubbles: ["dudrents.com/yachts/details"] }))[2], ["dudrents.com/yachts/details"]);
 clearDmKnowledgeCache();

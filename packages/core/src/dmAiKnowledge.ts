@@ -361,6 +361,8 @@ export function knowledgeBlock(results: DmKnowledgeResult[]): string {
       if (!r.ok) return `LIVE SOURCE: ${r.label}: could not be read just now.`;
       const data = scrubKnowledge(r.data);
       const d = obj(data);
+      // The time of the read: it changes on every read, and this text is cached.
+      delete d.generatedAt;
       const head = `LIVE SOURCE: ${r.label} (from ${typeof d.url === "string" ? d.url : r.url})`;
       if (Array.isArray(d.cars)) return `${head}\n${fleetLines(d).join("\n")}`;
       if (Array.isArray(d.articles)) return `${head}\n${articleLines(d).join("\n")}`;
@@ -391,9 +393,9 @@ function promoCodes(results: DmKnowledgeResult[]): string[] {
 
 const norm = (u: string) => u.replace(/[.,!?]+$/, "").replace(/\/+$/, "").toLowerCase();
 
-/** Every https link inside the read sources: the only links a reply may carry besides the account's own. Never the source API URLs. */
-export function knowledgeLinks(results: DmKnowledgeResult[]): string[] {
-  const api = new Set(results.map((r) => norm(r.url)));
+/** Every https link inside the read sources: the only links a reply may carry besides the account's own. Never a source API URL, of these or of the brand's other sources (all). */
+export function knowledgeLinks(results: DmKnowledgeResult[], all = results): string[] {
+  const api = new Set(all.map((r) => norm(r.url)));
   const found = new Map<string, string>();
   const walk = (v: unknown): void => {
     if (typeof v === "string") for (const u of v.match(/\bhttps:\/\/[^\s<>"')]+/gi) ?? []) found.set(norm(u), u.replace(/[.,!?]+$/, ""));
@@ -609,7 +611,7 @@ const namesAgency = (bubbles: string[], email: string | null, name?: string | nu
 /** Words that send a reader to the guides, in English and Spanish: the articles source goes into the prompt only when one of them was written. */
 const ARTICLES_TOPIC =
   /\b(guides?|articles?|blog|tips?|recommend\w*|things to do|what to do|where (?:to|should|can)|itinerar\w+|restaurants?|beach(?:es)?|nightlife|events?|visit\w*|road ?trips?|routes?|scenic|gu[i\u00ED]as?|art[i\u00ED]culos?|consejos?|recom(?:iend|end)\w+|qu[e\u00E9] hacer|d[o\u00F3]nde (?:ir|comer|manejar|pasear)|restaurantes?|playas?|vida nocturna|eventos?|rutas?|lugares)\b/i;
-/** The sources that are read into the prompt only on their own topic. Every other kind goes into every prompt. */
+/** The sources that are read into the prompt only on their own topic. Every other kind goes into every prompt, in its cached live part. */
 const ON_TOPIC: Partial<Record<DmAiSourceKind, RegExp | null>> = {
   yachts: DM_AI_SOURCE_INFO.yachts.topic,
   chauffeur: DM_AI_SOURCE_INFO.chauffeur.topic,
@@ -775,7 +777,8 @@ export async function dmAiTurn<W extends { text: string; refused: boolean }>(i: 
   // never touch them, and they are most of the uncached part of a call.
   // ponytail: the topic words are English and Spanish. A chat in a third language about a yacht gets no yacht source and hands off: add its words when one shows up.
   const lately = [...inbound.slice(-5), ...Object.values(i.facts ?? {})].join(" ");
-  const shown = sources.filter((r) => !(r.kind in ON_TOPIC) || !!ON_TOPIC[r.kind]?.test(lately));
+  const shared = sources.filter((r) => !(r.kind in ON_TOPIC));
+  const onTopic = sources.filter((r) => ON_TOPIC[r.kind]?.test(lately));
   const priced = i.label === "booking" || DM_AI_TOPIC_INFO.price.re.test(theirs.join(" "));
   // An age is two digits, which the picker drops ("Im 19 can I rent"): name the topic, so the website's age rule is picked.
   const aged = /\b(?:1[6-9]|2[0-4])\b|\b(?:age|old)\b/i.test(theirs.join(" "));
@@ -783,7 +786,8 @@ export async function dmAiTurn<W extends { text: string; refused: boolean }>(i: 
   // The book has its own room, so it never takes the place of a page or a file, and is searched with their words only.
   if (onBook && bookLeft > 0) picked.push(...pickKnowledge(theirs.join(" "), docs.filter((d) => d.kind === "book"), 3000, true));
   const pinned = pinKnowledge(docs);
-  const block = knowledgeBlock(shown);
+  const block = knowledgeBlock(shared);
+  const topicBlock = knowledgeBlock(onTopic);
   const prompt = dmAiPrompt({
     brand: i.brandName,
     handle: i.handle,
@@ -791,7 +795,16 @@ export async function dmAiTurn<W extends { text: string; refused: boolean }>(i: 
     settings: i.settings,
     disclose: i.brand.disclose,
     // The prompt lists the links of the sources it shows. The cleaner (below) still lets every source's link through.
-    k: { now: i.now, timeZone: i.timeZone, block, failed: shown.filter((r) => !r.ok).map((r) => r.label), contactEmail: i.brand.contactEmail, links: knowledgeLinks(shown) },
+    k: {
+      now: i.now,
+      timeZone: i.timeZone,
+      block,
+      links: knowledgeLinks(shared, sources),
+      topicBlock,
+      topicLinks: knowledgeLinks(onTopic, sources),
+      failed: [...shared, ...onTopic].filter((r) => !r.ok).map((r) => r.label),
+      contactEmail: i.brand.contactEmail,
+    },
     pinned,
     // Every line under a chunk's title is indented: a page, a file or a video that writes "THIS CHAT" or
     // "About this turn:" on a line of its own cannot end its section and pass for the lines this code writes.
@@ -830,6 +843,7 @@ export async function dmAiTurn<W extends { text: string; refused: boolean }>(i: 
     // Never their own lines, never a video transcript or the ebook: a number they typed, the owner said on camera or a chapter gives is not a price.
     allowed: [
       block,
+      topicBlock,
       pinned,
       ...picked.filter((c) => c.kind !== "transcript" && c.kind !== "book").map((c) => c.text),
       ...links,

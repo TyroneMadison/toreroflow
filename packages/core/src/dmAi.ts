@@ -1078,9 +1078,14 @@ export function dmAiGuard(d: DmAiDecision, ctx: DmAiGuardCtx = {}): DmAiDecision
 // The request and the response (the same in the worker and in the API)
 // ---------------------------------------------------------------------------
 
-/** The instructions of one call: stable is the same for every chat of the brand and is cached, volatile is this account, today and this chat. */
+/**
+ * The instructions of one call: stable is the same for every chat of the brand,
+ * live too until the day or the website's data changes (both are cached), and
+ * volatile is this account and this chat.
+ */
 export interface DmAiPrompt {
   stable: string;
+  live: string;
   volatile: string;
   user: string;
 }
@@ -1090,10 +1095,13 @@ export interface DmAiPrompt {
  * cannot drift apart. Adaptive thinking at low effort (this model refuses
  * "disabled", and at low it skips thinking on most short replies), no
  * sampling settings and no forced tool: one call returns the whole decision
- * through the JSON schema. The stable block is cached for an hour, because DM
- * traffic has gaps longer than 5 minutes.
+ * through the JSON schema. The stable and the live block are cached for an
+ * hour, because DM traffic has gaps longer than 5 minutes. The cache matches
+ * from the start of the request, so a block must come after every block that
+ * changes less often.
  */
 export function dmAiRequest(model: string | null | undefined, prompt: DmAiPrompt) {
+  const cache_control = { type: "ephemeral" as const, ttl: "1h" as const };
   return {
     model: model || DM_AI_MODEL,
     // Thinking counts toward it. A decision is a few hundred tokens.
@@ -1101,7 +1109,8 @@ export function dmAiRequest(model: string | null | undefined, prompt: DmAiPrompt
     thinking: { type: "adaptive" as const },
     output_config: { effort: "low" as const, format: { type: "json_schema" as const, schema: DM_AI_DECISION_SCHEMA as Record<string, unknown> } },
     system: [
-      { type: "text" as const, text: prompt.stable, cache_control: { type: "ephemeral" as const, ttl: "1h" as const } },
+      { type: "text" as const, text: prompt.stable, cache_control },
+      { type: "text" as const, text: prompt.live, cache_control },
       { type: "text" as const, text: prompt.volatile },
     ],
     messages: [{ role: "user" as const, content: prompt.user }],
@@ -1158,13 +1167,16 @@ export const dmAiCostCents = (t: { input: number; cacheWrite: number; cacheRead:
 export interface DmAiPromptKnowledge {
   now: Date;
   timeZone: string;
-  /** knowledgeBlock of the results. */
+  /** knowledgeBlock of the sources that go into every prompt. */
   block: string;
+  /** Exact URLs found in them: allowed like the account's own links. */
+  links: string[];
+  /** The same two for the sources that are here only because this chat is on their topic. */
+  topicBlock: string;
+  topicLinks: string[];
   /** Labels of the sources that could not be read. */
   failed: string[];
   contactEmail: string | null;
-  /** Exact URLs found in the live sources: allowed like the account's own links. */
-  links: string[];
 }
 
 const dateIn = (now: Date, timeZone: string, o: Intl.DateTimeFormatOptions, locale = "en-US"): string => {
@@ -1305,9 +1317,13 @@ function stablePrompt(i: DmAiPromptInput): string {
   ].join("\n");
 }
 
-/** The part that changes: this account and its style, today, the live sources, the knowledge picked for this chat, and the chat's own state. */
-function volatilePrompt(i: DmAiPromptInput): string {
-  const { k, settings: s } = i;
+const LINKS_LINE = "You may send these links when they help, as written or without the https:// part:";
+
+/**
+ * The second cached part: today, and the live sources that go into every prompt, with their links. Only k may be
+ * read here, and nothing that changes by the minute: one other byte and every chat pays for the whole part again.
+ */
+function livePrompt(k: DmAiPromptKnowledge): string {
   const day = dateIn(k.now, k.timeZone, { weekday: "long", year: "numeric", month: "long", day: "numeric" });
   const iso = dateIn(k.now, k.timeZone, { year: "numeric", month: "2-digit", day: "2-digit" }, "en-CA");
   // Two weeks with their weekdays, so "this weekend" is looked up and not worked out. Noon UTC: a date, whatever the clock does.
@@ -1315,7 +1331,20 @@ function volatilePrompt(i: DmAiPromptInput): string {
     const d = new Date(Date.parse(`${iso}T12:00:00Z`) + n * 86_400_000);
     return `${dateIn(d, "UTC", { weekday: "short" })} ${d.toISOString().slice(0, 10)}`;
   });
-  const links = [...s.links.map((l) => `${l.label}: ${l.url}`), ...k.links];
+  return [
+    `Today is ${day} (${iso}) in ${k.timeZone}. Work out "today", "tomorrow", "this weekend" and other dates from it.`,
+    `Coming days: ${coming.join(", ")}.`,
+    "",
+    "LIVE",
+    k.block || "(none)",
+    ...(k.links.length ? ["", `${LINKS_LINE} ${k.links.join("; ")}.`] : []),
+  ].join("\n");
+}
+
+/** The part that changes: this account and its style, the live sources only this chat needs, the knowledge picked for it, and its own state. */
+function volatilePrompt(i: DmAiPromptInput): string {
+  const { k, settings: s } = i;
+  const links = [...s.links.map((l) => `${l.label}: ${l.url}`), ...k.topicLinks, ...(k.links.length ? ["the links listed under LIVE"] : [])];
   const lessons = s.lessons.map((l) => `- ${l.text}`).join("\n");
   const facts = DM_AI_FACTS.map((f) => [f, oneLine(i.facts?.[f] ?? "")] as const)
     .filter(([, v]) => v)
@@ -1325,14 +1354,11 @@ function volatilePrompt(i: DmAiPromptInput): string {
     `THIS ACCOUNT${i.handle ? `: @${i.handle.replace(/^@/, "")}` : ""}`,
     `Its style and notes:\n${s.instructions.trim() || "(none yet: hand off anything specific)"}`,
     ...(lessons ? [`What the team taught you:\n${lessons}`] : []),
-    links.length ? `You may send these links when they help, as written or without the https:// part: ${links.join("; ")}. Never send any other link.` : "Never send links.",
+    links.length ? `${LINKS_LINE} ${links.join("; ")}. Never send any other link.` : "Never send links.",
     "",
-    `Today is ${day} (${iso}) in ${k.timeZone}. Work out "today", "tomorrow", "this weekend" and other dates from it.`,
-    `Coming days: ${coming.join(", ")}.`,
-    "",
-    `LIVE (read ${dateIn(k.now, k.timeZone, { dateStyle: "medium", timeStyle: "short" })})`,
-    k.block || "(none)",
+    `The Live section was read ${dateIn(k.now, k.timeZone, { dateStyle: "medium", timeStyle: "short" })}.`,
     ...(k.failed.length ? [`These live sources could not be read just now: ${k.failed.join(", ")}. If the answer depends on one of them, hand off and never guess.`] : []),
+    ...(k.topicBlock ? ["", "LIVE, more for this chat", k.topicBlock] : []),
     "",
     "PICKED KNOWLEDGE (for this chat)",
     i.picked?.trim() || "(none)",
@@ -1345,11 +1371,12 @@ function volatilePrompt(i: DmAiPromptInput): string {
 }
 
 /**
- * The instructions every reply is written under, in three parts. The stable
- * part is the same bytes for every chat of the brand, so it is cached. The
- * volatile part and the chat itself (the user part) change with every call.
+ * The instructions every reply is written under. The stable part is the same
+ * bytes for every chat of the brand and the live part is the same until the
+ * day or the website's data changes, so both are cached. The volatile part and
+ * the chat itself (the user part) change with every call.
  */
-export const dmAiPrompt = (i: DmAiPromptInput): DmAiPrompt => ({ stable: stablePrompt(i), volatile: volatilePrompt(i), user: i.transcript });
+export const dmAiPrompt = (i: DmAiPromptInput): DmAiPrompt => ({ stable: stablePrompt(i), live: livePrompt(i.k), volatile: volatilePrompt(i), user: i.transcript });
 
 export interface DmAiLine {
   direction: "in" | "out";

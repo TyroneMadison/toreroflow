@@ -327,7 +327,7 @@ const promptOf = (patch: Partial<DmAiPromptInput> = {}): DmAiPromptInput => ({
   channel: "Instagram",
   settings: dmAiSettingsOf({ instructions: "Open 7 AM to 8 PM.", links }),
   disclose: true,
-  k: { now: new Date("2026-12-02T15:00:00Z"), timeZone: "America/New_York", block: "", failed: [], contactEmail: null, links: [] },
+  k: { now: new Date("2026-12-02T15:00:00Z"), timeZone: "America/New_York", block: "", links: [], topicBlock: "", topicLinks: [], failed: [], contactEmail: null },
   transcript: "THEM: Hi",
   ...patch,
 });
@@ -406,9 +406,11 @@ const other = dmAiPrompt(
       now: new Date("2026-12-20T03:00:00Z"),
       timeZone: "America/New_York",
       block: "LIVE SOURCE: Fleet and availability (from https://dudrents.com/fleet)\n- Lamborghini Urus (urus): $899/day.",
+      links: ["https://dudrents.com/fleet/urus"],
+      topicBlock: "LIVE SOURCE: Yacht charters (from https://dudrents.com/yachts)\n{}",
+      topicLinks: ["https://dudrents.com/yachts"],
       failed: ["Specials and promo codes"],
       contactEmail: null,
-      links: ["https://dudrents.com/fleet/urus"],
     },
     picked: "[dudrents.com/faq]\nDelivery to Palm Beach, Broward and Miami-Dade.",
     label: "booking",
@@ -422,20 +424,28 @@ assert.equal(other.stable, owner.stable, "the cached part does not change with t
 assert.notEqual(other.volatile, owner.volatile);
 assert.match(owner.volatile, /^THIS ACCOUNT: @dud\.rents_\nIts style and notes:\nStart every message with a capital letter\.\nNever send links\.$/m);
 assert.match(other.volatile, /^THIS ACCOUNT: @dudthecarguy\nIts style and notes:\nall lowercase, always\.\nWhat the team taught you:\n- Parking is free\.$/m, "each account's own style, notes and lessons");
-assert.match(other.volatile, /^You may send these links when they help, as written or without the https:\/\/ part: Booking page: https:\/\/sample\.link\/book; https:\/\/dudrents\.com\/fleet\/urus\. Never send any other link\.$/m);
-assert.match(other.volatile, /^Today is Saturday, December 19, 2026 \(2026-12-19\) in America\/New_York\./m, "today's date and weekday in the business timezone");
-assert.match(other.volatile, /^Coming days: Sat 2026-12-19, Sun 2026-12-20, Mon 2026-12-21, .*, Fri 2027-01-01\.$/m, "two weeks by weekday, across the year's end");
-assert.match(other.volatile, /^LIVE \(read Dec 19, 2026[^)]*\)\nLIVE SOURCE: Fleet and availability/m);
-assert.match(other.volatile, /^These live sources could not be read just now: Specials and promo codes\. If the answer depends on one of them, hand off and never guess\.$/m);
+assert.match(other.volatile, /^You may send these links when they help, as written or without the https:\/\/ part: Booking page: https:\/\/sample\.link\/book; https:\/\/dudrents\.com\/yachts; the links listed under LIVE\. Never send any other link\.$/m);
+assert.match(other.live, /^You may send these links when they help, as written or without the https:\/\/ part: https:\/\/dudrents\.com\/fleet\/urus\.$/m, "the shared links are listed once, under LIVE");
+assert.match(other.live, /^Today is Saturday, December 19, 2026 \(2026-12-19\) in America\/New_York\./m, "today's date and weekday in the business timezone");
+assert.match(other.live, /^Coming days: Sat 2026-12-19, Sun 2026-12-20, Mon 2026-12-21, .*, Fri 2027-01-01\.$/m, "two weeks by weekday, across the year's end");
+assert.match(other.live, /^LIVE\nLIVE SOURCE: Fleet and availability/m);
+assert.match(other.volatile, /^LIVE, more for this chat\nLIVE SOURCE: Yacht charters/m, "a source only this chat needs reads as part of the Live section");
+assert.match(other.volatile, /^The Live section was read Dec 19, 2026[^\n]*\.\nThese live sources could not be read just now: Specials and promo codes\. If the answer depends on one of them, hand off and never guess\.$/m);
 assert.match(other.volatile, /^PICKED KNOWLEDGE \(for this chat\)\n\[dudrents\.com\/faq\]\nDelivery to Palm Beach/m);
 assert.match(other.volatile, /^Label so far: booking \(Booking lead\), set by a person: keep it\nKnown facts: car: Urus; dates: 3 days from Friday\nAbout this turn: follow-up 2 of 2\.$/m);
-assert.match(owner.volatile, /^LIVE \(read [^)]*\)\n\(none\)\n\nPICKED KNOWLEDGE \(for this chat\)\n\(none\)\n\nTHIS CHAT\nLabel so far: none yet\nKnown facts: none yet$/m);
+assert.ok(owner.live.endsWith("\n\nLIVE\n(none)"), "no links line when there are none");
+assert.match(owner.volatile, /^The Live section was read [^\n]*\.\n\nPICKED KNOWLEDGE \(for this chat\)\n\(none\)\n\nTHIS CHAT\nLabel so far: none yet\nKnown facts: none yet$/m);
 assert.doesNotMatch(owner.volatile, /could not be read just now|About this turn/, "no failed line and no hint when there is none");
-const order = ["THIS ACCOUNT", "Today is", "LIVE (read", "PICKED KNOWLEDGE", "THIS CHAT"].map((h) => other.volatile.indexOf(h));
-assert.deepEqual(order, [...order].sort((a, b) => a - b), "account, today, live, picked, this chat");
-assert.ok(order.every((n) => n >= 0));
+for (const [part, heads] of [
+  [other.live, ["Today is", "Coming days:", "LIVE\n", "LIVE SOURCE:", "You may send these links"]],
+  [other.volatile, ["THIS ACCOUNT", "The Live section was read", "LIVE, more", "PICKED KNOWLEDGE", "THIS CHAT"]],
+] as const) {
+  const order = heads.map((h) => part.indexOf(h));
+  assert.deepEqual(order, [...order].sort((a, b) => a - b), "today, live, its links; then account, more live, picked, this chat");
+  assert.ok(order.every((n) => n >= 0));
+}
 assert.match(dmAiPrompt(promptOf({ k: { ...promptOf().k, contactEmail: "hello@sample.test" } })).stable, /^- If they ask for an email address or how to email, give exactly hello@sample\.test\.$/m);
-assert.match(dmAiPrompt(promptOf({ k: { ...promptOf().k, timeZone: "Nowhere/Bogus" } })).volatile, /^Today is /m, "an unknown timezone still gets a date");
+assert.match(dmAiPrompt(promptOf({ k: { ...promptOf().k, timeZone: "Nowhere/Bogus" } })).live, /^Today is /m, "an unknown timezone still gets a date");
 const tr = dmAiTranscript("Alex", [
   { direction: "in", text: "Hi" },
   { direction: "out", text: "Hey!" },
@@ -468,8 +478,8 @@ assert.match(schema.match(/model DmAiSettings \{([\s\S]*?)\n\}/)![1]!, /handoffT
 const live = read({ bubbles: ["The Urus is open: https://dudrents.com/fleet/urus.", "Or https://random.example/x"] }, ["https://dudrents.com/fleet/urus/"]);
 assert.deepEqual(live.bubbles, ["The Urus is open: https://dudrents.com/fleet/urus", "Or"], "a live-source link stays, any other link is still removed");
 // The prompt is pinned byte for byte: a change to it is always on purpose. Both pins were recomputed
-// when dmAiPrompt replaced the one system prompt, and the third pins the cached part of a brand that
-// writes as its owner.
+// when the day and the shared live sources became a cached part of their own, and the third pins the
+// cached rules of a brand that writes as its owner.
 const fixed = dmAiSettingsOf({
   instructions: "Open 7 AM to 8 PM.",
   links,
@@ -478,10 +488,10 @@ const fixed = dmAiSettingsOf({
   handoffWords: ["mat"],
 });
 const sha = (x: string) => createHash("sha256").update(x).digest("hex");
-// The time of day in the LIVE line is written by the runtime's own locale data, so it stays out of the pin.
-const whole = (i: DmAiPromptInput) => Object.values(dmAiPrompt(i)).join("\n\n").replace(/^LIVE \(read [^)]*\)$/m, "LIVE");
-assert.equal(sha(whole(promptOf({ settings: fixed }))), "d423143417582efceef4c6700dfebbcfa0c7f57cd315a710b55ffa6f8b0ca1f9");
-assert.equal(sha(whole(promptOf({ handle: "", channel: "Messenger", settings: dmAiSettingsOf({ handoffTopics: [] }) }))), "28e7aecb5cb4770f28f88157e8d4ce07d727ecca23534cdcaa1dbd2c6d9e4a8a");
+// The time the Live section was read is written by the runtime's own locale data, so it stays out of the pin.
+const whole = (i: DmAiPromptInput) => Object.values(dmAiPrompt(i)).join("\n\n").replace(/^The Live section was read .*$/m, "READ");
+assert.equal(sha(whole(promptOf({ settings: fixed }))), "ec672d7a1c9654e2e15c0ac016d60ef74b3669f3cff852cdc34f73311af1be36");
+assert.equal(sha(whole(promptOf({ handle: "", channel: "Messenger", settings: dmAiSettingsOf({ handoffTopics: [] }) }))), "25c909b2b18a6f244e9283c548669d21be4dc767dfa1bd5452dcdd218f05bd41");
 assert.equal(sha(owner.stable), "d8cf635a45f24f2196da4c22ee240ac2ae2cba7b2b2c21c6b0f0e06cedae0bcf");
 
 // ---- TikTok gates (TT1) ----
@@ -804,7 +814,12 @@ assert.equal(dmAiRequest("claude-other-model", owner).model, "claude-other-model
 assert.deepEqual(Object.keys(req).sort(), ["max_tokens", "messages", "model", "output_config", "system", "thinking"], "no temperature, top_p, top_k, tools or tool_choice");
 assert.deepEqual(req.thinking, { type: "adaptive" }, "this model refuses thinking disabled and a fixed budget");
 assert.deepEqual(req.output_config, { effort: "low", format: { type: "json_schema", schema: DM_AI_DECISION_SCHEMA } });
-assert.deepEqual(req.system, [{ type: "text", text: owner.stable, cache_control: { type: "ephemeral", ttl: "1h" } }, { type: "text", text: owner.volatile }], "the stable block comes first and is cached, the volatile block follows it");
+const hour = { type: "ephemeral", ttl: "1h" };
+assert.deepEqual(
+  req.system,
+  [{ type: "text", text: owner.stable, cache_control: hour }, { type: "text", text: owner.live, cache_control: hour }, { type: "text", text: owner.volatile }],
+  "the two cached blocks, the one that changes least first, then the volatile block with no cache",
+);
 assert.deepEqual(req.messages, [{ role: "user", content: owner.user }]);
 assert.ok(req.max_tokens >= 1024 && req.max_tokens <= 8192);
 assert.doesNotThrow(() => JSON.stringify(req));
