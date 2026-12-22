@@ -26,6 +26,7 @@ import {
   dmAiNoSend,
   dmAiOptOutIn,
   dmAiSettingsOf,
+  dmAiStoryLike,
   dmAiTurn,
   dmPlatformOf,
   DM_AI_OPT_OUT_WHY,
@@ -45,7 +46,7 @@ import {
   type DmAiWritten,
   type DmStage,
 } from "@toreroflow/core";
-import { igLastMessage, igMessage, igProfile, igSend, igTyping, InstagramError, partsFromApi, previewOf, pullMedia, ZernioError, ZernioProvider } from "@toreroflow/publishers";
+import { igLastMessage, igMessage, igProfile, igReact, igSend, igTyping, InstagramError, partsFromApi, previewOf, pullMedia, ZernioError, ZernioProvider } from "@toreroflow/publishers";
 import { ingest, markRevoked, sentByAi, WROTE_AGAIN } from "./dm";
 import { env } from "./env";
 import { assertPublicUrl } from "./publicHost";
@@ -258,7 +259,7 @@ async function contextOf(t: ThreadRow, settings: DmAiSettings, now: Date, forExt
  * person took over, and now it is automated again).
  */
 async function needsDisclosure(threadId: string): Promise<boolean> {
-  const last = await prisma.dmAiDraft.findFirst({ where: { threadId, status: "sent", sentAt: { not: null } }, orderBy: { sentAt: "desc" }, select: { sentAt: true, bubbles: true } });
+  const last = await prisma.dmAiDraft.findFirst({ where: { threadId, status: "sent", kind: { not: "like" }, sentAt: { not: null } }, orderBy: { sentAt: "desc" }, select: { sentAt: true, bubbles: true } });
   if (!last?.sentAt) return true;
   // A person took over: an outbound message after that AI send that is not one of its own bubbles (a busy tick can store them late).
   const team = await prisma.dmMessage.findFirst({
@@ -296,7 +297,7 @@ async function chatOf(
   // ponytail: told apart by the words, because a draft row holds only the id of its first message. A line the owner
   // typed in the very words of an AI reply reads as the AI's here (the pause and the send gates go by the message
   // id, dm.ts isOwnSend, so they are not fooled). Keep every sent id on the row if the model must know that too.
-  const aiSent = await prisma.dmAiDraft.findMany({ where: { threadId: t.id, status: "sent", sentHow: "auto" }, orderBy: { sentAt: "desc" }, take: DM_AI_HISTORY, select: { bubbles: true } });
+  const aiSent = await prisma.dmAiDraft.findMany({ where: { threadId: t.id, status: "sent", sentHow: "auto", kind: { not: "like" } }, orderBy: { sentAt: "desc" }, take: DM_AI_HISTORY, select: { bubbles: true } });
   const ours = new Set(aiSent.flatMap((d) => d.bubbles));
   if (t.source === "native") {
     const rows = await prisma.dmMessage.findMany({
@@ -695,6 +696,25 @@ async function triesOf(threadId: string, mid: string): Promise<{ n: number; last
   return { n: rows.length, last: Math.max(0, ...rows.map((r) => Number(r.forExternalId.split("#try:")[1]) || 0)) };
 }
 
+/** A like leaves this long before the reply to the same message. */
+const LIKE_AHEAD_MS = 8_000;
+/**
+ * A reaction on their message: a row of its own beside the one of the turn,
+ * with the emoji as its only bubble, so it is never counted, listed or
+ * followed up as a message. Only where the AI sends on its own.
+ */
+async function queueLike(t: ThreadRow, to: { id: string; at: Date }, emoji: string, settings: DmAiSettings): Promise<void> {
+  if (t.source !== "native" || settings.mode !== "autopilot") return;
+  await prisma.dmAiDraft
+    .create({ data: { dmAccountId: t.dmAccountId, threadId: t.id, forExternalId: `${to.id}#react`, status: "queued", origin: "auto", kind: "like", bubbles: [emoji], sendAt: new Date(to.at.getTime() + dmAiDelayMs(settings) - LIKE_AHEAD_MS) } })
+    .catch((e: unknown) => {
+      if (!isUniqueViolation(e)) throw e;
+    });
+}
+/** The likes the model picks are for now and then: one in a chat in 24 hours, the ones on their stories included. */
+const likedToday = async (threadId: string, now: Date): Promise<boolean> =>
+  !!(await prisma.dmAiDraft.findFirst({ where: { threadId, kind: "like", status: { in: ["queued", "sending", "sent"] }, createdAt: { gt: new Date(now.getTime() - DAY) } }, select: { id: true } }));
+
 /**
  * Writes one reply for a chat. auto: the worker's own, only where
  * dmAiNoDraft allows. request: a person pressed "Draft with AI" in the Inbox
@@ -772,6 +792,12 @@ export async function draftThread(threadId: string, origin: "auto" | "request", 
   // A no-reply label a person locked (C1): the model is not asked. An opt-out is still read, so a STOP there turns the AI off.
   const noReply = !!t.aiLabel && (DM_AI_NO_REPLY as readonly string[]).includes(t.aiLabel);
   if (noReply && t.aiLabelLocked && !optOut) return finish({ status: "skipped", reason: "Labeled as a chat the AI does not answer" });
+  // An emoji on a story: a like, no words, and no call to pay for.
+  const storyLike = origin === "auto" && !optOut ? dmAiStoryLike(chat.lines) : null;
+  if (storyLike) {
+    await queueLike(t, chat.lastIn, storyLike, settings);
+    return finish({ status: "skipped", reason: "No reply needed: an emoji on a story" });
+  }
   // C27: a chat that had 12 replies written in a day is not written for again. An opt-out is still read: it costs no call.
   if (origin === "auto" && !optOut) {
     const written = await prisma.dmAiDraft.count({ where: { threadId: t.id, model: { not: null }, createdAt: { gt: new Date(now.getTime() - DAY) } } });
@@ -875,6 +901,8 @@ export async function draftThread(threadId: string, origin: "auto" | "request", 
   // text says they got the business number only when a line that goes out in this turn holds one.
   const code = d.handoff === "none" ? "other" : d.handoff;
   if (handed && (await textsOwner(t, code, now, turn.urgent))) await alertOwner(t, code, labeled ? label : t.aiLabel, now, true, native && autopilot && d.bubbles.some((b) => PHONE_RE.test(b)));
+
+  if (origin === "auto" && d.react && d.action !== "handoff" && !(await likedToday(t.id, now))) await queueLike(t, chat.lastIn, d.react, settings);
 
   // A thanks line and the holding line of a handoff are for native Instagram chats only. Everywhere else
   // a thanks sends nothing and a handoff stays quiet, as before. At most one thanks per chat in 24 hours.
@@ -994,6 +1022,35 @@ async function followLate(t: ThreadRow, base: string, now: Date): Promise<string
 }
 
 /**
+ * One due like: the reaction goes on their message, and the Inbox shows it
+ * there. With no reply coming after it, the like was the answer: the chat is
+ * on our side, so it does not wait in Needs you.
+ */
+async function sendLike(t: ThreadRow, d: DmAiDraft, mid: string, clock: () => Date, finish: (data: Prisma.DmAiDraftUpdateInput) => Promise<unknown>): Promise<boolean> {
+  const emoji = d.bubbles[0]!;
+  try {
+    await igReact(tokenOf(t.dmAccount)!, t.contact.externalId, mid, emoji);
+  } catch (e) {
+    if (e instanceof InstagramError && e.tokenInvalid) await markRevoked(t.dmAccount, e.message);
+    await finish({ status: "failed", reason: msg(e), sendAt: null });
+    return false;
+  }
+  await finish({ status: "sent", sentHow: "auto", sentAt: clock() });
+  const { clientId } = t.dmAccount;
+  const on = await prisma.dmMessage.findUnique({ where: { threadId_externalId: { threadId: t.id, externalId: mid } }, select: { id: true, reactions: true } });
+  if (on) {
+    await prisma.dmMessage.update({ where: { id: on.id }, data: { reactions: { ...(on.reactions as Record<string, string> | null), you: emoji } } });
+    await publishDmEvent({ clientId, threadId: t.id, messageId: on.id, kind: "reaction" });
+  }
+  const turn = await prisma.dmAiDraft.findFirst({ where: { threadId: t.id, forExternalId: mid }, select: { status: true } });
+  if (turn?.status === "skipped") {
+    await prisma.dmThread.updateMany({ where: { id: t.id, lastInboundAt: t.lastInboundAt }, data: { lastDirection: "out", lastPreview: `Reacted ${emoji} to their message` } });
+    await publishDmEvent({ clientId, threadId: t.id, kind: "thread" });
+  }
+  return true;
+}
+
+/**
  * Autopilot rows whose time has come, native Instagram: taken up to 6 seconds
  * early and waited out, then (C20) the chat is read from Instagram and every
  * gate is checked, and only then the typing dots and the send. A follow-up is
@@ -1050,7 +1107,7 @@ export async function sendDueDrafts(now = new Date()): Promise<number> {
       continue;
     }
     // What Instagram holds, before anything else: not knowing whether the owner answered is not a yes. A reply
-    // or a holding line then waits for a person; a thanks or a follow-up is never left as a draft (C21).
+    // or a holding line then waits for a person; a thanks, a like or a follow-up is never left as a draft (C21).
     if (!(await pullChat(t))) {
       const keep = d.kind === "reply" || d.kind === "handoff";
       await finish({ status: keep ? "draft" : "discarded", reason: keptWhy(d, `Could not read the chat on Instagram before sending${keep ? ": left as a draft" : ""}`), sendAt: null });
@@ -1067,6 +1124,7 @@ export async function sendDueDrafts(now = new Date()): Promise<number> {
     // The holding line of a handoff: the chat is already with the team, so no fresh turn would come for a
     // newer message, and "handed to the team" is the one gate that must not stop it. Every other gate holds.
     const holding = d.kind === "handoff";
+    const like = d.kind === "like";
     // No fresh turn would read a STOP they wrote after the handoff, so it is read here: the same stop as in
     // draftThread, anywhere in what they wrote since our last message.
     const said = holding ? await chatOf(t, at) : null;
@@ -1092,15 +1150,20 @@ export async function sendDueDrafts(now = new Date()): Promise<number> {
         continue;
       }
     } else {
-      const gate = holding ? { ...ctx, thread: { ...ctx.thread, aiHandoffAt: null } } : ctx;
+      // A like is no message, so the daily cap does not count it or stop it.
+      const gate = holding ? { ...ctx, thread: { ...ctx.thread, aiHandoffAt: null } } : like ? { ...ctx, sentToday: 0 } : ctx;
       const block = dmAiNoSend(gate);
       if (block) {
-        // A thanks that cannot go out is discarded, never kept as a draft for a person (C21).
-        await finish({ status: d.kind === "thanks" ? "discarded" : block.keep === "draft" ? "draft" : "skipped", reason: keptWhy(d, block.reason), sendAt: null });
+        // A thanks or a like that cannot go out is discarded, never kept as a draft for a person (C21).
+        await finish({ status: d.kind === "thanks" || like ? "discarded" : block.keep === "draft" ? "draft" : "skipped", reason: keptWhy(d, block.reason), sendAt: null });
         // Only the daily cap stands in the way: the owner is told, the first time in a day for the account.
         if (!dmAiNoSend({ ...gate, sentToday: 0 }) && (await firstToday(t.dmAccount.client.agencyId, `dm_ai_text:daily_cap:${t.dmAccountId}`, at))) await alertOwner(t, "daily_cap", t.aiLabel, at, false);
         continue;
       }
+    }
+    if (like) {
+      if (await sendLike(t, d, base, clock, finish)) sent++;
+      continue;
     }
     let bubbles = d.bubbles;
     let written: Prisma.DmAiDraftUpdateInput = {};

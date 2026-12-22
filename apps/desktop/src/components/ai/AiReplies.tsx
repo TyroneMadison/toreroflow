@@ -1396,6 +1396,7 @@ function TestDialog({ phone, clientId, account, accounts, onPick, onClose, toast
                 <span className="k">Action</span>
                 <span className="v">
                   {out.optOut ? "Stays quiet" : (ACTION_TEXT[out.action] ?? out.action)}
+                  {out.react ? `, and reacts ${out.react} to their message` : ""}
                   {out.asked ? ". It asked something, so follow-ups would go out" : ""}
                 </span>
               </div>

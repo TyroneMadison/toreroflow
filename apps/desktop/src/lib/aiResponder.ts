@@ -77,6 +77,8 @@ export interface TestBody {
 export interface TestResult {
   action: string;
   bubbles: string[];
+  /** The emoji it would put on their message. */
+  react?: string;
   reason: string;
   /** The AI's own note about the chat, for the team. */
   note?: string | null;

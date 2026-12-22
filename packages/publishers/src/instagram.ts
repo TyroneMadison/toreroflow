@@ -682,6 +682,18 @@ export async function igTyping(token: string, recipientId: string, on = true): P
   await graph("/me/messages", token, json({ recipient: { id: recipientId }, sender_action: on ? "typing_on" : "typing_off" }));
 }
 
+/**
+ * A reaction on one of their messages, as a person taps one. Meta takes any
+ * emoji. A refused one is tried once more as "love", the heart it has always taken.
+ */
+export async function igReact(token: string, recipientId: string, mid: string, emoji: string): Promise<void> {
+  const react = (reaction: string) => graph("/me/messages", token, json({ recipient: { id: recipientId }, sender_action: "react", payload: { message_id: mid, reaction } }));
+  await react(emoji).catch((e: unknown) => {
+    if (!(e instanceof InstagramError) || e.code !== 100) throw e;
+    return react("love");
+  });
+}
+
 export async function igProfile(
   token: string,
   igsid: string,
