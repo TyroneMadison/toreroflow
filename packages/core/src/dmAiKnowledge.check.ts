@@ -502,7 +502,7 @@ assert.match((await turn("is that ok", withSources, {}, { knowledge: ageRule }))
 // A follow-up answers no new message: the hint says which one, and their old message matches no rule again.
 const nudge = await turn("Can you knock some off?", {}, { bubbles: ["Still need it?"], asked: true }, { event: "follow2", lines: [{ direction: "in", text: "Can you knock some off?" }, { direction: "out", text: "How many days?" }] });
 assert.deepEqual([...sent(nudge), nudge.d.asked], ["reply", "none", ["Still need it?"], true]);
-assert.match(nudge.prompt.volatile, /^About this turn: follow-up 2 of 3\. They have not answered for 10 more minutes\./m);
+assert.match(nudge.prompt.volatile, /^About this turn: follow-up 2 of 2, the last one\. They have not answered for 7 more minutes\./m);
 // The automated-assistant line, for a brand that keeps it on.
 const told = await turn("hi", { disclose: true }, {}, { needsDisclosure: () => true });
 assert.deepEqual(told.d.bubbles, ["Hi, you are chatting with Dud Rents's automated assistant. Ask for a real person anytime.", "Sure"]);

@@ -1,6 +1,5 @@
 import {
   DM_AI_DELAYS,
-  DM_AI_FOLLOW_LAST_MS,
   DM_AI_FOLLOW_MS,
   DM_AI_HISTORY,
   DM_AI_REPLY_WAIT_MS,
@@ -141,10 +140,12 @@ export function queueNote(r: DmAiQueueRow, accounts: DmAiAccountView[]): string 
 
 /** "47.5 seconds": the wait before every reply. */
 export const REPLY_WAIT_TEXT = `${DM_AI_REPLY_WAIT_MS / 1000} seconds`;
-/** "5 min, 10 min, 23 hours": the follow-ups after it asked something. */
-export const FOLLOW_TEXT = `${DM_AI_FOLLOW_MS.map((ms) => `${ms / 60_000} min`).join(", ")}, ${DM_AI_FOLLOW_LAST_MS / 3_600_000} hours`;
-/** "5m, 10m, 23h" for a tile. */
-export const FOLLOW_SHORT = `${DM_AI_FOLLOW_MS.map((ms) => `${ms / 60_000}m`).join(", ")}, ${DM_AI_FOLLOW_LAST_MS / 3_600_000}h`;
+/** 7 and 14: the minutes after its question at which it follows up. */
+export const FOLLOW_MINUTES = DM_AI_FOLLOW_MS.map((_, i) => DM_AI_FOLLOW_MS.slice(0, i + 1).reduce((sum, ms) => sum + ms, 0) / 60_000);
+/** "7 and 14 minutes": the follow-ups after it asked something. */
+export const FOLLOW_TEXT = `${FOLLOW_MINUTES.join(" and ")} minutes`;
+/** "7m, 14m" for a tile. */
+export const FOLLOW_SHORT = FOLLOW_MINUTES.map((m) => `${m}m`).join(", ");
 /** The pill colour of each AI label, on the existing au-pill tones (the rest stay grey). */
 export const LABEL_TONE: Record<DmAiLabel, "" | "ok" | "info" | "warn" | "bad"> = { booking: "ok", investor: "info", ebook: "warn", business: "", pitch: "", personal: "", spam: "bad", quiet: "warn" };
 

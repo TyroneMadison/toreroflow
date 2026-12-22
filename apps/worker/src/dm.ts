@@ -111,13 +111,14 @@ async function isOwnSend(account: DmAccount, threadId: string, ev: MessageEvent)
 /**
  * The owner answered a chat himself (A1). What the AI had waiting from before
  * his message is dropped, and with "Pause when your team replies" on the AI
- * stays out for the hours set. An old message the sync brings in pauses
- * nothing: only a pause that ends in the future, and later than the one
- * already there, is written (C17).
+ * stays out for the hours set. That holds while the AI is off for the account
+ * too, so turning it on never cuts into a chat a person has. An old message
+ * the sync brings in pauses nothing: only a pause that ends in the future,
+ * and later than the one already there, is written (C17).
  */
 async function ownerReplied(account: DmAccount, thread: { id: string; aiPausedUntil: Date | null }, ev: MessageEvent): Promise<void> {
   const s = dmAiSettingsOf((await prisma.dmAiSettings.findUnique({ where: { dmAccountId: account.id } })) as unknown as Record<string, unknown> | null);
-  if (!s.enabled || (await isOwnSend(account, thread.id, ev))) return;
+  if (await isOwnSend(account, thread.id, ev)) return;
   await prisma.dmAiDraft.updateMany({
     where: { threadId: thread.id, status: "queued", createdAt: { lt: ev.at } },
     data: { status: "discarded", reason: "The owner replied from his phone", sendAt: null },
@@ -190,14 +191,17 @@ async function ingestMessage(account: DmAccount, ev: MessageEvent, token: string
     throw e;
   }
 
-  const newest = !thread.lastMessageAt || ev.at >= thread.lastMessageAt;
+  // By the second: Instagram's read gives whole seconds, and the row of a chat mirrored through Zernio holds
+  // milliseconds. The same message read again from Instagram is the newest one, not one just before it.
+  const second = (d: Date) => Math.floor(d.getTime() / 1000);
+  const newest = !thread.lastMessageAt || second(ev.at) >= second(thread.lastMessageAt);
   const inbound = ev.direction === "in";
   const lastInboundAt = inbound && (!thread.lastInboundAt || ev.at > thread.lastInboundAt) ? ev.at : thread.lastInboundAt;
   await prisma.dmThread.update({
     where: { id: thread.id },
     data: {
       ...(newest
-        ? { lastMessageAt: ev.at, lastPreview: previewOf(ev.text, ev.parts), lastDirection: ev.direction }
+        ? { lastMessageAt: thread.lastMessageAt && thread.lastMessageAt > ev.at ? thread.lastMessageAt : ev.at, lastPreview: previewOf(ev.text, ev.parts), lastDirection: ev.direction }
         : {}),
       lastInboundAt,
       windowEndsAt: lastInboundAt ? new Date(lastInboundAt.getTime() + DM_WINDOW_MS) : null,

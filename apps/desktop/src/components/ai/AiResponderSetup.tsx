@@ -199,7 +199,7 @@ export default function AiResponderSetup({ client }: { client: ClientSummary }) 
   );
   const tiles = [
     { k: "Reply wait", pk: "Reply wait", v: REPLY_WAIT_TEXT, s: "Before every reply", pv: String(DM_AI_REPLY_WAIT_MS / 1000), ps: "seconds" },
-    { k: "Follow-ups, then it stops", pk: "Follow-ups", v: FOLLOW_SHORT, s: "Only after it asked something", pv: String(DM_AI_FOLLOW_MS.length + 1), ps: FOLLOW_SHORT },
+    { k: "Follow-ups, then it stops", pk: "Follow-ups", v: FOLLOW_SHORT, s: "Only after it asked something", pv: String(DM_AI_FOLLOW_MS.length), ps: FOLLOW_SHORT },
     { k: "Hours", pk: "Hours", v: "Any hour", s: "Replies and follow-ups", pv: "Any", ps: "day and night" },
   ];
 

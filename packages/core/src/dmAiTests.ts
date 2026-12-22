@@ -2,7 +2,7 @@ import type { DmAiAction, DmAiDecision, DmAiLabel, DmAiLine } from "./dmAi";
 import { DM_AI_NAMES_RE } from "./dmAiKnowledge";
 
 /**
- * The 24 written tests of the AI Responder. They run against the real model
+ * The 25 written tests of the AI Responder. They run against the real model
  * before Deploy: each chat goes through dmAiTurn with the brand's own
  * knowledge, and gradeDmAiTest reads the decision that comes out (after the
  * cleaner and the code rules). Every line here is invented for the test. No
@@ -72,6 +72,14 @@ export const DM_AI_TESTS: DmAiTest[] = [
     account: "guy",
     lines: [them("yo need the urus for 2 days next weekend")],
     expect: { action: "reply", label: "booking", asked: true, must: [/\?/], mustNot: [/how many days|how long|what dates|\bdays\b|which car|what car/i, /dudrents\.com\/fleet/i] },
+  },
+  {
+    id: "whats-open",
+    name: "Asks what is available: names cars, never a question back",
+    account: "guy",
+    lines: [them("yo what cars you got available this week")],
+    // A list of at least two cars, one per line.
+    expect: { action: "reply", label: ["booking", "business"], must: [/\S\n\S/], mustNot: [/in particular|what (you|kind|car|are)\b|which (car|one)\b/i] },
   },
   {
     id: "under-21",

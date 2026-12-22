@@ -12,7 +12,6 @@ import {
   DM_AI_DECISION_SCHEMA,
   DM_AI_DEFAULTS,
   DM_AI_DELAY_CAP_SEC,
-  DM_AI_FOLLOW_LAST_MS,
   DM_AI_FOLLOW_MS,
   DM_AI_HANDOFF_CODES,
   DM_AI_HOLDING,
@@ -410,7 +409,7 @@ const other = dmAiPrompt(
     label: "booking",
     labelLocked: true,
     facts: { car: "Urus", dates: "3 days\nfrom Friday", age: "" },
-    hint: "follow-up 2 of 3.",
+    hint: "follow-up 2 of 2.",
     transcript: "THEM: yo",
   }),
 );
@@ -424,7 +423,7 @@ assert.match(other.volatile, /^Coming days: Sat 2026-12-19, Sun 2026-12-20, Mon 
 assert.match(other.volatile, /^LIVE \(read Dec 19, 2026[^)]*\)\nLIVE SOURCE: Fleet and availability/m);
 assert.match(other.volatile, /^These live sources could not be read just now: Specials and promo codes\. If the answer depends on one of them, hand off and never guess\.$/m);
 assert.match(other.volatile, /^PICKED KNOWLEDGE \(for this chat\)\n\[dudrents\.com\/faq\]\nDelivery to Palm Beach/m);
-assert.match(other.volatile, /^Label so far: booking \(Booking lead\), set by a person: keep it\nKnown facts: car: Urus; dates: 3 days from Friday\nAbout this turn: follow-up 2 of 3\.$/m);
+assert.match(other.volatile, /^Label so far: booking \(Booking lead\), set by a person: keep it\nKnown facts: car: Urus; dates: 3 days from Friday\nAbout this turn: follow-up 2 of 2\.$/m);
 assert.match(owner.volatile, /^LIVE \(read [^)]*\)\n\(none\)\n\nPICKED KNOWLEDGE \(for this chat\)\n\(none\)\n\nTHIS CHAT\nLabel so far: none yet\nKnown facts: none yet$/m);
 assert.doesNotMatch(owner.volatile, /could not be read just now|About this turn/, "no failed line and no hint when there is none");
 const order = ["THIS ACCOUNT", "Today is", "LIVE (read", "PICKED KNOWLEDGE", "THIS CHAT"].map((h) => other.volatile.indexOf(h));
@@ -755,19 +754,15 @@ assert.deepEqual(view(dmAiGuard(dec({ action: "thanks", bubbles: ["Appreciate yo
 assert.deepEqual(view(dmAiGuard(dec({ action: "ignore", bubbles: [] }))), ["ignore", "none", []]);
 
 // ---- 9. follow-ups, the lead type, the cost ----
-assert.deepEqual([...DM_AI_FOLLOW_MS], [5 * 60_000, 10 * 60_000]);
-assert.equal(DM_AI_FOLLOW_LAST_MS, 23 * 3600_000);
+assert.deepEqual([...DM_AI_FOLLOW_MS], [7 * 60_000, 7 * 60_000], "two follow-ups, 7 minutes apart, and no third one");
 const askedAt = at("2026-11-27T15:00:00Z");
 const inboundAt = at("2026-11-27T14:59:00Z");
 const windowEnds = new Date(inboundAt.getTime() + 24 * 3600_000);
-const f1 = dmAiFollowAt(1, askedAt, null, inboundAt, windowEnds)!;
-const f2 = dmAiFollowAt(2, askedAt, f1, inboundAt, windowEnds)!;
-const f3 = dmAiFollowAt(3, askedAt, f2, inboundAt, windowEnds)!;
-assert.deepEqual([f1, f2, f3].map((d) => d.toISOString()), ["2026-11-27T15:05:00.000Z", "2026-11-27T15:15:00.000Z", "2026-11-28T13:59:00.000Z"], "5 minutes, 10 more, then 23 hours after their last message");
-assert.equal(dmAiFollowAt(1, askedAt, null, inboundAt, new Date(askedAt.getTime() + 14 * 60_000)), null, "too close to the end of the reply window");
-assert.equal(dmAiFollowAt(1, askedAt, null, inboundAt, null), null, "no open window");
-assert.equal(dmAiFollowAt(3, askedAt, f2, null, windowEnds), null, "no last message to count from");
-assert.equal(dmAiFollowAt(3, askedAt, new Date(inboundAt.getTime() + DM_AI_FOLLOW_LAST_MS), inboundAt, windowEnds), null, "never at or before the step before it");
+const f1 = dmAiFollowAt(1, askedAt, windowEnds)!;
+const f2 = dmAiFollowAt(2, f1, windowEnds)!;
+assert.deepEqual([f1, f2].map((d) => d.toISOString()), ["2026-11-27T15:07:00.000Z", "2026-11-27T15:14:00.000Z"], "7 minutes, then 7 more");
+assert.equal(dmAiFollowAt(1, askedAt, new Date(askedAt.getTime() + 16 * 60_000)), null, "too close to the end of the reply window");
+assert.equal(dmAiFollowAt(1, askedAt, null), null, "no open window");
 const ours = (patch: Partial<DmAiContext> = {}, t: Partial<DmAiContext["thread"]> = {}, s: Record<string, unknown> = {}) => ctx(patch, { lastDirection: "out", ...t }, s);
 assert.equal(dmAiNoFollow(ours(), "booking"), null, "our question is the last message: the follow-up may go");
 assert.equal(dmAiNoFollow(ours(), null), null);

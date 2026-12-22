@@ -939,7 +939,7 @@ assert.deepEqual(res.json().bubbles, ["We are open Sundays 9 to 5"], "no assista
 assert.match(written.at(-1)!.volatile, /^Its style and notes:\nShort and warm\. No emojis\.$/m);
 await call("PUT", "/clients/c1/dm/ai/brand", OWNER, { disclose: true });
 
-// 12. The launch tests: the 24 cases on the brand's own key, graded, kept for Deploy. One run at a time.
+// 12. The launch tests: the 25 cases on the brand's own key, graded, kept for Deploy. One run at a time.
 const TESTS = "/clients/c1/dm/ai/tests/run";
 const TESTS_KEY = "dm_ai_tests:c1";
 const keyBlob: string = savedBrand().anthropicKeyEnc;
@@ -974,7 +974,7 @@ res = await firstRun;
 setTestWriter(model);
 assert.equal(res.statusCode, 200);
 const run = res.json();
-assert.deepEqual([run.total, run.results.map((r: Row) => r.id)], [24, DM_AI_TESTS.map((t) => t.id)]);
+assert.deepEqual([run.total, run.results.map((r: Row) => r.id)], [25, DM_AI_TESTS.map((t) => t.id)]);
 assert.equal(run.passed, run.results.filter((r: Row) => r.ok).length);
 assert.ok(run.results.every((r: Row) => r.ok === (r.why === null) && Array.isArray(r.bubbles) && typeof r.name === "string"));
 // The model fake gives one answer to every case, so most fail their grade: an ignore case can never pass with a
@@ -984,7 +984,7 @@ assert.equal(whyOf(run, "spam"), "The AI answered. It should send nothing.");
 assert.equal(whyOf(run, "reaction"), "The AI answered. It should send a short thanks.");
 assert.equal(whyOf(run, "under-21"), "The AI read this chat as Business question. It should read it as Booking lead.");
 assert.equal(whyOf(run, "insurance"), "The reply leaves out what this test looks for: Does not sell insurance, full coverage is required.");
-assert.ok(run.passed < 24);
+assert.ok(run.passed < 25);
 assert.equal(run.results.filter((r: Row) => r.why === DM_AI_ERROR_TEXT.busy).length, 1, "a model error fails its case, in core's own sentence");
 assert.equal(run.stopped, null, "an error that passes on its own does not stop the run");
 const plainWords = (r: Row) => r.results.every((x: Row) => !/expected|\bis (reply|handoff|ignore|thanks|true|false|none)\b|\\b|\(\?|[{}|^$\\]|req_|overloaded|x-api-key|\b[45]\d\d\b|site_down|no_answer|not_on_site/.test(x.why ?? ""));
@@ -993,13 +993,13 @@ assert.ok(!res.body.includes(CLAUDE_KEY) && !res.body.includes("req_011CSECRETID
 // The brand's own choice about the automated-assistant line, not a forced off: what is tested is what ships. It is
 // on here, so it opens every reply, and the test sees it.
 assert.deepEqual(run.results.find((r: Row) => r.id === "insurance").bubbles, ["Automated assistant here.", "We are open Sundays 9 to 5"]);
-assert.ok(written.length === 23 && written.every((w) => w.apiKey === CLAUDE_KEY), "every case is written on the brand's key");
+assert.ok(written.length === 24 && written.every((w) => w.apiKey === CLAUDE_KEY), "every case is written on the brand's key");
 // Each case in the voice of its account: the business account first, the personal one last.
 assert.deepEqual(new Set(written.map((w) => /^THIS ACCOUNT: @(\S+)$/m.exec(w.volatile)?.[1])), new Set(["sample.handle", "sample.studio"]));
 assert.ok(written.every((w) => /\[Delivery\]|\(none\)/.test(w.volatile) && /STUDY-TEXT/.test(w.stable)), "with the knowledge base in front of the model");
 assert.deepEqual(appSettings.get(TESTS_KEY)!.value, run, "kept for Deploy");
 // The overview carries the failed cases and why a run stopped, so the screen still lists them after a reload.
-assert.deepEqual((await call("GET", "/clients/c1/dm/ai", OWNER)).json().responder.tests, { at: run.at, passed: run.passed, total: 24, stopped: run.stopped ?? null, results: run.results.filter((r: Row) => !r.ok) });
+assert.deepEqual((await call("GET", "/clients/c1/dm/ai", OWNER)).json().responder.tests, { at: run.at, passed: run.passed, total: 25, stopped: run.stopped ?? null, results: run.results.filter((r: Row) => !r.ok) });
 // A finished run frees the next one. This one runs after a source's name moved inside the network: the cases are written, the source is not called.
 DNS["dudrents.biz"] = ["10.0.0.7"];
 clearDmKnowledgeCache();
@@ -1079,8 +1079,8 @@ setTestWriter(async (prompt, apiKey) => {
 });
 const stoppedRun = (await call("POST", TESTS, OWNER, {})).json();
 setTestWriter(model);
-assert.deepEqual([stoppedRun.stopped, stoppedRun.total, stoppedRun.passed < 4], [DM_AI_ERROR_TEXT.key, 24, true]);
-assert.equal(stoppedRun.results.filter((r: Row) => r.why === DM_AI_ERROR_TEXT.key).length, 21, "the case that hit it, and the 20 never asked");
+assert.deepEqual([stoppedRun.stopped, stoppedRun.total, stoppedRun.passed < 4], [DM_AI_ERROR_TEXT.key, 25, true]);
+assert.equal(stoppedRun.results.filter((r: Row) => r.why === DM_AI_ERROR_TEXT.key).length, 22, "the case that hit it, and the 21 never asked");
 assert.equal(written.length, 3, "only the cases already on their way were written");
 assert.ok(plainWords(stoppedRun));
 
@@ -1096,7 +1096,7 @@ const refused = async (reason: string, why: string, body?: Row) => {
   assert.ok(!text.includes(SOURCE_KEY) && !text.includes(CLAUDE_KEY), "a refusal never holds a key");
   assert.equal(igRow.enabled, false, `${why}: still off`);
 };
-const passedTests = (at = new Date()) => appSettings.set(TESTS_KEY, { agencyId: "A", key: TESTS_KEY, value: { at: at.toISOString(), passed: 24, total: 24, results: [] } });
+const passedTests = (at = new Date()) => appSettings.set(TESTS_KEY, { agencyId: "A", key: TESTS_KEY, value: { at: at.toISOString(), passed: 25, total: 25, results: [] } });
 const sources = (list: Row[]) => call("PUT", "/clients/c1/dm/ai/brand", OWNER, { sources: list }).then(() => clearDmKnowledgeCache());
 // A first launch: the account was never on.
 Object.assign(igRow, { enabled: false, enabledAt: null, mode: "drafts", quietStartHour: 22, quietEndHour: 7 });
@@ -1146,8 +1146,8 @@ await refused("tests_not_passed", "an account that was on before Deploy existed 
 igRow.enabledAt = null;
 passedTests(new Date(Date.now() - 25 * 3600_000));
 await refused("tests_not_passed", "the last run is over a day old");
-// A run of another list of tests (an older build's 23) is not a run of these 24, though all of its own passed.
-appSettings.set(TESTS_KEY, { agencyId: "A", key: TESTS_KEY, value: { at: new Date().toISOString(), passed: 23, total: 23, results: [] } });
+// A run of another list of tests (an older build's 24) is not a run of these 25, though all of its own passed.
+appSettings.set(TESTS_KEY, { agencyId: "A", key: TESTS_KEY, value: { at: new Date().toISOString(), passed: 24, total: 24, results: [] } });
 await refused("tests_not_passed", "every test of an older, shorter list passed");
 passedTests();
 await refused("bot_still_on", "the old bot is still on", { accountIds: ["sa-ig"], botOff: false });
@@ -1329,7 +1329,7 @@ passedTests();
 Object.assign(thread, { aiHandoffAt: ago(10), aiHandoffReason: "deal: Asked for a lower price", aiLabel: "booking", aiAlertAt: ago(9) });
 const home = (await call("GET", "/clients/c1/dm/ai", OWNER)).json();
 assert.deepEqual(home.responder.today, { answered: 2, links: 1, handed: 1, followUps: 1, sent: 3 });
-assert.deepEqual([home.responder.budgetCents, home.responder.tests.passed, home.responder.tests.total], [5000, 24, 24]);
+assert.deepEqual([home.responder.budgetCents, home.responder.tests.passed, home.responder.tests.total], [5000, 25, 25]);
 assert.deepEqual(home.responder.knowledge, { total: kb.filter((r) => r.clientId === "c1" && r.scope === KB_SCOPE && !r.parentId).length, ready: 3, reading: 1, review: 1 });
 assert.equal(home.accounts[0].sentToday, 3, "follow-ups do not count toward the 50 a day");
 const handed = home.queue.find((q: Row) => q.why === "handoff");

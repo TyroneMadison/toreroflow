@@ -16,6 +16,7 @@ import {
   dmAiDelayMs,
   dmAiErrorKind,
   dmAiErrorStops,
+  DM_AI_FOLLOW_MS,
   dmAiFollowAt,
   dmAiLeadType,
   dmAiNoDraft,
@@ -72,9 +73,9 @@ import { transcribe } from "./transcribe";
  * AI Responder, native Instagram only. A handoff texts the owner through the
  * brand's alert link the moment it is stored (alertOwner: the account, the
  * lead type and the code, nothing about the customer). A reply that asked a
- * question arms three follow-ups (5 minutes, 10 minutes, 23 hours after their
- * last message), each written when it is due and sent only if nobody wrote in
- * between; after the last one the chat is labeled "quiet". A voice note is
+ * question arms two follow-ups (7 minutes after it, then 7 minutes later),
+ * each written when it is due and sent only if nobody wrote in between; after
+ * the last one the chat is labeled "quiet" and the AI waits for them. A voice note is
  * heard before the turn (30 seconds at most), one that cannot be heard goes
  * to a person. Before every send the chat is read from Instagram once more,
  * so a reply the owner typed on his phone is seen and nothing is sent over it.
@@ -656,6 +657,12 @@ export async function draftThread(threadId: string, origin: "auto" | "request", 
     if (!lastId) return null;
     // A chat that is read live (TikTok), or a newer message the look at Instagram just brought: its own tries.
     if (lastId !== stored && waits((tries = await triesOf(t.id, lastId)))) return null;
+    // A person wrote the last line, whatever the chat's row says (a chat mirrored through Zernio starts with a
+    // guess): nobody waits for an answer. The row is put right, unless they wrote in this moment.
+    if (t.source === "native" && !("error" in chat) && chat.lines.at(-1)?.owner) {
+      await prisma.dmThread.updateMany({ where: { id: t.id, lastInboundAt: t.lastInboundAt }, data: { lastDirection: "out" } });
+      return null;
+    }
     const ctx = await contextOf(t, settings, now, lastId, "error" in chat ? undefined : chat.live);
     if (dmAiNoDraft({ ...ctx, friend: false, automationAnswered: false })) return null;
     // A friend, an automation's answer and the brand's own other account will not change for this message
@@ -816,7 +823,10 @@ export async function draftThread(threadId: string, origin: "auto" | "request", 
   });
 }
 
-const FOLLOW_KINDS = ["follow1", "follow2", "follow3"];
+const isFollow = (kind: string) => kind.startsWith("follow");
+/** The follow-ups this chat got in the last 24 hours. Both sent: no more, whatever was asked since. */
+const followsSent = (threadId: string, now: Date) =>
+  prisma.dmAiDraft.count({ where: { threadId, kind: { startsWith: "follow" }, status: "sent", sentAt: { gt: new Date(now.getTime() - DAY) } } });
 /** How far ahead of its time a tick takes a reply: it waits out the rest, so the first bubble leaves on its second (ticks are 5 s apart). */
 const SEND_AHEAD_MS = 6_000;
 /** A row left mid-write or mid-send this long was dropped by a crash or a restart. */
@@ -832,18 +842,20 @@ async function wentQuiet(t: ThreadRow): Promise<void> {
 }
 
 /**
- * After a send: a reply that asked something arms follow-up 1, follow-up 1
- * arms 2, and 2 arms 3 (core dmAiFollowAt: 5 minutes, 10 minutes, 23 hours
- * after their last message). The row holds no words yet: they are written
+ * After a send: a reply that asked something arms follow-up 1, and follow-up
+ * 1 arms 2 (core dmAiFollowAt). The row holds no words yet: they are written
  * when it is due. One row per step of a chain (unique on the message it
  * follows), so a retry never arms a step twice. No time left for the next
- * one, or the third one sent: the chain is over and the chat went quiet.
+ * one, or the second one sent: the chain is over and the chat went quiet. A
+ * chat that already had its two today gets its reply and no follow-up.
  */
 async function armFollow(t: ThreadRow, d: DmAiDraft, sentAt: Date): Promise<void> {
   // Only a reply that asked something starts a chain, and only a follow-up continues one: never a thanks or a holding line.
-  const step = d.kind === "reply" ? (d.asked ? 1 : 0) : FOLLOW_KINDS.includes(d.kind) ? FOLLOW_KINDS.indexOf(d.kind) + 2 : 0;
+  const step = d.kind === "reply" ? (d.asked ? 1 : 0) : isFollow(d.kind) ? Number(d.kind.slice(-1)) + 1 : 0;
   if (!step) return;
-  const due = step > 3 ? null : dmAiFollowAt(step as 1 | 2 | 3, sentAt, sentAt, t.lastInboundAt, t.windowEndsAt);
+  const had = (await followsSent(t.id, sentAt)) >= DM_AI_FOLLOW_MS.length;
+  if (had && step === 1) return;
+  const due = had || step > DM_AI_FOLLOW_MS.length ? null : dmAiFollowAt(step as 1 | 2, sentAt, t.windowEndsAt);
   if (!due) return wentQuiet(t);
   await prisma.dmAiDraft
     .create({ data: { dmAccountId: t.dmAccountId, threadId: t.id, forExternalId: `${d.forExternalId.split("#")[0]}#follow${step}`, status: "queued", origin: "auto", kind: `follow${step}`, sendAt: due } })
@@ -933,7 +945,7 @@ export async function sendDueDrafts(now = new Date()): Promise<number> {
     select: { id: true, kind: true },
   });
   // A follow-up waits for the model: the replies of this tick go first.
-  due.sort((a, b) => Number(FOLLOW_KINDS.includes(a.kind)) - Number(FOLLOW_KINDS.includes(b.kind)));
+  due.sort((a, b) => Number(isFollow(a.kind)) - Number(isFollow(b.kind)));
   let sent = 0;
   for (const { id } of due) {
     // The lease: another tick seeing it now skips it.
@@ -945,7 +957,7 @@ export async function sendDueDrafts(now = new Date()): Promise<number> {
     const settings = dmAiSettingsOf(t.dmAccount.aiSettings as unknown as Record<string, unknown> | null);
     const finish = (data: Prisma.DmAiDraftUpdateInput) => prisma.dmAiDraft.update({ where: { id }, data });
     const tiktok = t.dmAccount.platform === "tiktok";
-    const follow = FOLLOW_KINDS.includes(d.kind);
+    const follow = isFollow(d.kind);
     // Wait out what is left of its time, less the typing, so the first bubble leaves on its second.
     const wait = (d.sendAt?.getTime() ?? 0) - clock().getTime() - (!tiktok && !follow && settings.typing ? typingMs(d.bubbles[0] ?? "") : 0);
     if (wait > 0) await pause(wait);
@@ -991,7 +1003,7 @@ export async function sendDueDrafts(now = new Date()): Promise<number> {
     const ctx = await contextOf(t, settings, at, null);
     if (follow) {
       // A follow-up that may not go out is dropped, whatever the reason: paused, handed off, AI off, the kill switch, a no-reply label.
-      const why = dmAiNoFollow(ctx, t.aiLabel);
+      const why = (await followsSent(t.id, at)) >= DM_AI_FOLLOW_MS.length ? "Two follow-ups went out in the last 24 hours" : dmAiNoFollow(ctx, t.aiLabel);
       if (why) {
         await finish({ status: "discarded", reason: why, sendAt: null });
         continue;

@@ -591,11 +591,12 @@ function tidyStored(s: string, name: string | null): string {
 const brandPhone = (texts: ReadonlyArray<string>): string | null => texts.join("\n").match(PHONE_RE)?.[0] ?? null;
 
 /** What starts a turn: their message, or a follow-up to a question they did not answer. */
-export type DmAiEvent = "message" | "follow1" | "follow2" | "follow3";
+export type DmAiEvent = "message" | "follow1" | "follow2";
 const FOLLOW_HINT: Record<Exclude<DmAiEvent, "message">, string> = {
-  follow1: "follow-up 1 of 3. They have not answered your question for 5 minutes. Write one short nudge in the account's style, with no pressure.",
-  follow2: "follow-up 2 of 3. They have not answered for 10 more minutes. Write one short nudge, worded differently, with no pressure.",
-  follow3: "follow-up 3 of 3, the last one. They have not answered since yesterday. Write one short last check-in, with no pressure.",
+  follow1:
+    "follow-up 1 of 2. They have not answered for 7 minutes. Write one short message in the account's style, with no pressure. Never ask your last question again, in the same words or in others. Give them something new that fits this chat: one or two live cars that are open for their dates, or the link that fits.",
+  follow2:
+    "follow-up 2 of 2, the last one. They have not answered for 7 more minutes. Write one short line that asks nothing and leaves it with them, worded differently from everything you already said.",
 };
 /** The handoff code of each handoff rule. An own word of the team reads as other. */
 const RULE_CODE: Record<string, DmAiHandoffCode> = { price: "deal", custom: "deal", refund: "complaint", complaint: "complaint", person: "wants_person" };
