@@ -44,6 +44,7 @@ assert.deepEqual(dmAiBrandOf(null, decrypt), {
   disclose: true,
   discloseText: "",
   anthropicKey: null,
+  backupKey: null,
 });
 const brand = dmAiBrandOf(
   {
@@ -70,6 +71,13 @@ assert.equal(view.sourceKeyLast4, "9876");
 assert.equal(view.anthropicKeyLast4, "1234");
 assert.equal(view.updatedAt, "2026-12-02T18:00:00.000Z");
 assert.ok(!JSON.stringify(view).includes("secret-source-key") && !JSON.stringify(view).includes("enc:"), "the view never holds a key or its blob");
+// The backup Claude key, from the row db withBackupKey gives: read like the first one, and the view says only that it is there.
+assert.deepEqual([view.hasBackupKey, view.backupKeyLast4], [false, null]);
+const twoKeys = { anthropicKeyEnc: "enc:sk-ant-abcdefghijklmnopqrstuvwxyz1234", backupKeyEnc: "enc:sk-ant-backupbackupbackup5678" };
+assert.deepEqual([dmAiBrandOf(twoKeys, decrypt).backupKey, dmAiBrandOf({ ...twoKeys, backupKeyEnc: "garbage" }, decrypt).backupKey], ["sk-ant-backupbackupbackup5678", null], "one that cannot be decrypted reads as none");
+const twoView = dmAiBrandViewOf(twoKeys, decrypt);
+assert.deepEqual([twoView.hasBackupKey, twoView.backupKeyLast4, twoView.anthropicKeyLast4], [true, "5678", "1234"]);
+assert.doesNotMatch(JSON.stringify(twoView), /sk-ant|enc:/);
 
 // ---- 2. the patch schema ----
 const ok = (b: unknown) => dmAiBrandPatchSchema.safeParse(b).success;
@@ -89,6 +97,8 @@ assert.ok(ok({ anthropicKey: "sk-ant-api03-abcdefghijklmnopqrstuvwxyz_-12" }));
 assert.equal(ok({ anthropicKey: "sk-live-abcdefghijklmnopqrstuvwxyz" }), false, "only a Claude key");
 assert.equal(ok({ anthropicKey: "sk-ant-short" }), false);
 assert.ok(ok({ anthropicKey: null }));
+assert.ok(ok({ backupKey: "sk-ant-api03-abcdefghijklmnopqrstuvwxyz_-12" }) && ok({ backupKey: null }), "the backup key has the same rule");
+assert.equal(ok({ backupKey: "sk-live-abcdefghijklmnopqrstuvwxyz" }) || ok({ backupKey: "sk-ant-short" }), false);
 assert.equal(ok({ contactEmail: "not an email" }), false);
 assert.ok(ok({ contactEmail: null }));
 assert.equal(ok({ discloseText: "x".repeat(301) }), false);
@@ -372,6 +382,23 @@ assert.equal((await dmAiTurn({ clientId: "turn", brandName: "Dud Rents", handle:
 const modelDown = { write: () => Promise.reject(new Error("529 overloaded_error")) };
 await assert.rejects(turn("Is it negotiable?", withSources, {}, modelDown), (e: { forced?: { code: string } }) => e.forced?.code === "deal", "a model error carries the forced handoff");
 await assert.rejects(turn("What are your hours?", withSources, {}, modelDown), (e: { forced?: unknown }) => e.forced === undefined, "and nothing when the code had not decided one");
+// The backup key takes over inside the turn (dmAiOnKeys): the same prompt again, and a normal decision comes back.
+const TURN_KEYS = { anthropicKey: "sk-first", backupKey: "sk-second" };
+const outOfCredit = () => Object.assign(new Error("Your credit balance is too low to access the API"), { status: 400 });
+const onKey: Array<string | undefined> = [];
+const prompts: DmAiPrompt[] = [];
+const why: string[] = [];
+const switched = await turn("What are your hours?", TURN_KEYS, {}, {
+  write: async (p, key) => {
+    onKey.push(key);
+    prompts.push(p);
+    if (key !== "sk-second") throw outOfCredit();
+    return { text: JSON.stringify(answer()), refused: false };
+  },
+  onBackup: (kind) => void why.push(kind),
+});
+assert.deepEqual([sent(switched), onKey, why, prompts[0] === prompts[1]], [["reply", "none", ["Sure"]], ["sk-first", "sk-second"], ["billing"], true]);
+await assert.rejects(turn("Is it negotiable?", { ...withSources, ...TURN_KEYS }, {}, { write: () => Promise.reject(outOfCredit()) }), (e: { forced?: { code: string } }) => e.forced?.code === "deal", "both keys out: the error still carries the forced handoff");
 
 // Q19: the text to the owner for wants_person says the lead got the business number, so code makes that true.
 // The number is the one the team's own text holds (invented here). The model's holding line is kept after it.

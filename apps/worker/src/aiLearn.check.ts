@@ -9,6 +9,7 @@ process.env.TOKEN_ENCRYPTION_KEY = Buffer.alloc(32, 9).toString("base64");
 
 const { encryptSecret, getPrisma, Prisma } = await import("@toreroflow/db");
 const { learnFromDms, lessonOf, setLearnClaude } = await import("./aiLearn");
+const { env } = await import("./env");
 
 type Row = Record<string, any>;
 const NOW = new Date("2026-12-21T15:00:00Z");
@@ -44,11 +45,13 @@ const messages = [
 const drafts = [{ threadId: "t1", status: "sent", bubbles: ["Lemme check on that"] }, { threadId: "t6", status: "sent", bubbles: ["yea its open friday"] }];
 let files: Row[] = [];
 let mark: Row | null = null;
+let backup: Row | null = null;
+let firstEnc: string | null = encryptSecret("sk-test-brand");
 
 fake("dmAccount", { findMany: async ({ where }: Row) => (where.aiSettings ? [{ clientId: "c1" }] : accounts.filter((a) => a.clientId === where.clientId && where.transport === "native")) });
-fake("client", { findUnique: async () => ({ name: "Dud Rents", agencyId: "A", dmAiBrand: { anthropicKeyEnc: encryptSecret("sk-test-brand") } }) });
+fake("client", { findUnique: async () => ({ name: "Dud Rents", agencyId: "A", dmAiBrand: { anthropicKeyEnc: firstEnc } }) });
 fake("appSetting", {
-  findUnique: async ({ where }: Row) => (where.agencyId_key.key.startsWith("dm_ai_learn:") ? mark : null),
+  findUnique: async ({ where }: Row) => (where.agencyId_key.key.startsWith("dm_ai_learn:") ? mark : where.agencyId_key.key === "dm_ai_backup_key:c1" ? backup : null),
   upsert: async ({ create, update }: Row) => (mark = { ...(mark ?? create), ...update }),
 });
 fake("dmThread", {
@@ -179,5 +182,34 @@ assert.match(long, /THEM: do yall do weddings\nOWNER: yea we do weddings\nTHEM: 
 for (const [ask, say] of [["Rate", "its $300"], ["Rate", "300 a day"], ["Rate", "three hundred a day"], ["Rate", "Its 300 for the day"], ["Deposit", "Deposit is 1000 and you get it back"], ["Miles", "99 cents a mile"], ["Discount", "10% off"], ["Your number", "561-555-0100"], ["Where", "pull up to 5500 nw 7th ave"], ["Who made this", "Toreroflow does it"], ["Who to ask", "hit up @someone"], ["x", "yes it is"]])
   assert.equal(lessonOf({ ask, say }), null, say);
 assert.deepEqual(lessonOf({ ask: "Minimum age", say: "18 \u2014 you just need a license" }), { ask: "Minimum age", say: "18, you just need a license" });
+
+// 8. The backup key: used when the first one is out of credit, never when Claude is only busy.
+backup = { value: { enc: encryptSecret("sk-test-backup") } };
+messages.push(m("t1", "in", "yall got a boat", -1000), m("t1", "out", "nah just cars", -1001));
+const boatPass = new Date(+NOW + 1100 * 60_000);
+const boatMark = at();
+let tried: string[] = [];
+const firstFails = (status: number, message: string) =>
+  setLearnClaude(async (body, key) => {
+    tried.push(key);
+    if (key === "sk-test-brand") throw Object.assign(new Error(message), { status });
+    return reply(body, key);
+  });
+lessons = [];
+firstFails(529, "overloaded");
+await learnFromDms(boatPass);
+assert.deepEqual([tried, at()], [["sk-test-brand"], boatMark], "busy: the first key only, and the mark stays");
+tried = [];
+firstFails(400, "Your credit balance is too low to access the API");
+await learnFromDms(boatPass);
+assert.deepEqual([tried, at() !== boatMark], [["sk-test-brand", "sk-test-backup"], true], "out of credit: read on the backup");
+assert.match(String(asked.at(-1)!.body.messages[0].content), /OWNER: nah just cars$/);
+// No first key and none on the server: the backup is the only one there is, so it reads.
+firstEnc = null;
+Object.assign(env, { ANTHROPIC_API_KEY: "" });
+messages.push(m("t1", "in", "yall got a jet", -1200), m("t1", "out", "nah no jets", -1201));
+tried = [];
+await learnFromDms(new Date(+NOW + 1300 * 60_000));
+assert.deepEqual(tried, ["sk-test-backup"]);
 
 console.log("aiLearn check ok");

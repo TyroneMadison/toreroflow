@@ -107,7 +107,7 @@ export type DeployReason = "needs_key" | "needs_source_key" | "needs_alert" | "a
  * sentence. The screens print the sentence (refusalText): a code is matched
  * only to pick what to offer next.
  *   PUT /dm/ai/:accountId    use_deploy, autopilot_needs_native
- *   PUT /dm/ai/brand         one_alert, private_source, private_path, key_in_use, alert_in_use
+ *   PUT /dm/ai/brand         one_alert, private_source, private_path, key_in_use, alert_in_use, same_key
  *   POST /dm/ai/test         ai_key_unreadable, ai_not_configured
  *   POST /dm/ai/tests/run    ai_key_unreadable, needs_key, no_account, tests_running
  *   POST /drafts/:id/rate    names_agency
@@ -121,6 +121,7 @@ export type RefusalReason =
   | "private_path"
   | "key_in_use"
   | "alert_in_use"
+  | "same_key"
   | "ai_key_unreadable"
   | "ai_not_configured"
   | "no_account"
@@ -153,7 +154,8 @@ export function refusalText(e: unknown): string | null {
  * answered, never its data or a key. A brand with an address for text alerts
  * gets one more row, kind "alert": the address was tried (no text is sent),
  * and `error` says why when it is not good. It is not a source the AI reads
- * (sourceProbe in aiMetrics.ts keeps the two apart).
+ * (sourceProbe in aiMetrics.ts keeps the two apart). Asked with keys, each
+ * saved Claude key gets a row too, kind "key" or "backup_key".
  */
 export interface SourceCheck {
   kind: string;
@@ -294,8 +296,8 @@ export const aiResponder = {
   test: (clientId: string, body: TestBody) => api.post<TestResult>(`/clients/${clientId}/dm/ai/test`, body),
   /** Runs the whole test set on the brand's key. 409 while a run is going. */
   runTests: (clientId: string) => api.post<TestRun>(`/clients/${clientId}/dm/ai/tests/run`, {}),
-  /** Reads every live source now, the same read Deploy makes before it turns anything on. */
-  checkSources: (clientId: string) => api.post<{ results: SourceCheck[] }>(`/clients/${clientId}/dm/ai/brand/check`),
+  /** Reads every live source now, the same read Deploy makes before it turns anything on. keys: tries the saved Claude keys too, a paid call each, so only when a person asks. */
+  checkSources: (clientId: string, keys = false) => api.post<{ results: SourceCheck[] }>(`/clients/${clientId}/dm/ai/brand/check`, keys ? { keys } : undefined),
   /** The only way an Instagram account is switched on. Refused with a DeployReason (see refusalOf). It also tries the address for text alerts, so it can take some seconds. */
   deploy: (clientId: string, body: DeployBody) => api.post<{ ok: true; accounts: ResponderAccount[] }>(`/clients/${clientId}/dm/ai/deploy`, body),
   sent: (clientId: string, q: SentQuery = {}) => api.get<SentPage>(`/clients/${clientId}/dm/ai/sent${queryOf(q)}`),

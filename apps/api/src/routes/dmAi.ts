@@ -56,7 +56,7 @@ import {
   type DmMetricRange,
   type DmStage,
 } from "@toreroflow/core";
-import { decryptSecret, dmAiWriter, encryptSecret, enqueue, forgetLesson, getPrisma, KB_NEVER_HOSTS, Prisma, type DmAiDraft } from "@toreroflow/db";
+import { backupKeyName, decryptSecret, dmAiWriter, encryptSecret, enqueue, forgetLesson, getPrisma, KB_NEVER_HOSTS, Prisma, withBackupKey, type DmAiDraft } from "@toreroflow/db";
 import { actingUserId } from "../auth/actingUser";
 import { dmWriteGuard } from "../dm/guard";
 import { publicHost, readableLink } from "../dm/knowledgeLink";
@@ -284,6 +284,8 @@ const rateSchema = z
 const toggleSchema = z.object({ off: z.boolean().optional(), resume: z.literal(true).optional() }).strict();
 const bookSchema = z.object({ book: z.boolean() }).strict();
 const killSchema = z.object({ stopped: z.boolean() }).strict();
+/** keys: try the saved Claude keys too. Only a person's press asks for it: each try is a paid call. */
+const checkSchema = z.object({ keys: z.boolean().optional() }).strict();
 /** lines: the chat before the test message, oldest first, for a question about the same chat. */
 const testSchema = z
   .object({
@@ -314,6 +316,9 @@ let writer = dmAiWriter(Anthropic, env);
 export const setTestWriter = (w: typeof writer): void => {
   writer = w;
 };
+/** One tiny message on a key. Any answer means the key works and has credit; an error is read like a reply's (modelError). */
+const tryKey = (apiKey: string) =>
+  new Anthropic({ apiKey, timeout: 20_000, maxRetries: 1 }).messages.create({ model: env.DM_AI_MODEL, max_tokens: 16, messages: [{ role: "user", content: "Say ok" }] });
 
 export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
   const prisma = getPrisma();
@@ -326,7 +331,8 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
     return at ? new Date(at) : null;
   };
 
-  const brandRow = (clientId: string) => prisma.dmAiBrand.findUnique({ where: { clientId } });
+  /** The brand's row, its backup Claude key included. */
+  const brandRow = async (agencyId: string, clientId: string) => withBackupKey(prisma, agencyId, clientId, await prisma.dmAiBrand.findUnique({ where: { clientId } }));
   /** Main array length of a source's JSON: the cars, the posts, the codes. */
   const countOf = (d: unknown): number | null =>
     Array.isArray(d) ? d.length : d && typeof d === "object" ? ((Object.values(d).find(Array.isArray) as unknown[] | undefined)?.length ?? null) : null;
@@ -453,7 +459,7 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
       }),
       prisma.dmThread.findMany({ where: { ...scope, aiOff: true }, include: threadInclude, take: 200 }),
       killedAt(request.user.agencyId),
-      brandRow(client.id),
+      brandRow(request.user.agencyId, client.id),
       // The last 24 hours, the same window as the daily cap: what went out on its own.
       prisma.dmAiDraft.findMany({
         where: { dmAccount: { clientId: client.id }, status: "sent", sentHow: "auto", sentAt: { gt: dayAgo } },
@@ -518,7 +524,7 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
         tests,
         knowledge,
       },
-      configured: !!env.ANTHROPIC_API_KEY || brand.hasAnthropicKey,
+      configured: !!env.ANTHROPIC_API_KEY || brand.hasAnthropicKey || brand.hasBackupKey,
       brand,
       killedAt: killed?.toISOString() ?? null,
       timezone: env.BUSINESS_TIMEZONE,
@@ -570,12 +576,12 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
     return out;
   });
 
-  /** The brand's live sources, contact email, disclosure and Claude key. Keys are encrypted and never sent back. */
+  /** The brand's live sources, contact email, disclosure and Claude keys. Keys are encrypted and never sent back. */
   app.put<{ Params: { id: string } }>("/clients/:id/dm/ai/brand", async (request, reply) => {
     const patch = dmAiBrandPatchSchema.parse(request.body ?? {});
     const client = await ownedClient(request.params.id, request.user.agencyId);
     if (!client) return reply.status(404).send({ error: "client not found" });
-    const { sources, sourceKey, anthropicKey, ...rest } = patch;
+    const { sources, sourceKey, anthropicKey, backupKey, ...rest } = patch;
     if ((sources?.filter((s) => s.kind === "alert").length ?? 0) > 1) {
       return reply.status(400).send({ error: "A brand has one address for text alerts. Keep one alert source.", reason: "one_alert" });
     }
@@ -591,8 +597,13 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
         return reply.status(400).send({ error: "That site is private. The AI reads only its fleet feed, its knowledge feeds and the address for text alerts.", reason: "private_path" });
       }
     }
-    const before = await brandRow(client.id);
+    const before = await brandRow(request.user.agencyId, client.id);
     const had = dmAiBrandOf(before, decryptSecret);
+    // Read as they will be after this save, so it holds whichever of the two is new. No key of its own: the server's writes first.
+    const writesFirst = (anthropicKey === undefined ? had.anthropicKey : anthropicKey) ?? env.ANTHROPIC_API_KEY;
+    if ((anthropicKey || backupKey) && writesFirst === (backupKey === undefined ? had.backupKey : backupKey)) {
+      return reply.status(400).send({ error: "The backup key is the same key as the first one, so it would stop with it. Use a key from another Claude Console account.", reason: "same_key" });
+    }
     // What an account answers with on its own cannot be taken away under it. Without the key the replies would
     // move to the server's key, with no limit of its own. Without the address for text alerts a handoff would
     // text nobody. Deploy checked both, so both stay until the account is off.
@@ -608,7 +619,7 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
     // A web page source never gets the key, so its site is not one of them.
     const origin = (u: string) => new URL(u).origin;
     const known = new Set(had.sources.filter((s) => s.kind !== "page").map((s) => origin(s.url)));
-    const newSite = !!sources && !!before?.sourceKeyEnc && sourceKey === undefined && sources.some((s) => s.kind !== "page" && !known.has(origin(s.url)));
+    const newSite = !!sources && !!before.sourceKeyEnc && sourceKey === undefined && sources.some((s) => s.kind !== "page" && !known.has(origin(s.url)));
     const data = {
       ...rest,
       ...(sources ? { sources: sources as unknown as Prisma.InputJsonValue } : {}),
@@ -616,19 +627,30 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
       anthropicKeyEnc: enc(anthropicKey),
       updatedById: await actingUserId(request),
     };
-    const row = await prisma.dmAiBrand.upsert({ where: { clientId: client.id }, create: { clientId: client.id, ...data }, update: data });
-    return { brand: dmAiBrandViewOf(row, decryptSecret) };
+    const writes: Prisma.PrismaPromise<unknown>[] = [prisma.dmAiBrand.upsert({ where: { clientId: client.id }, create: { clientId: client.id, ...data }, update: data })];
+    const backup = { agencyId: request.user.agencyId, key: backupKeyName(client.id) };
+    if (backupKey) {
+      const value = { enc: encryptSecret(backupKey) };
+      writes.push(prisma.appSetting.upsert({ where: { agencyId_key: backup }, create: { ...backup, value }, update: { value } }));
+    } else if (backupKey === null) writes.push(prisma.appSetting.deleteMany({ where: backup }));
+    // Both or neither: a key that moves from one place to the other is never lost in between.
+    await prisma.$transaction(writes);
+    return { brand: dmAiBrandViewOf(await brandRow(request.user.agencyId, client.id), decryptSecret) };
   });
 
   /**
    * Check sources: every source read now, fresh. Only whether it worked and
    * how many rows, never the data or a key. The address for text alerts is
    * tried too (tryAlert, no text is sent): its row says why when it is not good.
+   * With { keys: true } each saved Claude key gets one tiny message and a row
+   * of its own. The setup screen calls this on its own and never asks for that.
    */
   app.post<{ Params: { id: string } }>("/clients/:id/dm/ai/brand/check", async (request, reply) => {
+    const { keys } = checkSchema.parse(request.body ?? {});
     const client = await ownedClient(request.params.id, request.user.agencyId);
     if (!client) return reply.status(404).send({ error: "client not found" });
-    const brand = dmAiBrandOf(await brandRow(client.id), decryptSecret);
+    const saved = await brandRow(request.user.agencyId, client.id);
+    const brand = dmAiBrandOf(saved, decryptSecret);
     const k = await fetchDmKnowledge(client.id, brand, { fresh: true, fetchImpl: sourceFetch });
     const results: Array<{ kind: string; label: string; url: string; ok: boolean; error: string | null; count: number | null }> = k.results.map((r) => ({
       kind: r.kind,
@@ -643,6 +665,20 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
       const ig = (await dmSocialAccounts(client.id, INBOX_PLATFORMS)).find((s) => s.platform === "instagram");
       const error = await tryAlert(brand, ig && alertAccount(ig), request.log);
       results.push({ kind: "alert", label: DM_AI_SOURCE_INFO.alert.label, url: alert.url, ok: !error, error, count: null });
+    }
+    if (keys) {
+      const rows = [
+        { kind: "key", label: "Claude API key", enc: saved.anthropicKeyEnc, key: brand.anthropicKey },
+        { kind: "backup_key", label: "Backup Claude API key", enc: saved.backupKeyEnc, key: brand.backupKey },
+      ].filter((k) => k.enc);
+      results.push(
+        ...(await Promise.all(
+          rows.map(async ({ kind, label, key }) => {
+            const error = key ? await tryKey(key).then(() => null, (e: unknown) => modelError(e, request.log).text) : KEY_UNREADABLE.error;
+            return { kind, label, url: "", ok: !error, error, count: null };
+          }),
+        )),
+      );
     }
     return { results };
   });
@@ -741,11 +777,11 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
     if (!client) return reply.status(404).send({ error: "client not found" });
     const s = (await dmSocialAccounts(client.id, INBOX_PLATFORMS)).find((x) => x.id === body.accountId);
     if (!s) return reply.status(404).send({ error: "account not found" });
-    const saved = await brandRow(client.id);
+    const saved = await brandRow(request.user.agencyId, client.id);
     const brand = dmAiBrandOf(saved, decryptSecret);
     // A saved Claude key that cannot be read: say so, never the server's key in its place.
-    if (saved?.anthropicKeyEnc && !brand.anthropicKey) return reply.status(503).send(KEY_UNREADABLE);
-    if (!env.ANTHROPIC_API_KEY && !brand.anthropicKey) return reply.status(503).send({ error: "The server has no ANTHROPIC_API_KEY, so the AI cannot write.", reason: "ai_not_configured" });
+    if (saved.anthropicKeyEnc && !brand.anthropicKey) return reply.status(503).send(KEY_UNREADABLE);
+    if (!env.ANTHROPIC_API_KEY && !brand.anthropicKey && !brand.backupKey) return reply.status(503).send({ error: "The server has no ANTHROPIC_API_KEY, so the AI cannot write.", reason: "ai_not_configured" });
     const row = s.dmAccount ? await prisma.dmAiSettings.findUnique({ where: { dmAccountId: s.dmAccount.id } }) : null;
     const settings = dmAiSettingsOf(row as unknown as Record<string, unknown> | null);
     const name = await prisma.client.findUnique({ where: { id: client.id }, select: { name: true } });
@@ -818,7 +854,8 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
     if (!t) return reply.status(404).send({ error: "thread not found" });
     // Also for an account the AI is off for, or one not connected through Instagram yet (DESIGN 4.6): a person
     // asked, the draft waits for that person, and nothing here turns the AI on or sends.
-    if (!env.ANTHROPIC_API_KEY && !dmAiBrandOf(await brandRow(request.params.id), decryptSecret).anthropicKey) {
+    const brand = dmAiBrandOf(await brandRow(request.user.agencyId, request.params.id), decryptSecret);
+    if (!env.ANTHROPIC_API_KEY && !brand.anthropicKey && !brand.backupKey) {
       return reply.status(503).send({ error: "The server has no ANTHROPIC_API_KEY, so the AI cannot write.", reason: "ai_not_configured" });
     }
     await knowledgeQueue.enqueue("dm", { kind: "ai-draft", threadId: t.id, by: await actingUserId(request) });
@@ -856,10 +893,10 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
     if (chosen.length !== new Set(body.accountIds).size) return reply.status(404).send({ error: "account not found" });
     const refuse = (reason: string, error: string) => reply.status(400).send({ error, reason });
 
-    const saved = await brandRow(client.id);
+    const saved = await brandRow(request.user.agencyId, client.id);
     const brand = dmAiBrandOf(saved, decryptSecret);
     if (!brand.anthropicKey) {
-      return refuse("needs_key", saved?.anthropicKeyEnc ? "The saved Claude key could not be read. Save it again, then deploy." : "Save the brand's Claude key first. The AI writes with it.");
+      return refuse("needs_key", saved.anthropicKeyEnc ? "The saved Claude key could not be read. Save it again, then deploy." : "Save the brand's Claude key first. The AI writes with it.");
     }
     const live = brand.sources.filter((s) => s.kind !== "alert");
     if (!live.length) return refuse("needs_source_key", "Add the website's live sources first. The AI reads prices and open dates from them.");
@@ -928,9 +965,9 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
   app.post<{ Params: { id: string } }>("/clients/:id/dm/ai/tests/run", async (request, reply) => {
     const client = await ownedClient(request.params.id, request.user.agencyId);
     if (!client) return reply.status(404).send({ error: "client not found" });
-    const saved = await brandRow(client.id);
+    const saved = await brandRow(request.user.agencyId, client.id);
     const brand = dmAiBrandOf(saved, decryptSecret);
-    if (saved?.anthropicKeyEnc && !brand.anthropicKey) return reply.status(503).send(KEY_UNREADABLE);
+    if (saved.anthropicKeyEnc && !brand.anthropicKey) return reply.status(503).send(KEY_UNREADABLE);
     if (!brand.anthropicKey) return reply.status(400).send({ error: "Save the brand's Claude key first. The test messages run on it.", reason: "needs_key" });
     const ig = (await dmSocialAccounts(client.id, INBOX_PLATFORMS)).filter((s) => s.platform === "instagram");
     if (!ig.length) return reply.status(400).send({ error: "Connect an Instagram account first. The test messages are written in each account's own voice.", reason: "no_account" });

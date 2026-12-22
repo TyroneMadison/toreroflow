@@ -28,7 +28,8 @@ const { default: jwt } = await import("@fastify/jwt");
 const { default: multipart } = await import("@fastify/multipart");
 const { existsSync, mkdtempSync, readdirSync, readFileSync } = await import("node:fs");
 const { tmpdir } = await import("node:os");
-const { decryptSecret, getPrisma } = await import("@toreroflow/db");
+const { default: Anthropic } = await import("@anthropic-ai/sdk");
+const { decryptSecret, dmAiWriter, getPrisma } = await import("@toreroflow/db");
 const { clearDmKnowledgeCache, DM_AI_DEFAULTS, DM_AI_ERROR_TEXT, DM_AI_TEST_NEVER, DM_AI_TESTS, gradeDmAiTest, isPublicIp } = await import("@toreroflow/core");
 const { env } = await import("../env");
 const { dmAiRoutes, setTestWriter, knowledgeQueue, KB_SCOPE, alertHeld, dmAiTestWhy } = await import("../routes/dmAi");
@@ -171,9 +172,10 @@ fake("dmThread", {
 });
 fake("dmContact", { groupBy: async () => [{ stage: "engaged", _count: { _all: 4 } }], findMany: async () => [], count: async () => 12 });
 fake("appSetting", {
-  findUnique: async ({ where }: Row) => appSettings.get(where.agencyId_key.key) ?? null,
+  // A row belongs to its agency: read under another one it is not there.
+  findUnique: async ({ where: { agencyId_key: id } }: Row) => (appSettings.get(id.key)?.agencyId === id.agencyId ? appSettings.get(id.key) : null),
   upsert: async ({ create }: Row) => (appSettings.set(create.key, create), create),
-  deleteMany: async ({ where }: Row) => ({ count: Number(appSettings.delete(where.key)) }),
+  deleteMany: async ({ where }: Row) => ({ count: Number(appSettings.get(where.key)?.agencyId === where.agencyId && appSettings.delete(where.key)) }),
 });
 // The knowledge rows. A page read through a whole-site link goes with its site, as the database's cascade does.
 const kbOut = (r: Row) => ({ ...r, _count: { pages: kb.filter((p) => p.parentId === r.id).length } });
@@ -202,6 +204,9 @@ fake("knowledgeFile", {
     return { count: gone.length };
   },
 });
+/** How many writes each transaction held. */
+const together: number[] = [];
+fake("$transaction", async (writes: Promise<unknown>[]) => (together.push(writes.length), Promise.all(writes)));
 fake("dmAiBrand", {
   findUnique: async ({ where }: Row) => (brandRow && brandRow.clientId === where.clientId ? brandRow : null),
   // Like Prisma: a field left undefined is not written.
@@ -486,6 +491,9 @@ const fetched: Array<{ url: string; auth: string | null }> = [];
 const alertTries: Array<{ url: string; method: string; auth: string | null; type: string | null; redirect: string | undefined; body: Row }> = [];
 const dryRunOk = () => new Response(JSON.stringify({ ok: true, dryRun: true }), { status: 200, headers: { "content-type": "application/json" } });
 let alertAnswer: () => Response = dryRunOk;
+// Claude itself, behind the real SDK: the calls on a key, and the error a key answers with.
+const claudeCalls: Array<{ key: string | null; body: Row }> = [];
+let claudeErrors: Record<string, [number, string, string]> = {};
 globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
   const url = String(input);
   if (url.includes("/api/bot/alerts/handoff")) {
@@ -493,13 +501,20 @@ globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
     alertTries.push({ url, method: init?.method ?? "GET", auth: h.get("authorization"), type: h.get("content-type"), redirect: init?.redirect, body: JSON.parse(String(init?.body ?? "{}")) });
     return alertAnswer();
   }
+  if (url.endsWith("/v1/messages")) {
+    const key = new Headers(init?.headers).get("x-api-key");
+    claudeCalls.push({ key, body: JSON.parse(String(init?.body)) });
+    const [status, type, message] = claudeErrors[key ?? ""] ?? [200, "", ""];
+    const body = status === 200 ? { id: "msg_1", type: "message", role: "assistant", content: [], stop_reason: "max_tokens", usage: { input_tokens: 9, output_tokens: 16 } } : { type: "error", error: { type, message }, request_id: "req_011CSECRETID" };
+    return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  }
   fetched.push({ url, auth: new Headers(init?.headers).get("authorization") });
   if (url === FLEET) return new Response(JSON.stringify({ url: "https://dudrents.com/fleet", days: 30, cars: [{ slug: "urus", name: "Urus", dailyRate: 899, status: { label: "Available now" }, openDates: [], bookingUrl: "https://dudrents.com/fleet/urus" }, {}, {}] }), { status: 200, headers: { "content-type": "application/json" } });
   if (url === PROMOS) return new Response("boom", { status: 500 });
   throw new Error(`unexpected fetch ${url}`);
 }) as typeof fetch;
 res = await call("GET", "/clients/c1/dm/ai", OWNER);
-assert.deepEqual(res.json().brand, { sources: [], sourceHeader: "Authorization", hasSourceKey: false, sourceKeyLast4: null, contactEmail: null, disclose: true, discloseText: "", hasAnthropicKey: false, anthropicKeyLast4: null, updatedAt: null }, "no row: the defaults");
+assert.deepEqual(res.json().brand, { sources: [], sourceHeader: "Authorization", hasSourceKey: false, sourceKeyLast4: null, contactEmail: null, disclose: true, discloseText: "", hasAnthropicKey: false, anthropicKeyLast4: null, hasBackupKey: false, backupKeyLast4: null, updatedAt: null }, "no row: the defaults");
 assert.equal(res.json().configured, true);
 res = await call("PUT", "/clients/c1/dm/ai/brand", OWNER, {
   sources: [{ kind: "fleet", url: FLEET }, { kind: "promos", url: PROMOS }],
@@ -592,6 +607,74 @@ assert.equal(fetched.at(-1)!.auth, `Bearer ${SOURCE_KEY}`);
 const before = fetched.length;
 await call("POST", "/clients/c1/dm/ai/brand/check", OWNER);
 assert.equal(fetched.length, before + 2, "Check sources always reads fresh");
+// 8b. The backup Claude key: a setting of its own, encrypted, never sent back, and never the same key as the first one.
+const BACKUP_KEY = "sk-ant-backup-SECRET-abcdefghijk9876";
+const BACKUP_ROW = "dm_ai_backup_key:c1";
+const putBrand = (body: Row) => call("PUT", "/clients/c1/dm/ai/brand", OWNER, body);
+const backupBlob = (): string | undefined => appSettings.get(BACKUP_ROW)?.value.enc;
+const keysNow = () => [decryptSecret(brandRow!.anthropicKeyEnc), backupBlob() ? decryptSecret(backupBlob()!) : null];
+res = await putBrand({ backupKey: BACKUP_KEY });
+assert.deepEqual([res.statusCode, res.json().brand.hasBackupKey, res.json().brand.backupKeyLast4, res.json().brand.anthropicKeyLast4], [200, true, "9876", "mnop"]);
+assert.ok(backupBlob()!.startsWith("v1."), "stored encrypted");
+assert.deepEqual(keysNow(), [CLAUDE_KEY, BACKUP_KEY]);
+for (const body of [res.body, (await call("GET", "/clients/c1/dm/ai", VIEWER)).body]) assert.ok(body.includes('"hasBackupKey":true') && !body.includes(BACKUP_KEY) && !body.includes(backupBlob()!), "never the key or its ciphertext");
+await putBrand({ contactEmail: "team@sample.test" });
+assert.deepEqual(keysNow(), [CLAUDE_KEY, BACKUP_KEY], "a key left out is kept");
+assert.equal((await putBrand({ backupKey: "not-a-claude-key" })).statusCode, 400);
+for (const body of [{ backupKey: CLAUDE_KEY }, { anthropicKey: BACKUP_KEY }, { anthropicKey: `${CLAUDE_KEY}2`, backupKey: `${CLAUDE_KEY}2` }]) {
+  res = await putBrand(body);
+  assert.deepEqual([res.statusCode, res.json().reason], [400, "same_key"], "the same key twice, whichever of the two is new");
+  assert.ok(!res.body.includes("sk-ant-"));
+}
+assert.deepEqual(keysNow(), [CLAUDE_KEY, BACKUP_KEY], "and nothing was saved");
+// A brand with no key of its own writes on the server's, so that one is no backup either. With its own key it is.
+const AGENCY_KEY = "sk-ant-agency-SECRET-abcdefghijk5432";
+Object.assign(env, { ANTHROPIC_API_KEY: AGENCY_KEY });
+assert.equal((await putBrand({ backupKey: AGENCY_KEY })).statusCode, 200);
+await putBrand({ anthropicKey: null, backupKey: null });
+assert.equal((await putBrand({ backupKey: AGENCY_KEY })).json().reason, "same_key");
+Object.assign(env, { ANTHROPIC_API_KEY: "" });
+await putBrand({ anthropicKey: CLAUDE_KEY, backupKey: BACKUP_KEY });
+together.length = 0;
+assert.equal((await putBrand({ anthropicKey: BACKUP_KEY, backupKey: CLAUDE_KEY })).statusCode, 200, "the two may change places");
+assert.deepEqual([keysNow(), together], [[BACKUP_KEY, CLAUDE_KEY], [2]], "in one transaction: no half save can lose a key");
+assert.equal((await putBrand({ anthropicKey: CLAUDE_KEY, backupKey: BACKUP_KEY })).statusCode, 200);
+// The setup screen's check (no body) never asks Claude and has no row for a key, whatever is saved.
+for (const body of [undefined, {}, { keys: false }]) {
+  res = await call("POST", "/clients/c1/dm/ai/brand/check", OWNER, body);
+  assert.deepEqual([res.json().results.map((r: Row) => r.kind), claudeCalls.length], [["fleet", "promos"], 0]);
+}
+assert.equal((await call("POST", "/clients/c1/dm/ai/brand/check", OWNER, { keys: "yes" })).statusCode, 400);
+// With keys: one tiny message on each saved key, and a row that says which one works.
+const keyRows = async (): Promise<Row[]> => {
+  claudeCalls.length = 0;
+  res = await call("POST", "/clients/c1/dm/ai/brand/check", OWNER, { keys: true });
+  assert.equal(res.statusCode, 200);
+  assert.ok(!/sk-ant-|req_011|v1\./.test(res.body), "no key, no words of Claude's");
+  return res.json().results.filter((r: Row) => /key/.test(r.kind));
+};
+const works = { url: "", ok: true, error: null, count: null };
+assert.deepEqual(await keyRows(), [{ kind: "key", label: "Claude API key", ...works }, { kind: "backup_key", label: "Backup Claude API key", ...works }]);
+assert.deepEqual(claudeCalls.map((c) => [c.key, c.body.model, c.body.max_tokens]), [[CLAUDE_KEY, env.DM_AI_MODEL, 16], [BACKUP_KEY, env.DM_AI_MODEL, 16]]);
+claudeErrors = { [CLAUDE_KEY]: [400, "invalid_request_error", "Your credit balance is too low to access the API"], [BACKUP_KEY]: [401, "authentication_error", `invalid x-api-key ${BACKUP_KEY}`] };
+assert.deepEqual((await keyRows()).map((r) => [r.kind, r.ok, r.error]), [["key", false, DM_AI_ERROR_TEXT.billing], ["backup_key", false, DM_AI_ERROR_TEXT.key]]);
+claudeErrors = {};
+// Try a test message runs on the backup too when the first key is out.
+setTestWriter(async (prompt, apiKey) => {
+  if (apiKey === CLAUDE_KEY) throw sdkError(400, "invalid_request_error", "Your credit balance is too low to access the API");
+  return model(prompt, apiKey);
+});
+written = [];
+res = await call("POST", "/clients/c1/dm/ai/test", OWNER, { accountId: "sa-ig", text: "Are you open on Sundays?" });
+setTestWriter(model);
+assert.deepEqual([res.statusCode, written.length], [200, 1]);
+// One that is saved but cannot be read says so, with no call. Removing it is always allowed.
+appSettings.get(BACKUP_ROW)!.value.enc = "not-a-key-blob";
+assert.deepEqual((await keyRows()).map((r) => r.ok), [true, false]);
+assert.deepEqual(claudeCalls.map((c) => c.key), [CLAUDE_KEY]);
+res = await putBrand({ backupKey: null });
+assert.deepEqual([res.statusCode, res.json().brand.hasBackupKey, appSettings.has(BACKUP_ROW)], [200, false, false]);
+assert.deepEqual((await keyRows()).map((r) => r.kind), ["key"]);
 // Try a test message: an opt-out stops it before the model.
 written = [];
 res = await call("POST", "/clients/c1/dm/ai/test", OWNER, { accountId: "sa-ig", text: "STOP" });
@@ -633,6 +716,17 @@ assert.equal((await call("GET", "/clients/c1/dm/ai", OWNER)).json().configured, 
 assert.equal((await call("POST", "/clients/c1/dm/ai/test", OWNER, { accountId: "sa-ig", text: "hi" })).json().reason, "ai_not_configured");
 settings.find((s) => s.dmAccountId === "dm-ig")!.enabled = true;
 assert.equal((await call("POST", "/clients/c1/dm/threads/t1/ai-draft", OWNER)).statusCode, 503);
+// Only a backup key: it writes, through the real writer, which has no first key to try.
+await putBrand({ backupKey: BACKUP_KEY });
+assert.equal((await call("GET", "/clients/c1/dm/ai", OWNER)).json().configured, true);
+setTestWriter(dmAiWriter(Anthropic, env));
+claudeCalls.length = 0;
+assert.equal((await call("POST", "/clients/c1/dm/ai/test", OWNER, { accountId: "sa-ig", text: "What are your hours?" })).statusCode, 200);
+assert.deepEqual(claudeCalls.map((c) => c.key), [BACKUP_KEY]);
+setTestWriter(model);
+assert.equal((await call("POST", "/clients/c1/dm/threads/t1/ai-draft", OWNER)).statusCode, 202);
+queued.pop();
+await putBrand({ backupKey: null });
 Object.assign(env, { ANTHROPIC_API_KEY: "sk-check" });
 clearDmKnowledgeCache();
 
@@ -646,6 +740,9 @@ igRow.mode = "autopilot";
 res = await call("PUT", "/clients/c1/dm/ai/brand", OWNER, { anthropicKey: null });
 assert.deepEqual([res.statusCode, res.json().reason], [400, "key_in_use"]);
 assert.equal(decryptSecret(savedBrand().anthropicKeyEnc), CLAUDE_KEY, "the key is still saved");
+// The backup key may go at any time, also under that account.
+await putBrand({ backupKey: BACKUP_KEY });
+assert.deepEqual([(await putBrand({ backupKey: null })).statusCode, appSettings.has(BACKUP_ROW)], [200, false]);
 res = await call("PUT", "/clients/c1/dm/ai/brand", OWNER, { sources: [{ kind: "fleet", url: FLEET }, { kind: "alert", url: ALERT }, { kind: "alert", url: `${ALERT}2` }] });
 assert.deepEqual([res.statusCode, res.json().reason], [400, "one_alert"]);
 // The address for text alerts is the same as the key: Deploy asked for it, so it stays while an account answers on its own.
@@ -1103,6 +1200,17 @@ assert.deepEqual([stoppedRun.stopped, stoppedRun.total, stoppedRun.passed < 4], 
 assert.equal(stoppedRun.results.filter((r: Row) => r.why === DM_AI_ERROR_TEXT.key).length, 23, "the case that hit it, and the 22 never asked");
 assert.equal(written.length, 3, "only the cases already on their way were written");
 assert.ok(plainWords(stoppedRun));
+// With a backup key saved, a first key that is out does not stop the run: every case is written on the backup.
+await putBrand({ backupKey: BACKUP_KEY });
+written = [];
+setTestWriter(async (prompt, apiKey) => {
+  if (apiKey === CLAUDE_KEY) throw sdkError(400, "invalid_request_error", "Your credit balance is too low to access the API");
+  return model(prompt, apiKey);
+});
+assert.equal((await call("POST", TESTS, OWNER, {})).json().stopped, null);
+setTestWriter(model);
+assert.deepEqual([written.length, new Set(written.map((w) => w.apiKey))], [26, new Set([BACKUP_KEY])]);
+await putBrand({ backupKey: null });
 
 // 13. Deploy: the one place an Instagram account is turned on, with every check made on the server.
 const DEPLOY = "/clients/c1/dm/ai/deploy";
@@ -1394,7 +1502,7 @@ assert.ok(kb.includes(study), "the Responder's row is still there");
 await ideasApp.close();
 
 // Whatever was logged along the way (a model error, the old website, every request): never a key.
-assert.ok(logs.length > 100 && !logs.some((l) => l.includes(SOURCE_KEY) || l.includes(CLAUDE_KEY) || l.includes("sk-check")), "no key in the server log");
+assert.ok(logs.length > 100 && !logs.some((l) => l.includes(SOURCE_KEY) || l.includes(CLAUDE_KEY) || l.includes(BACKUP_KEY) || l.includes(AGENCY_KEY) || l.includes("sk-check")), "no key in the server log");
 
 await app.close();
 console.log("ai.check: ok");

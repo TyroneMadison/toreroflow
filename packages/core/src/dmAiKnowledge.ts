@@ -27,6 +27,7 @@ import {
   type DmAiQuoteAsk,
   type DmAiSettings,
 } from "./dmAi";
+import { dmAiOnKeys, type DmAiErrorKind } from "./dmAiError";
 
 /**
  * AI replies, per brand: live read-only JSON sources (the brand's fleet,
@@ -86,6 +87,8 @@ export interface DmAiBrandSettings {
   disclose: boolean;
   discloseText: string;
   anthropicKey: string | null;
+  /** Takes over when the first key is refused, out of credit or at its limit (dmAiOnKeys). */
+  backupKey: string | null;
 }
 
 /** What the API sends the app: never a key, only whether one is saved and its last 4. */
@@ -99,6 +102,8 @@ export interface DmAiBrandView {
   discloseText: string;
   hasAnthropicKey: boolean;
   anthropicKeyLast4: string | null;
+  hasBackupKey: boolean;
+  backupKeyLast4: string | null;
   updatedAt: string | null;
 }
 
@@ -108,7 +113,7 @@ const noDashes = (s: string) => s.replace(DASHES, ", ").trim();
 const isSource = (x: unknown): x is DmAiSource =>
   !!x && (DM_AI_SOURCE_KINDS as readonly unknown[]).includes((x as DmAiSource).kind) && typeof (x as DmAiSource).url === "string" && /^https:\/\//i.test((x as DmAiSource).url);
 
-/** A DmAiBrand row (or none) as settings. A key that cannot be decrypted reads as no key. */
+/** A DmAiBrand row (or none) as settings, with the backup key when the row comes through db withBackupKey. A key that cannot be decrypted reads as no key. */
 export function dmAiBrandOf(row: Record<string, unknown> | null | undefined, decrypt: (s: string) => string): DmAiBrandSettings {
   const r = row ?? {};
   const key = (v: unknown) => {
@@ -130,6 +135,7 @@ export function dmAiBrandOf(row: Record<string, unknown> | null | undefined, dec
     disclose: r.disclose !== false,
     discloseText: typeof r.discloseText === "string" ? r.discloseText : "",
     anthropicKey: key(r.anthropicKeyEnc),
+    backupKey: key(r.backupKeyEnc),
   };
 }
 
@@ -145,9 +151,18 @@ export function dmAiBrandViewOf(row: Record<string, unknown> | null | undefined,
     discloseText: b.discloseText,
     hasAnthropicKey: !!b.anthropicKey,
     anthropicKeyLast4: b.anthropicKey?.slice(-4) ?? null,
+    hasBackupKey: !!b.backupKey,
+    backupKeyLast4: b.backupKey?.slice(-4) ?? null,
     updatedAt: row?.updatedAt instanceof Date ? row.updatedAt.toISOString() : null,
   };
 }
+
+const claudeKey = z
+  .string()
+  .trim()
+  .regex(/^sk-ant-[A-Za-z0-9_-]{20,300}$/, "a Claude API key starts with sk-ant-")
+  .nullable()
+  .optional();
 
 /** PUT /clients/:id/dm/ai/brand. Partial: only what changed. A key set to null is removed. */
 export const dmAiBrandPatchSchema = z
@@ -170,12 +185,8 @@ export const dmAiBrandPatchSchema = z
     contactEmail: z.string().trim().email().max(200).nullable().optional(),
     disclose: z.boolean().optional(),
     discloseText: z.string().max(300).transform(noDashes).optional(),
-    anthropicKey: z
-      .string()
-      .trim()
-      .regex(/^sk-ant-[A-Za-z0-9_-]{20,300}$/, "a Claude API key starts with sk-ant-")
-      .nullable()
-      .optional(),
+    anthropicKey: claudeKey,
+    backupKey: claudeKey,
   })
   .strict();
 export type DmAiBrandPatch = z.infer<typeof dmAiBrandPatchSchema>;
@@ -678,6 +689,8 @@ export interface DmAiTurnInput<W extends { text: string; refused: boolean }> {
   knowledge?: DmAiDoc[];
   /** One call of the model: pass dmAiRequest(model, prompt) to messages.create and return readDmAiResponse of the answer. */
   write: (prompt: DmAiPrompt, apiKey?: string) => Promise<W>;
+  /** The first Claude key failed, for this reason, and the backup key did the work. */
+  onBackup?: (kind: DmAiErrorKind) => void | Promise<void>;
   /** Whether the chat still needs the automated-assistant line. Asked only for a reply. */
   needsDisclosure: () => boolean | Promise<boolean>;
   /** False for a chat that is not a native Instagram chat: a no-reply label silences native chats only. Not said: silence. */
@@ -792,7 +805,7 @@ export async function dmAiTurn<W extends { text: string; refused: boolean }>(i: 
   });
   // A model that fails does not undo a handoff the code already decided: the error carries it to the caller.
   // Nothing is sent on that path, so "wants_person" (the owner is told the lead got the number) is carried as "other".
-  const written = await i.write(prompt, i.brand.anthropicKey ?? undefined).catch((e: unknown) => {
+  const written = await dmAiOnKeys(i.brand, (apiKey) => i.write(prompt, apiKey), i.onBackup).catch((e: unknown) => {
     throw force ? Object.assign(e instanceof Error ? e : new Error(String(e)), { forced: { ...force, code: force.code === "wants_person" ? "other" : force.code, urgent: mustTell || alwaysTold(force.code) } }) : e;
   });
   let decision = written.refused ? dmAiNoAnswer("The AI declined to answer this chat", i.stage) : readDmAiDecision(written.text, i.settings, links);

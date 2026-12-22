@@ -368,6 +368,11 @@ for (const t of ["Says so if someone asks whether it is a bot", "Needs you", "Re
 for (const t of ["Links it can send", "links: clean", "Most replies a day", "dailyCap: most", "export function AnswersDialog("]) if (!ai.includes(t)) throw new Error(`How it answers lost "${t}"`);
 // An Instagram account is turned on through the deploy route, which checks everything again. Messenger and TikTok are
 // switched by a plain save, as in the released app: switchPath picks the way, so no literal "enabled: true" is in the page.
+// The backup Claude key: its own field right under the first one, saved with the rest, and the check that tries the keys.
+if (!/"Claude API key for this brand",[^)]*\),?\s*\}?\s*\{field\(\s*"Backup Claude API key",\s*<KeyField [^>]*saved=\{brand\.hasBackupKey\}[^>]*v=\{backupKey\}/.test(ai)) throw new Error("the backup key's field is not right under the first Claude key's");
+for (const t of ["backupKey: keyPatch(backupKey)", 'backupKey: "Backup Claude API key"', "keys of one account share its credit", "checkSources(clientId, true)", "Check sources and keys", "brand.sources.length || brand.hasAnthropicKey || brand.hasBackupKey"]) {
+  if (!ai.includes(t)) throw new Error(`Live sources lost the backup key: "${t}"`);
+}
 if (/enabled:\s*true/.test(ai)) throw new Error("AiReplies sends enabled: true: the switch goes through switchPath, and Instagram through the deploy route");
 if (!ai.includes("aiResponder.deploy(")) throw new Error("the account switch must turn Instagram on through the deploy route");
 for (const t of ["switchPath(a, on)", 'path === "deploy"', 'path === "connect"', "{ enabled: on }", "startInstagramConnect(a.accountId", "note={switchNote(a)}", "const accounts = data?.accounts ?? [];"]) {
@@ -421,7 +426,7 @@ for (const t of ["/dm/ai/tests/run", "/dm/ai/deploy", "/dm/ai/sent", "/rate", "/
   if (!client.includes(t)) throw new Error(`the AI Responder client lost ${t}`);
 }
 // Every reason and field the final routes send that a screen reads is in the client's types.
-for (const t of ["use_deploy", "one_alert", "private_source", "private_path", "key_in_use", "alert_in_use", "not_removable", "removableWhy", "refused?:", "corrections?:", "stopped?:", "note?:"]) {
+for (const t of ["use_deploy", "one_alert", "private_source", "private_path", "key_in_use", "alert_in_use", "same_key", "backup_key", "not_removable", "removableWhy", "refused?:", "corrections?:", "stopped?:", "note?:"]) {
   if (!client.includes(t)) throw new Error(`the AI Responder client does not know ${t}`);
 }
 const inbox = read("src/components/inbox/Inbox.tsx");

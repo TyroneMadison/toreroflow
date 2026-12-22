@@ -1109,6 +1109,7 @@ const FIELD_NAMES: Record<string, string> = {
   contactEmail: "Contact email",
   discloseText: "Assistant line",
   anthropicKey: "Claude API key",
+  backupKey: "Backup Claude API key",
 };
 
 export function SourcesDialog({
@@ -1139,6 +1140,7 @@ export function SourcesDialog({
   const [disclose, setDisclose] = useState(brand.disclose);
   const [discloseText, setDiscloseText] = useState(brand.discloseText);
   const [claudeKey, setClaudeKey] = useState<string | null | undefined>(undefined);
+  const [backupKey, setBackupKey] = useState<string | null | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState(false);
   const [checks, setChecks] = useState<SourceCheck[] | null>(checked ?? null);
@@ -1157,6 +1159,7 @@ export function SourcesDialog({
       disclose,
       discloseText: discloseText.trim(),
       anthropicKey: keyPatch(claudeKey),
+      backupKey: keyPatch(backupKey),
     };
     const was: Record<string, unknown> = { sources: brand.sources, sourceHeader: brand.sourceHeader, contactEmail: brand.contactEmail, disclose: brand.disclose, discloseText: brand.discloseText };
     const patch = Object.fromEntries(Object.entries(next).filter(([k, v]) => v !== undefined && JSON.stringify(v) !== JSON.stringify(was[k])));
@@ -1184,9 +1187,9 @@ export function SourcesDialog({
   const check = async () => {
     setChecking(true);
     try {
-      setChecks((await aiResponder.checkSources(clientId)).results);
+      setChecks((await aiResponder.checkSources(clientId, true)).results);
     } catch (e) {
-      toast.fail("Could not check the sources", e);
+      toast.fail("Could not check the sources and keys", e);
     } finally {
       setChecking(false);
     }
@@ -1288,13 +1291,18 @@ export function SourcesDialog({
           <KeyField phone={phone} saved={brand.hasAnthropicKey} last4={brand.anthropicKeyLast4} v={claudeKey} set={setClaudeKey} viewer={viewer} label="Claude API key for this brand" placeholder="sk-ant-..." />,
           "Replies for this brand are written on this key. Empty uses the agency key.",
         )}
+        {field(
+          "Backup Claude API key",
+          <KeyField phone={phone} saved={brand.hasBackupKey} last4={brand.backupKeyLast4} v={backupKey} set={setBackupKey} viewer={viewer} label="Backup Claude API key" placeholder="sk-ant-..." />,
+          "Takes over by itself when the first key runs out of credit, and hands back once that one works again. Use a key from another Claude Console account: keys of one account share its credit.",
+        )}
         {!viewer && (
           <div className="wa-check">
-            <button type="button" className={phone ? "mb-btn" : "au-hbtn"} disabled={checking || !brand.sources.length} onClick={() => void check()} data-testid="ai.sources.check">
+            <button type="button" className={phone ? "mb-btn" : "au-hbtn"} disabled={checking || !(brand.sources.length || brand.hasAnthropicKey || brand.hasBackupKey)} onClick={() => void check()} data-testid="ai.sources.check">
               <I name="i-refresh" />
-              {checking ? "Checking..." : "Check sources"}
+              {checking ? "Checking..." : "Check sources and keys"}
             </button>
-            <span className="au-help">Reads the saved sources now and tries the address for text alerts. No text is sent. Save first to check new ones.</span>
+            <span className="au-help">Reads the saved sources now, tries the address for text alerts and asks Claude for one word on each saved key. No text is sent. Save first to check new ones.</span>
             {checks?.map((r, i) => (
               <p key={i} className={`wa-okline ${r.ok ? "ok" : "bad"}`}>
                 <I name={r.ok ? "i-check-circle" : "i-alert"} />
