@@ -119,6 +119,7 @@ fake("dmAiDraft", {
 fake("dmAutomationRun", { findFirst: async ({ where }: Row) => db.runs.find((r) => match(r, where)) ?? null });
 
 let conversations: Row = { data: [] };
+let refusedChat = "";
 let refreshAnswer: Row = { access_token: "IG-REFRESHED", expires_in: 5184000 };
 const urls: string[] = [];
 globalThis.fetch = (async (input: string | URL) => {
@@ -127,7 +128,14 @@ globalThis.fetch = (async (input: string | URL) => {
   const ok = (b: object, status = 200) => new Response(JSON.stringify(b), { status, headers: { "Content-Type": "application/json" } });
   if (url.includes("/999?fields=name,username,profile_pic")) return ok({ username: "jordan.sample", name: "Jordan", profile_pic: "https://scontent.cdninstagram.com/p.jpg" });
   if (/\/77[78]\?fields=name,username,profile_pic/.test(url)) return ok({ username: url.includes("/777?") ? "casey.sample" : "robin.sample", name: "Sample Person" });
-  if (url.includes("/me/conversations")) return ok(conversations);
+  // As Instagram does: only the fields asked for, and one chat when a person is named.
+  if (url.includes("/me/conversations")) {
+    const q = new URL(url).searchParams;
+    const who = q.get("user_id");
+    if (who && who === refusedChat) return ok({ error: { message: "An unknown error has occurred", code: 1 } }, 500);
+    const rows = conversations.data.filter((c: Row) => !who || c.participants.data.some((p: Row) => p.id === who));
+    return ok({ data: q.get("fields")!.includes("messages") ? rows : rows.map(({ messages: _, ...c }: Row) => c) });
+  }
   if (url.includes("refresh_access_token")) return ok(refreshAnswer, refreshAnswer.error ? 400 : 200);
   return ok({ error: { message: "not stubbed" } }, 500);
 }) as typeof fetch;
@@ -242,6 +250,29 @@ assert.ok(!db.messages.some((m) => m.externalId === "mid.g"), "group chats are l
 assert.equal(t.externalId, "conv-a", "the conversation id is learned");
 assert.equal(db.accounts[0]!.lastSyncAt.getTime(), T0 + 10 * 60_000);
 assert.ok(urls.filter((u) => u.includes("/me/conversations")).every((u) => !u.includes("IG-TOKEN")), "the token is never in a URL");
+const lists = () => urls.filter((u) => u.includes("/me/conversations") && !u.includes("user_id="));
+const chatsRead = () => urls.filter((u) => u.includes("/me/conversations") && u.includes("user_id=")).map((u) => new URL(u).searchParams.get("user_id"));
+assert.ok(lists().length && lists().every((u) => !u.includes("messages")), "the list asks for no messages: 25 chats with them is more than Instagram answers in time");
+
+// 7b. The next run reads only the chats that changed. One Instagram refuses does not hold back the others,
+// and the watermark waits for it, so the run after that picks it up.
+const chat = (cid: string, who: string, min: number, mid: string) => ({
+  id: cid,
+  updated_time: new Date(T0 + min * 60_000).toISOString(),
+  participants: { data: [{ id: ME }, { id: who }] },
+  messages: { data: [{ id: mid, created_time: new Date(T0 + min * 60_000).toISOString(), from: { id: who }, message: "Hi" }] },
+});
+conversations = { data: [chat("conv-b", "777", 30, "mid.b"), chat("conv-c", "778", 25, "mid.c"), chat("conv-old", "776", 1, "mid.old")] };
+refusedChat = "777";
+urls.length = 0;
+await assert.rejects(syncAccount(db.accounts[0] as never, new Date(T0 + 31 * 60_000)), /unknown error/);
+assert.deepEqual(chatsRead(), ["777", "778"], "a chat with nothing new is not read");
+assert.ok(db.messages.some((m) => m.externalId === "mid.c"), "the other chat's message is saved");
+assert.equal(db.accounts[0]!.lastSyncAt.getTime(), T0 + 10 * 60_000, "the watermark waits");
+refusedChat = "";
+assert.equal(await syncAccount(db.accounts[0] as never, new Date(T0 + 36 * 60_000)), 1, "the refused chat is picked up next time");
+assert.ok(db.messages.some((m) => m.externalId === "mid.b"));
+assert.equal(db.accounts[0]!.lastSyncAt.getTime(), T0 + 30 * 60_000);
 
 // 8. Token refresh: re-encrypted on success, revoked and raised on code 190.
 db.accounts[0]!.tokenExpiresAt = new Date(Date.now() + 10 * 86400_000);

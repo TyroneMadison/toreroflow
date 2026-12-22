@@ -1,8 +1,8 @@
 import { decryptSecret, encryptSecret, getPrisma, Prisma, publishDmEvent, pullZernioThreads, type DmAccount, type ZernioDmReader } from "@toreroflow/db";
 import { DM_WINDOW_MS, dmAiSettingsOf } from "@toreroflow/core";
 import {
-  igApiEvents,
   igConversations,
+  igLastMessage,
   igProfile,
   igRefreshToken,
   InstagramError,
@@ -334,6 +334,8 @@ const MAX_PAGES = 4;
  * message not already here. The first run reads the most recent page, so a
  * newly connected account opens on its recent conversations, not an empty
  * inbox. Group chats are left out: Instagram only lets them be read.
+ * A chat Instagram fails to give does not stop the others; the watermark then
+ * stays where it was, so the next run reads it again.
  */
 export async function syncAccount(account: DmAccount, now = new Date()): Promise<number> {
   const token = tokenOf(account);
@@ -342,6 +344,7 @@ export async function syncAccount(account: DmAccount, now = new Date()): Promise
   const watermark = account.lastSyncAt?.getTime() ?? 0;
   let newest = watermark;
   let added = 0;
+  let failed: unknown;
   let next: string | undefined;
   for (let page = 0; page < MAX_PAGES; page++) {
     const res = await igConversations(token, next);
@@ -356,12 +359,19 @@ export async function syncAccount(account: DmAccount, now = new Date()): Promise
       const others = (c.participants?.data ?? []).filter((p) => p.id !== me);
       if (others.length !== 1) continue;
       const other = others[0]!;
-      added += (await ingest(igApiEvents(me, other.id, c.messages?.data ?? [], now), { conversationId: c.id })).added;
+      try {
+        const { events } = await igLastMessage(token, me, other.id);
+        added += (await ingest(events, { conversationId: c.id })).added;
+      } catch (e) {
+        if (e instanceof InstagramError && e.tokenInvalid) throw e;
+        failed ??= e;
+      }
     }
     // First run: one page of recent history is the backfill; older is history.
     if (reachedOld || !res.next || !watermark) break;
     next = res.next;
   }
+  if (failed) throw failed;
   await prisma.dmAccount.update({
     where: { id: account.id },
     data: { lastSyncAt: new Date(newest || now.getTime()), error: null },
