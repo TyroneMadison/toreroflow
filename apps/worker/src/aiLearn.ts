@@ -1,6 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { DM_AI_MODEL, DM_AI_NAMES_RE, dmAiBrandOf, dmAiErrorKind, dmAiNumbers, pinKnowledge, readDmAiResponse, tidyStored } from "@toreroflow/core";
-import { decryptSecret, getPrisma, KB_SCOPE, learnKey, learnMark, Prisma, responderDocs } from "@toreroflow/db";
+import { DM_AI_MODEL, DM_AI_NAMES_RE, dmAiBrandOf, dmAiErrorKind, dmAiNumbers, dmAiOnKeys, pinKnowledge, readDmAiResponse, tidyStored } from "@toreroflow/core";
+import { decryptSecret, getPrisma, KB_SCOPE, learnKey, learnMark, Prisma, responderDocs, withBackupKey } from "@toreroflow/db";
 import { killedAt } from "./aiReplies";
 import { env } from "./env";
 
@@ -161,10 +161,10 @@ async function chatsOf(clientId: string, since: Date, until: Date): Promise<Chat
 async function learnBrand(clientId: string, now: Date): Promise<number> {
   const client = await prisma.client.findUnique({ where: { id: clientId }, select: { name: true, agencyId: true, dmAiBrand: true } });
   if (!client || (await killedAt(client.agencyId))) return 0;
-  const brand = dmAiBrandOf(client.dmAiBrand as unknown as Record<string, unknown> | null, decryptSecret);
+  const brand = dmAiBrandOf(await withBackupKey(prisma, client.agencyId, clientId, client.dmAiBrand), decryptSecret);
   // A saved key that cannot be read is said where the replies stop (aiReplies.ts). Never the agency's key in its place.
   if (client.dmAiBrand?.anthropicKeyEnc && !brand.anthropicKey) return 0;
-  const apiKey = brand.anthropicKey ?? env.ANTHROPIC_API_KEY;
+  const apiKey = brand.anthropicKey || env.ANTHROPIC_API_KEY || brand.backupKey;
   if (!apiKey) return 0;
 
   const { at } = await learnMark(prisma, client.agencyId, clientId);
@@ -191,7 +191,9 @@ async function learnBrand(clientId: string, now: Date): Promise<number> {
       prisma.knowledgeFile.findMany({ where: { clientId, scope: KB_SCOPE, kind: "correction", status: "review" }, select: { extractedText: true } }),
       learnMark(prisma, client.agencyId, clientId),
     ]);
-    const answer = await ask(
+    // The backup key takes over here too. That the first one stopped is said where the replies are written (aiReplies.ts).
+    const answer = await dmAiOnKeys(brand, (key = apiKey) =>
+      ask(
         {
           model: env.DM_AI_MODEL || DM_AI_MODEL,
           max_tokens: 8000,
@@ -205,7 +207,8 @@ async function learnBrand(clientId: string, now: Date): Promise<number> {
             },
           ],
         },
-        apiKey,
+        key,
+      ),
     ).catch((e: unknown) => {
       // A busy or refused key is tried again in the next pass. These chats being refused is not: it would be the same forever.
       if (dmAiErrorKind(e) !== "other") throw e;

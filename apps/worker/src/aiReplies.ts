@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import Anthropic from "@anthropic-ai/sdk";
-import { decryptSecret, dmAiWriter, getPrisma, Prisma, publishDmEvent, tiktokThreadState, type DmAccount, type DmAiDraft } from "@toreroflow/db";
+import { decryptSecret, dmAiWriter, getPrisma, Prisma, publishDmEvent, tiktokThreadState, withBackupKey, type DmAccount, type DmAiDraft } from "@toreroflow/db";
 import {
   DM_AI_CAP_KINDS,
   DM_AI_ERROR_TEXT,
@@ -65,7 +65,8 @@ import { transcribe } from "./transcribe";
  * the chat first gets one holding line) or ignore (nothing is sent). A chat it
  * cannot place is skipped, never handed off. A Claude call that fails is read
  * by its kind (core dmAiError): a key that is refused, out of budget or
- * unpaid stops the AI and the chat goes to Needs you, a busy Claude is tried
+ * unpaid hands the call to the brand's backup key, and with no backup that
+ * works it stops the AI and the chat goes to Needs you, a busy Claude is tried
  * again (3 tries, 10 minutes at most), anything else goes to a person at
  * once. Messenger and Instagram read
  * through Zernio are never written for unprompted and never sent by the AI: a person asks for a
@@ -191,11 +192,15 @@ async function isOwnAccount(t: ThreadRow): Promise<boolean> {
   return others.some((a) => handleKey(a.username) === handle);
 }
 
-/** True the first time in 24 hours for this key: an AppSetting row holds when, as the kill switch does. */
-async function firstToday(agencyId: string, key: string, now: Date): Promise<boolean> {
+/**
+ * True the first time in 24 hours for this key: an AppSetting row holds when, as the kill switch does.
+ * first: done before that row is written, so one that fails is done again the next time.
+ */
+async function firstToday(agencyId: string, key: string, now: Date, first?: () => Promise<void>): Promise<boolean> {
   const row = await prisma.appSetting.findUnique({ where: { agencyId_key: { agencyId, key } } });
   const at = (row?.value as { at?: string } | null)?.at;
   if (at && now.getTime() - Date.parse(at) < DAY) return false;
+  await first?.();
   const value = { at: now.toISOString() };
   await prisma.appSetting.upsert({ where: { agencyId_key: { agencyId, key } }, create: { agencyId, key, value }, update: { value } });
   return true;
@@ -337,19 +342,24 @@ async function chatOf(
   return { lines, lastIn: { id: last.id, text: last.message || null, at: lastAt } };
 }
 
-/** The Claude key that writes for this brand cannot be used: said once where the operator looks, a repeat counts up on the same row. Never the key. */
-async function keyAlert(t: ThreadRow, why: string): Promise<void> {
+/**
+ * The Claude key that writes for this brand cannot be used: said once where the operator looks, a repeat counts up on
+ * the same row. backup: the first key only, and the backup key writes. Never the key.
+ */
+async function keyAlert(t: ThreadRow, why: string, backup = false): Promise<void> {
   const { clientId, client } = t.dmAccount;
-  const key = `dm_ai_key:${clientId}`;
+  const key = `${backup ? "dm_ai_backup" : "dm_ai_key"}:${clientId}`;
   await prisma.systemAlert.upsert({
     where: { agencyId_key: { agencyId: client.agencyId, key } },
     create: {
       agencyId: client.agencyId,
       key,
       kind: "dm_ai_key",
-      severity: "error",
+      severity: backup ? "warning" : "error",
       clientId,
-      message: `The Claude key that writes AI replies for ${client.name} cannot be used, so no reply is written. Check the key in AI Replies.`,
+      message: backup
+        ? `The first Claude key for the AI replies of ${client.name} stopped working. Replies run on the backup key until it works again.`
+        : `The Claude key that writes AI replies for ${client.name} cannot be used, so no reply is written. Check the key in AI Replies.`,
       detail: why.slice(0, 500),
     },
     update: { detail: why.slice(0, 500), lastSeenAt: new Date(), count: { increment: 1 }, dismissedAt: null },
@@ -609,10 +619,11 @@ const KEY_LOST = "The brand's saved Claude key could not be read. Save it again 
 
 /** What a reply and a follow-up give core dmAiTurn alike: the brand, the chat, what is known, the stored knowledge and the writer. */
 async function turnOf(t: ThreadRow, settings: DmAiSettings, lines: DmAiLine[], now: Date) {
-  const brandRow = t.dmAccount.client.dmAiBrand;
-  const brand = dmAiBrandOf(brandRow as unknown as Record<string, unknown> | null, decryptSecret);
+  const { clientId, client } = t.dmAccount;
+  const brandRow = await withBackupKey(prisma, client.agencyId, clientId, client.dmAiBrand);
+  const brand = dmAiBrandOf(brandRow, decryptSecret);
   // A Claude key that is saved but cannot be read: never the agency's key in its place, or the brand's spend moves there in silence.
-  const keyLost = !!brandRow?.anthropicKeyEnc && !brand.anthropicKey;
+  const keyLost = !!brandRow.anthropicKeyEnc && !brand.anthropicKey;
   const known = (t.aiFacts && typeof t.aiFacts === "object" && !Array.isArray(t.aiFacts) ? t.aiFacts : {}) as Partial<DmAiFacts>;
   const input: Omit<DmAiTurnInput<DmAiWritten>, "text" | "rules" | "event" | "needsDisclosure"> = {
     clientId: t.dmAccount.clientId,
@@ -636,6 +647,15 @@ async function turnOf(t: ThreadRow, settings: DmAiSettings, lines: DmAiLine[], n
     // The knowledge base comes in here (setAiKnowledge): website pages, files and corrections of this brand.
     knowledge: await knowledgeFor(t.dmAccount.clientId),
     write: (prompt, apiKey) => (keyLost ? Promise.reject(new Error(KEY_LOST)) : writer(prompt, apiKey)),
+    // Once a day for the brand and the reason: every reply tries the first key again, and an alert a person read must
+    // not come back with each of them. The reply is written by now, so an alert that cannot be saved never loses it.
+    onBackup: async (kind) => {
+      try {
+        await firstToday(client.agencyId, `dm_ai_backup_told:${clientId}:${kind}`, now, () => keyAlert(t, DM_AI_ERROR_TEXT[kind], true));
+      } catch (e) {
+        console.error("[ai] backup key alert", t.id, msg(e));
+      }
+    },
     // A saved live source is a link a person typed: it is called only at a public address, looked up again
     // before every call, because a name can move. One that fails reads as a source that could not be reached.
     fetchImpl: async (url, init) => (await assertPublicUrl(String(url)), fetch(url, init)),

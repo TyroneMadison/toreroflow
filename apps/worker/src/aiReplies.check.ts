@@ -91,7 +91,7 @@ const compose = (t: Row) => {
 const prisma = getPrisma() as unknown as Record<string, unknown>;
 const fake = (name: string, value: object) => Object.defineProperty(prisma, name, { value, configurable: true });
 fake("appSetting", {
-  findUnique: async ({ where }: Row) => (where.agencyId_key.key === DM_AI_KILL_KEY ? db.kill : (db.app.find((a) => a.key === where.agencyId_key.key) ?? null)),
+  findUnique: async ({ where }: Row) => (where.agencyId_key.key === DM_AI_KILL_KEY ? db.kill : (db.app.find((a) => match(a, where.agencyId_key)) ?? null)),
   upsert: async ({ where, create, update }: Row) => {
     const had = db.app.find((a) => a.key === where.agencyId_key.key);
     return had ? Object.assign(had, update) : (db.app.push({ ...create }), create);
@@ -266,7 +266,14 @@ fake("dmAccount", {
 fake("dmAiSettings", { findUnique: async ({ where }: Row) => db.settings.find((s) => s.dmAccountId === where.dmAccountId) ?? null });
 fake("client", { findUnique: async () => ({ agencyId: "A" }) });
 let alerts: Row[] = [];
-fake("systemAlert", { upsert: async ({ where, create }: Row) => (alerts.push({ ...create, key: where.agencyId_key.key }), {}) });
+let alertsDown = false;
+fake("systemAlert", {
+  upsert: async ({ where, create }: Row) => {
+    if (alertsDown) throw new Error("the database is away");
+    alerts.push({ ...create, key: where.agencyId_key.key });
+    return {};
+  },
+});
 
 // ---- Claude, Instagram and Zernio, faked ----
 let writes: Array<{ stable: string; volatile: string; user: string; apiKey?: string }> = [];
@@ -289,6 +296,8 @@ const decision = (patch: Row = {}): Row => ({
 let answer: Row | Error = decision();
 // What the model call throws instead, when set: the errors of the Anthropic SDK, in the shapes of core's dmAiError.check.ts.
 let fails: unknown = null;
+// The same for the calls on one key only, by key.
+let keyFails: Record<string, unknown> = {};
 const sdk = (status: number, type: string, message: string, details?: { error_code: string }) => ({
   status,
   error: { type: "error", error: { type, message, ...(details ? { details } : {}) }, request_id: "req_fixture" },
@@ -302,7 +311,7 @@ setAiWriter(async (prompt, apiKey) => {
   onWrite = null;
   await then?.();
   // A fresh Error each time, as the SDK throws them: core hangs what it had already decided on the error it passes on.
-  const thrown = (fails ?? (answer instanceof Error ? answer : null)) as { message?: string } | null;
+  const thrown = (fails ?? keyFails[apiKey ?? ""] ?? (answer instanceof Error ? answer : null)) as { message?: string } | null;
   if (thrown) throw Object.assign(new Error(thrown.message ?? ""), thrown);
   return { text: JSON.stringify(answer), model: "claude-check", inputTokens: 10_000, cacheWriteTokens: 20_000, cacheReadTokens: 100_000, outputTokens: 1_000, refused: false };
 });
@@ -453,6 +462,7 @@ const reset = () => {
   heardFiles = [];
   answer = decision();
   fails = null;
+  keyFails = {};
 };
 /** Their next message in a chat, s seconds after T0. */
 const says = (t: Row, text: string | null, s: number, more: Row = {}) => {
@@ -1258,6 +1268,94 @@ fails = sdk(529, "overloaded_error", "Overloaded");
 const task = chat("Are you open on Sundays?", { lastDirection: "out" });
 const dask = (await draftThread(task.id, "request", T0, "u1"))!;
 assert.deepEqual([dask.status, dask.reason, /#request:/.test(dask.forExternalId), task.aiHandoffAt, alertCalls.length], ["failed", DM_AI_ERROR_TEXT.busy, true, null, 0]);
+
+// 13c. The backup Claude key (an AppSetting row, db withBackupKey) takes over when the first one is refused, at its
+// limit or out of credit: the reply goes out, nobody is texted, the chat stays with the AI, and one alert says so.
+const FIRST = "sk-ant-first-key-abcdefghijklmnopqrst";
+const SECOND = "sk-ant-second-key-abcdefghijklmnopqrs";
+const NO_CREDIT = sdk(400, "invalid_request_error", "Your credit balance is too low to access the API");
+const LIMIT = sdk(400, "invalid_request_error", "You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC.");
+const BUSY = sdk(529, "overloaded_error", "Overloaded");
+const twoKeys = (errors: Record<string, unknown>, firstEnc: string | null = encryptSecret(FIRST)) => {
+  reset();
+  settings({ enabled: true, mode: "autopilot" });
+  db.brand = { ...LEGACY_BRAND, anthropicKeyEnc: firstEnc };
+  db.app.push({ agencyId: "A", key: "dm_ai_backup_key:c1", value: { enc: encryptSecret(SECOND) } });
+  keyFails = errors;
+};
+const askedKeys = () => writes.map((w) => w.apiKey);
+for (const [e, text] of [[NO_CREDIT, DM_AI_ERROR_TEXT.billing], [LIMIT, DM_AI_ERROR_TEXT.limit], [sdk(401, "authentication_error", "invalid x-api-key"), DM_AI_ERROR_TEXT.key]] as const) {
+  twoKeys({ [FIRST]: e });
+  const t = chat("Are you open on Sundays?");
+  await aiTick(T0);
+  await aiTick(at(120));
+  assert.deepEqual([askedKeys(), sends().map((c) => c.body!.message.text), db.drafts.map((d) => d.status)], [[FIRST, SECOND], [HOURS], ["sent"]], text);
+  assert.deepEqual([t.aiHandoffAt, alertCalls.length], [null, 0], "not in Needs you, and no text to the owner");
+  assert.deepEqual(alerts.map((a) => [a.key, a.kind, a.severity, a.detail]), [["dm_ai_backup:c1", "dm_ai_key", "warning", text]]);
+  assert.match(alerts[0]!.message, /first Claude key .* stopped working\. Replies run on the backup key until it works again\./);
+  assert.doesNotMatch(JSON.stringify([alerts, db.drafts, db.threads]), /sk-ant-|req_fixture/);
+}
+// The first key is tried first for every reply, the alert is raised once a day, and a topped up key takes over again by itself.
+chat("And on Mondays?");
+await aiTick(at(180));
+assert.deepEqual([askedKeys(), alerts.length], [[FIRST, SECOND, FIRST, SECOND], 1]);
+keyFails = {};
+chat("And on Tuesdays?");
+await aiTick(at(240));
+assert.deepEqual([askedKeys().slice(4), alerts.length], [[FIRST], 1]);
+// Another reason the same day is news: it is said too, and the alert reads the reason of now.
+keyFails = { [FIRST]: NO_CREDIT };
+chat("And on Wednesdays?");
+await aiTick(at(300));
+assert.deepEqual([askedKeys().slice(5), alerts.slice(1).map((a) => [a.key, a.detail])], [[FIRST, SECOND], [["dm_ai_backup:c1", DM_AI_ERROR_TEXT.billing]]]);
+// Too busy is not the key: the other one is not asked, and the message is tried again as before.
+twoKeys({ [FIRST]: BUSY });
+chat("Are you open on Sundays?");
+await aiTick(T0);
+assert.deepEqual([askedKeys(), db.drafts.map((d) => [d.status, d.reason]), alerts.length], [[FIRST], [["failed", DM_AI_ERROR_TEXT.busy]], 0]);
+// Both keys out: as with one key, with the reason of the backup. One alert that nothing is written, one text to the owner.
+twoKeys({ [FIRST]: NO_CREDIT, [SECOND]: LIMIT });
+const tbothOut = chat("Are you open on Sundays?");
+await aiTick(T0);
+chat("And on Mondays?");
+await aiTick(T0);
+assert.deepEqual([askedKeys(), db.drafts.map((d) => [d.status, d.reason])], [[FIRST, SECOND, FIRST, SECOND], [["handoff", DM_AI_ERROR_TEXT.limit], ["handoff", DM_AI_ERROR_TEXT.limit]]]);
+assert.deepEqual([+tbothOut.aiHandoffAt, alertCalls.map((c) => c.body.reason), alerts.map((a) => [a.key, a.severity])], [+T0, ["ai_stopped"], [["dm_ai_key:c1", "error"], ["dm_ai_key:c1", "error"]]]);
+// A backup that fails for no reason we know does not hide it: the same alert and the one text, with the first key's reason.
+twoKeys({ [FIRST]: NO_CREDIT, [SECOND]: sdk(404, "not_found_error", "model: claude-fixture") });
+chat("Are you open on Sundays?");
+await aiTick(T0);
+assert.deepEqual([db.drafts.map((d) => [d.status, d.reason]), alertCalls.map((c) => c.body.reason), alerts.map((a) => [a.key, a.detail])], [[["handoff", DM_AI_ERROR_TEXT.billing]], ["ai_stopped"], [["dm_ai_key:c1", DM_AI_ERROR_TEXT.billing]]]);
+// A backup that is only busy is tried again a minute later, not read as stopped.
+twoKeys({ [FIRST]: NO_CREDIT, [SECOND]: BUSY });
+const tbackupBusy = chat("Are you open on Sundays?");
+await aiTick(T0);
+assert.deepEqual([db.drafts.map((d) => [d.status, d.reason]), tbackupBusy.aiHandoffAt, alerts.length, alertCalls.length], [[["failed", DM_AI_ERROR_TEXT.busy]], null, 0, 0]);
+keyFails = { [FIRST]: NO_CREDIT };
+await aiTick(at(60));
+await aiTick(at(120));
+assert.deepEqual(sends().map((c) => c.body!.message.text), [HOURS]);
+// An alert that cannot be saved never loses the reply, and the next reply raises it.
+twoKeys({ [FIRST]: NO_CREDIT });
+alertsDown = true;
+const tnoAlert = chat("Are you open on Sundays?");
+await aiTick(T0);
+await aiTick(at(120));
+alertsDown = false;
+assert.deepEqual([sends().map((c) => c.body!.message.text), tnoAlert.aiHandoffAt, alerts.length], [[HOURS], null, 0]);
+chat("And on Mondays?");
+await aiTick(at(180));
+assert.deepEqual(alerts.map((a) => a.key), ["dm_ai_backup:c1"]);
+// A saved first key that cannot be read is still never replaced in silence, not even by the backup.
+twoKeys({}, "not-a-key-blob");
+const tfirstLost = chat("Are you open on Sundays?");
+await aiTick(T0);
+assert.deepEqual([writes.length, alerts.map((a) => a.key), /^ai_stopped: /.test(tfirstLost.aiHandoffReason)], [0, ["dm_ai_key:c1"], true]);
+// No first key: the agency's key writes as before, and the backup counts after it.
+twoKeys({ "": NO_CREDIT }, null);
+chat("Are you open on Sundays?");
+await aiTick(T0);
+assert.deepEqual([askedKeys(), alerts.map((a) => a.key)], [[undefined, SECOND], ["dm_ai_backup:c1"]]);
 
 // ---------------------------------------------------------------------------
 // AI Responder, native Instagram.
