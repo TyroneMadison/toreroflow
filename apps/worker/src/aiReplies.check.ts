@@ -756,11 +756,12 @@ chat("I got this car, want to put it in your fleet");
 db.messages.at(-1)!.attachments = [{ type: "image" }];
 await aiTick(at(40));
 assert.deepEqual([alertCalls.length, alertCalls.at(-1)!.body.reason], [5, "photo"]);
-// And one whose answer nobody could read, with the three texts of the day used up.
-answer = { text: "not json", refused: false };
-chat("ok I have it ready, whats next", { aiLabel: "investor" });
+// And one Claude never answered, with the three texts of the day used up. Anyone else then only shows in Needs you.
+answer = new Error("overloaded");
+const down = [chat("Is there a mat in the back?"), chat("ok I have it ready, whats next", { aiLabel: "investor" })];
 await aiTick(at(50));
-assert.deepEqual([alertCalls.length, alertCalls.at(-1)!.body.leadType], [6, "investor"]);
+await aiTick(at(50 + 11 * 60));
+assert.deepEqual([down.map((t) => !!t.aiHandoffAt), alertCalls.length, alertCalls.at(-1)!.body.leadType], [[true, true], 6, "investor"]);
 // A reply that used up a free answer from the ebook keeps saying so once it is sent: the next turn counts it.
 reset();
 settings({ enabled: true, mode: "autopilot" });
