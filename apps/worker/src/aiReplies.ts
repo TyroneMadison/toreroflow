@@ -49,6 +49,7 @@ import { igLastMessage, igMessage, igProfile, igSend, igTyping, InstagramError, 
 import { ingest, markRevoked, sentByAi, WROTE_AGAIN } from "./dm";
 import { env } from "./env";
 import { assertPublicUrl } from "./publicHost";
+import { knownStories, lookAtStories, storyReplyOf } from "./storyLook";
 import { transcribe } from "./transcribe";
 
 /**
@@ -80,7 +81,9 @@ import { transcribe } from "./transcribe";
  * each written when it is due and sent only if nobody wrote in between; after
  * the last one the chat is labeled "quiet" and the AI waits for them. A voice note is
  * heard before the turn (30 seconds at most), one that cannot be heard goes
- * to a person. Before every send the chat is read from Instagram once more,
+ * to a person. What the story they replied to shows is looked up once per
+ * story (storyLook.ts, 40 seconds at most), and a story that cannot be looked
+ * at costs the turn nothing else. Before every send the chat is read from Instagram once more,
  * so a reply the owner typed on his phone is seen and nothing is sent over it.
  *
  * TikTok (TT1) goes through Zernio and is answered on its own like native
@@ -303,14 +306,16 @@ async function chatOf(
     });
     rows.reverse();
     const last = [...rows].reverse().find((m) => m.direction === "in");
+    const stories = rows.some((m) => storyReplyOf(m.attachments)) ? await knownStories(t.dmAccount.client.agencyId, t.dmAccountId) : null;
     return {
-      // A voice note is read as its words, once they are stored.
+      // A voice note is read as its words, once they are stored, and a story reply with what the story shows.
       lines: rows.map((m) => ({
         direction: m.direction === "out" ? "out" : "in",
         text: m.text || m.transcript,
         kinds: kindsOf(m.attachments),
         owner: m.direction === "out" && !ours.has(m.text ?? ""),
         voice: !m.text && !!m.transcript,
+        story: m.direction === "in" ? stories?.get(storyReplyOf(m.attachments)?.id ?? "") : undefined,
       })),
       lastIn: last ? { id: last.externalId, text: last.text || last.transcript, at: last.sentAt } : null,
     };
@@ -785,7 +790,13 @@ export async function draftThread(threadId: string, origin: "auto" | "request", 
     return finish({ status: "handoff", kind: "handoff", reason: DM_AI_ERROR_TEXT.busy });
   }
 
-  const { keyLost, known, input } = await turnOf(t, settings, chat.lines, now);
+  // The model is asked from here on, so this is where a story they replied to is worth a look.
+  let { lines } = chat;
+  if (!optOut && (await lookAtStories(t, now))) {
+    const again = await read();
+    if (!("error" in again)) lines = again.lines;
+  }
+  const { keyLost, known, input } = await turnOf(t, settings, lines, now);
   // Core dmAiTurn, the same steps as Try a test message: an opt-out stops it
   // before the model. Everything else goes through the model, the code rules,
   // the name guard and the automated-assistant line, and comes back as one decision.

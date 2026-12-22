@@ -274,7 +274,8 @@ async function liveLinksOf(clientId: string): Promise<string[]> {
   const row = await prisma.dmAiBrand.findUnique({ where: { clientId } });
   const brand = dmAiBrandOf(row as unknown as Record<string, unknown> | null, decryptSecret);
   if (!brand.sources.length) return [];
-  const { results } = await fetchDmKnowledge(clientId, brand, { fetchImpl: seams.fetch });
+  // Nobody waits for this read, so a slow source gets more time than in a reply.
+  const { results } = await fetchDmKnowledge(clientId, brand, { fetchImpl: seams.fetch, timeoutMs: 15_000 });
   const live = results.filter((r) => LIVE_KINDS.includes(r.kind));
   const down = live.find((r) => !r.ok);
   if (down) {
