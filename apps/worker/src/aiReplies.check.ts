@@ -206,7 +206,7 @@ fake("dmThread", {
 });
 const newestFirst = (rows: Row[]) => [...rows].sort((a, b) => b.sentAt - a.sentAt);
 fake("dmMessage", {
-  findMany: async ({ where, take }: Row) => newestFirst(db.messages.filter((m) => m.threadId === where.threadId && !m.unsentAt && m.status === "sent")).slice(0, take),
+  findMany: async ({ where, take }: Row) => newestFirst(db.messages.filter((m) => m.threadId === where.threadId && !m.unsentAt && m.status === "sent" && (!where.direction || m.direction === where.direction) && (where.text !== null || m.text === null))).slice(0, take),
   findFirst: async ({ where }: Row) =>
     newestFirst(db.messages.filter((m) => m.threadId === where.threadId && m.direction === where.direction && (where.unsentAt !== null || !m.unsentAt) && (!where.sentAt || m.sentAt > where.sentAt.gt) && !(where.NOT?.text?.in ?? []).includes(m.text)))[0] ?? null,
   findUnique: async ({ where }: Row) => db.messages.find((m) => m.threadId === where.threadId_externalId.threadId && m.externalId === where.threadId_externalId.externalId) ?? null,
@@ -332,7 +332,9 @@ let leaving: Row[] = [];
 type Call = { url: string; body: Row | null };
 let calls: Call[] = [];
 // Instagram takes no reaction.
-let reactDown = false;
+let reactDown: false | "all" | "emoji" = false;
+// Instagram does not show what is in a message.
+let notShown = false;
 // The look at Instagram before a send and for a new chat's history: what the conversation holds, or an outage.
 let reads: string[] = [];
 let convo: Row[] = [];
@@ -410,12 +412,12 @@ globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
     return convoDown ? new Response(JSON.stringify({ error: { message: "Please retry your request later.", code: 2 } }), { status: 500 }) : ok({ data: convo.length ? [{ id: "conv-live", messages: { data: convo } }] : [] });
   }
   // One message, asked for by its id (a fresh link for a voice note). Only the ones named mid.voice still have their sound.
-  if (/\/mid\.[\w.]+\?fields=/.test(url)) return ok({ id: "mid", attachments: { data: [{ mime_type: "audio/mp4", video_data: url.includes("/mid.voice") ? { url: VOICE_URL } : {} }] } });
+  if (/\/mid\.[\w.]+\?fields=/.test(url)) return ok({ id: "mid", is_unsupported: notShown, attachments: { data: [{ mime_type: "audio/mp4", video_data: url.includes("/mid.voice") ? { url: VOICE_URL } : {} }] } });
   if (url.includes("?fields=name,username,profile_pic")) return profile ? ok(profile) : new Response("{}", { status: 400 });
   calls.push({ url, body });
   if (body?.message) leaving.push(...db.drafts.filter((d) => d.status === "sending").map((d) => ({ kind: d.kind, bubbles: [...d.bubbles], stamped: !!d.sentAt })));
   if (!url.startsWith("https://graph.instagram.com/")) throw new Error(`unexpected fetch ${url}`);
-  if (reactDown && body?.sender_action === "react") return new Response(JSON.stringify({ error: { message: "Invalid parameter", code: 100 } }), { status: 400 });
+  if (body?.sender_action === "react" && (reactDown === "all" || (reactDown === "emoji" && body.payload.reaction !== "love"))) return new Response(JSON.stringify({ error: { message: "Invalid parameter", code: 100 } }), { status: 400 });
   if (url.endsWith("/me/messages")) return ok(body?.sender_action ? { recipient_id: "IGSID" } : { message_id: `mid.ai${calls.length}`, recipient_id: "IGSID" });
   throw new Error(`unexpected Graph call ${url}`);
 }) as typeof fetch;
@@ -1006,10 +1008,47 @@ settings({ enabled: true, mode: "autopilot" });
 const tlf = chat(FIRE);
 Object.assign(db.messages.at(-1)!, swipe);
 await draftThread(tlf.id, "auto", T0);
-reactDown = true;
+reactDown = "all";
 await sendDueDrafts(at(1));
 reactDown = false;
 assert.deepEqual([db.drafts.at(-1)!.status, tlf.lastDirection, likes().map(([, x]) => x)], ["failed", "in", [HEART, "love"]], "a refused emoji is tried once as the plain heart");
+/** An emoji on a story in a chat of its own: written for, then `between`, then its time comes. */
+const swiped = async (text: string | null, between: (t: Row, m: Row) => unknown = () => undefined, patch: Row = {}) => {
+  reset();
+  settings({ enabled: true, mode: "autopilot" });
+  const t = chat(text, patch);
+  const m = Object.assign(db.messages.at(-1)!, swipe);
+  await draftThread(t.id, "auto", T0);
+  between(t, m);
+  await sendDueDrafts(at(1));
+  return { t, m, row: db.drafts.find((d) => d.kind === "like") };
+};
+// Only the laugh is refused: the row, the message and the chat's line say the heart that is there.
+reactDown = "emoji";
+let sw = await swiped("\u{1F602}");
+reactDown = false;
+assert.deepEqual([sw.row!.bubbles, sw.m.reactions.you, sw.t.lastPreview], [[HEART], HEART, `Reacted ${HEART} to their message`]);
+// The owner tapped one from the phone first: it stays.
+sw = await swiped(FIRE, (_, m) => (m.reactions = { you: "\u{1F525}" }));
+assert.deepEqual([likes().length, sw.row!.status, sw.m.reactions.you], [0, "discarded", "\u{1F525}"], "never over a person's own reaction");
+// A chat the AI does not answer gets no like either, and no call to the model.
+sw = await swiped(FIRE, undefined, { aiLabel: "spam" });
+assert.deepEqual([sw.row, likes().length, writes.length], [undefined, 0, 0]);
+// No text, and Instagram does not show what it is: it can be a voice note with a question. No like, no words, a person looks.
+notShown = true;
+sw = await swiped(null);
+notShown = false;
+assert.deepEqual([sw.row, likes().length, sends().length, writes.length, sw.t.lastDirection], [undefined, 0, 0, 0, "in"]);
+assert.match(db.drafts[0]!.reason, /a person has to look/);
+// A question that still waits as a draft keeps the chat in Needs you, also when the emoji after it gets a like.
+reset();
+settings({ enabled: true, mode: "autopilot" });
+answer = decision({ action: "ignore", react: "heart", bubbles: [], reason: "an emoji" });
+const tlw = chat("\u{1F64F}");
+db.drafts.push({ id: id("d"), dmAccountId: "ig", threadId: tlw.id, forExternalId: "mid.before", status: "draft", kind: "reply", bubbles: [HOURS], createdAt: at(-60), updatedAt: at(-60) });
+await draftThread(tlw.id, "auto", T0);
+await sendDueDrafts(at(1));
+assert.deepEqual([likes().length, tlw.lastDirection], [1, "in"], "the like goes out, the question still waits");
 answer = decision();
 // A voice note: read as its words once they are stored; one nobody could read goes to a person.
 reset();

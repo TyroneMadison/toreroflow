@@ -423,5 +423,16 @@ assert.deepEqual([nudge.status, nudge.reason], ["discarded", "They took the mess
 assert.deepEqual([said.status, said.note, said.bubbles], ["sent", null, ["Saturday works"]], "what was already said stays said, without the note about their message");
 assert.equal(db.drafts.includes(prior), false, "the message before it has no row any more, so it is written for again");
 assert.deepEqual([db.drafts.includes(oldest), oldest.note], [true, "Asked about delivery"], "only their newest message that is still there, and no other row is touched");
+// The same with a like: one that was dropped because they wrote again goes with its turn, so the emoji gets its like after all. One that went out stays.
+db.drafts.length = 0;
+await deliver([theirs("mid.k1", "\u{1F525}", NOW - 1_500), theirs("mid.k2", "wait", NOW - 1_000)], ME2);
+const turn = draft({ forExternalId: "mid.k1", status: "skipped", reason: "No reply needed: an emoji on a story" });
+const dropped = draft({ forExternalId: "mid.k1#react", kind: "like", status: "discarded", reason: WROTE_AGAIN });
+const tookSecond = () => deliver([{ sender: { id: "888" }, recipient: { id: ME2 }, timestamp: NOW, message: { mid: "mid.k2", is_deleted: true } }], ME2);
+await tookSecond();
+assert.deepEqual([db.drafts.includes(turn), db.drafts.includes(dropped)], [false, false]);
+const wentOut = [draft({ forExternalId: "mid.k1", status: "skipped" }), draft({ forExternalId: "mid.k1#react", kind: "like", status: "sent" })];
+await tookSecond();
+assert.ok(wentOut.every((d) => db.drafts.includes(d)), "a like that went out is not sent twice");
 
 console.log("dm.check (worker): all checks passed");
