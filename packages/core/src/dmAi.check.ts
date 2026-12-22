@@ -297,7 +297,7 @@ const walk = (node: Node, where: string): void => {
 };
 walk(DM_AI_DECISION_SCHEMA as unknown as Node, "decision");
 const props = DM_AI_DECISION_SCHEMA.properties;
-assert.deepEqual(Object.keys(props).sort(), Object.keys(read()).sort(), "the schema and the decision hold the same fields");
+assert.deepEqual(Object.keys(props).sort(), Object.keys(read({ dates: [{ slug: "urus", days: ["2026-12-27"], open: true }] })).sort(), "the schema and the decision hold the same fields");
 assert.deepEqual(Object.keys(props.quote.properties).sort(), Object.keys(quoted.quote).sort());
 assert.deepEqual(Object.keys(props.facts.properties).sort(), Object.keys(read().facts).sort());
 assert.deepEqual(props.label.enum, [...DM_AI_MODEL_LABELS]);
@@ -420,6 +420,7 @@ assert.match(owner.volatile, /^THIS ACCOUNT: @dud\.rents_\nIts style and notes:\
 assert.match(other.volatile, /^THIS ACCOUNT: @dudthecarguy\nIts style and notes:\nall lowercase, always\.\nWhat the team taught you:\n- Parking is free\.$/m, "each account's own style, notes and lessons");
 assert.match(other.volatile, /^You may send these links when they help, as written or without the https:\/\/ part: Booking page: https:\/\/sample\.link\/book; https:\/\/dudrents\.com\/fleet\/urus\. Never send any other link\.$/m);
 assert.match(other.volatile, /^Today is Saturday, December 19, 2026 \(2026-12-19\) in America\/New_York\./m, "today's date and weekday in the business timezone");
+assert.match(other.volatile, /^Coming days: Sat 2026-12-19, Sun 2026-12-20, Mon 2026-12-21, .*, Fri 2027-01-01\.$/m, "two weeks by weekday, across the year's end");
 assert.match(other.volatile, /^LIVE \(read Dec 19, 2026[^)]*\)\nLIVE SOURCE: Fleet and availability/m);
 assert.match(other.volatile, /^These live sources could not be read just now: Specials and promo codes\. If the answer depends on one of them, hand off and never guess\.$/m);
 assert.match(other.volatile, /^PICKED KNOWLEDGE \(for this chat\)\n\[dudrents\.com\/faq\]\nDelivery to Palm Beach/m);
@@ -475,9 +476,9 @@ const fixed = dmAiSettingsOf({
 const sha = (x: string) => createHash("sha256").update(x).digest("hex");
 // The time of day in the LIVE line is written by the runtime's own locale data, so it stays out of the pin.
 const whole = (i: DmAiPromptInput) => Object.values(dmAiPrompt(i)).join("\n\n").replace(/^LIVE \(read [^)]*\)$/m, "LIVE");
-assert.equal(sha(whole(promptOf({ settings: fixed }))), "7a5f809d490f5c58a93d6095af1fb139c3bbc88e07b0c65d8d8dd65c617c129e");
-assert.equal(sha(whole(promptOf({ handle: "", channel: "Messenger", settings: dmAiSettingsOf({ handoffTopics: [] }) }))), "0bd383bde7d572b5b3abf92769d91d0d4cb85b99f239b810fa2fd26d34c2fd62");
-assert.equal(sha(owner.stable), "85f8cb29dfda510c15547fc6e9a9d8e47d651d168bd29ac58594e4b588b59f60");
+assert.equal(sha(whole(promptOf({ settings: fixed }))), "f2f2c0938f86ecab9a0bcaa186f4affc9583670262001f4364e5262bbb6f90a7");
+assert.equal(sha(whole(promptOf({ handle: "", channel: "Messenger", settings: dmAiSettingsOf({ handoffTopics: [] }) }))), "9b67ff7416b84fe110528991f74b051f7d74b75a7238548f393fadccd79f9039");
+assert.equal(sha(owner.stable), "a0417d1977e51f3ba97e5de6deeb7cc753acd2dc78974bbbfc41b340ff728eb8");
 
 // ---- TikTok gates (TT1) ----
 const tt = (patch: Partial<DmAiContext> = {}, t: Partial<DmAiContext["thread"]> = {}, s: Record<string, unknown> = {}) =>

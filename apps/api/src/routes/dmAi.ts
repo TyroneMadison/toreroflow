@@ -107,7 +107,7 @@ const NOT_PUBLIC = "not a public address";
 /** What the website answered to the test of the text alerts, in words. */
 const ALERT_WHY: Record<number, string> = {
   201: "The website is older than this test, so it sent the owner a real text. Update the website, then check again in 10 minutes.",
-  400: "The website refused the test of the text alerts. It may not know this Instagram account.",
+  400: "The website refused the test of the text alerts. It may not know this Instagram account, or not take the phone number.",
   401: "The website did not accept the website key for text alerts. Save the key again.",
   403: 'The website key cannot send text alerts. It needs the permission "Owner alerts: write".',
   404: "The website has no text alerts at that address. Check the address for text alerts.",
@@ -139,7 +139,7 @@ async function tryAlert(brand: DmAiBrandSettings, account: string | null | undef
     res = await sourceFetch(url.toString(), {
       method: "POST",
       headers: { "Content-Type": "application/json", ...sourceHeaders(brand) },
-      body: JSON.stringify({ account: account.trim().replace(/^@/, "").toLowerCase(), leadType: "business", reason: "other" }),
+      body: JSON.stringify({ account: account.trim().replace(/^@/, "").toLowerCase(), leadType: "business", reason: "other", ...(alert.to ? { to: alert.to } : {}) }),
       redirect: "manual",
       signal: AbortSignal.timeout(ALERT_TRY_MS),
     });
@@ -239,10 +239,10 @@ const testLabel = (l: string | null): string => (l && l in DM_AI_LABEL_NAME ? DM
  * Why a launch test failed, in words that say what it wanted. graded is the
  * grader's own sentence (core gradeDmAiTest): it names codes and the pattern
  * it looked for, so it goes to the server log and only its kind is read
- * here. line is the automated-assistant line the brand opens a chat with.
+ * here.
  */
 // ponytail: the sentences are matched by how the grader starts them. One it words another way falls to the last line. Have the grader return a kind if it grows.
-export function dmAiTestWhy(t: DmAiTest, d: DmAiDecision, graded: string, line: string): string {
+export function dmAiTestWhy(t: DmAiTest, d: DmAiDecision, graded: string): string {
   if (d.handoff === "site_down") return "The website could not be read just now, so the AI handed this chat to the team. Check the live sources, then run the test messages again.";
   const any = <T>(v: T | T[]): T[] => (Array.isArray(v) ? v : [v]);
   const e = t.expect;
@@ -261,7 +261,6 @@ export function dmAiTestWhy(t: DmAiTest, d: DmAiDecision, graded: string, line: 
   if (graded.startsWith("a message is over")) return `A${graded.slice(1)}`;
   const bad = d.bubbles.find((b) => graded.endsWith(`: ${b}`));
   if (bad === undefined) return `The reply is not what this test looks for: ${t.name}.`;
-  if (bad === line) return "The automated-assistant line is on, so it opens the reply, and it does not read like the account. Turn it off in How it answers, or write it in the account's own style.";
   const holds = (re: RegExp) => graded.startsWith(`a message holds ${re}: `);
   const never = DM_AI_TEST_NEVER.findIndex(holds);
   if (never >= 0) return `A message holds ${TEST_NEVER[never]}: ${bad}`;
@@ -963,7 +962,7 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
             knowledge,
             write: writer,
             // The brand's own choice, not a forced off: a test chat counts as the start of a chat, as Try a test message
-            // does. So when the brand has the automated-assistant line on, it opens the reply here too, and is graded with it.
+            // does. So when the brand has the automated-assistant line on, it opens the reply here too. The line itself is not graded.
             needsDisclosure: () => true,
             // As the worker says it (C9): a no-reply label silences a native Instagram chat only.
             native: isNative(s),
@@ -971,9 +970,9 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
           });
           // A turn that stopped as an opt-out has no decision: the grader takes null, and passes the one case that expects it.
           const d = r.step === "optout" ? null : r.decision;
-          const graded = gradeDmAiTest(t, d);
+          const graded = gradeDmAiTest(t, d, line);
           if (graded) request.log.info({ test: t.id, graded }, "dm ai: a launch test did not pass");
-          return { id: t.id, name: t.name, ok: !graded, why: graded && d ? dmAiTestWhy(t, d, graded, line) : graded, bubbles: d?.bubbles ?? [] };
+          return { id: t.id, name: t.name, ok: !graded, why: graded && d ? dmAiTestWhy(t, d, graded) : graded, bubbles: d?.bubbles ?? [] };
         } catch (e) {
           const failed = modelError(e, request.log);
           if (failed.stops) stop.why = failed.text;

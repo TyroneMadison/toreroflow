@@ -376,7 +376,7 @@ async function alertOwner(t: ThreadRow, code: string, label: string | null, now:
   try {
     const brand = dmAiBrandOf(client.dmAiBrand as unknown as Record<string, unknown> | null, decryptSecret);
     // One alert link per brand: the first one saved is the one.
-    const url = brand.sources.find((s) => s.kind === "alert")?.url;
+    const { url, to } = brand.sources.find((s) => s.kind === "alert") ?? {};
     let failed = url ? null : "No owner text alert link is saved for this brand";
     if (url && !(await assertPublicUrl(url).then(() => true, () => false))) failed = "The owner text alert link is not a public web address";
     if (url && !failed) {
@@ -387,6 +387,8 @@ async function alertOwner(t: ThreadRow, code: string, label: string | null, now:
           account: handleKey(t.dmAccount.username ?? t.dmAccount.socialAccount.handle),
           leadType: dmAiLeadType(label),
           reason: code === "wants_person" && !gotNumber ? "other" : code,
+          // The number typed in the app. Without one the website texts the number it holds.
+          ...(to ? { to } : {}),
         }),
         redirect: "manual",
         signal: AbortSignal.timeout(12_000),

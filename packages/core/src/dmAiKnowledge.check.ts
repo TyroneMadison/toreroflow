@@ -22,6 +22,7 @@ import {
   scrubKnowledge,
   skipAsLive,
   sourceHeaders,
+  usPhone,
   type DmAiDoc,
   type DmAiTurnInput,
   type DmKnowledgeResult,
@@ -144,7 +145,7 @@ const fleet = res(
 );
 const block = knowledgeBlock([fleet, res("promos", null, false, "Specials and promo codes"), res("articles", { url: "https://dudrents.com/blog", posts: [{ title: "x".repeat(13000) }] }, true, "Articles")]);
 assert.match(block, /^LIVE SOURCE: Fleet and availability \(from https:\/\/dudrents\.com\/fleet\)$/m);
-assert.match(block, /^- Lamborghini Urus \(urus\): \$899\/day\. Available now\. Open in the next 30 days: 2026-12-03 to 2026-12-05, 2026-12-08, 2026-12-10 to 2026-12-11\. Book: https:\/\/dudrents\.com\/fleet\/urus$/m);
+assert.match(block, /^- Lamborghini Urus \(urus\): \$899\/day\. Available now\. Open in the next 30 days: 2026-12-03 to 2026-12-05, 2026-12-08, 2026-12-10 to 2026-12-11\. Not open: 2026-12-06 to 2026-12-07, 2026-12-09\. Book: https:\/\/dudrents\.com\/fleet\/urus$/m);
 assert.match(block, /^- Rolls-Royce Ghost \(ghost\): \$1299\/day\. Out on a rental, free from 2026-12-09\. Open in the next 30 days: none\. Book: https:\/\/dudrents\.com\/fleet\/ghost$/m);
 assert.match(block, /^LIVE SOURCE: Specials and promo codes: could not be read just now\.$/m);
 const articles = block.split("LIVE SOURCE: Articles")[1]!;
@@ -240,6 +241,17 @@ k = await fetchDmKnowledge("c8", { ...b, sources: [b.sources[0]!, alertSource] }
 assert.deepEqual([hits.map((h) => h.url), k.results.map((r) => r.kind)], [[b.sources[0]!.url], ["fleet"]], "the alert source is never asked");
 assert.deepEqual(dmAiBrandOf({ sources: [alertSource] }, decrypt).sources, [alertSource]);
 assert.ok(dmAiBrandPatchSchema.safeParse({ sources: [alertSource] }).success);
+// The number the text goes to: a US number however it is typed, kept as +1 and ten digits, on the alert address only.
+for (const typed of ["(561) 555-0100", "561-555-0100", "561.555.0100", "5615550100", "1 561 555 0100", "+1 (561) 555-0100"]) {
+  assert.equal(usPhone(typed), "+15615550100", typed);
+  assert.deepEqual(dmAiBrandPatchSchema.parse({ sources: [{ ...alertSource, to: typed }] }).sources, [{ ...alertSource, to: "+15615550100" }]);
+}
+for (const typed of ["", "555-0100", "0615550100", "5611550100", "+44 7700 900123", "561555010x", "56155501001"]) {
+  assert.equal(usPhone(typed), null, typed);
+  assert.equal(dmAiBrandPatchSchema.safeParse({ sources: [{ ...alertSource, to: typed }] }).success, false, `refused: ${typed}`);
+}
+assert.equal(dmAiBrandPatchSchema.safeParse({ sources: [{ kind: "page", url: "https://x.test", to: "+15615550100" }] }).success, false, "no number on a source the AI reads");
+assert.deepEqual(dmAiBrandOf({ sources: [{ ...alertSource, to: "+15615550100" }, { kind: "page", url: "https://x.test", to: "+15615550100" }, { ...alertSource, to: "junk" }] }, decrypt).sources, [{ ...alertSource, to: "+15615550100" }, { kind: "page", url: "https://x.test" }, alertSource]);
 // Pages the site reader leaves out: a car's own page and the list above it are read live, never stored.
 const liveLinks = ["https://dudrents.com/fleet/corvette-c8"];
 assert.equal(skipAsLive("https://dudrents.com/fleet/corvette-c8/", liveLinks), true, "a link the live sources give");
@@ -420,6 +432,22 @@ assert.equal(hits.length, 0, "and nothing is asked");
 quoteReply = () => json({ slug: "corvette-c8" });
 assert.equal(await fetchDmQuote({ ...turnBrand, ...withSources }, ask, { fetchImpl: fakeFetch }), null, "an answer that is not a price");
 quoteReply = () => json(siteQuote);
+
+// "How much a day": {rate} with the days left empty is priced for one day, so it answers. A total still needs their days.
+hits = [];
+quoteReply = () => json({ ...siteQuote, days: 1, subtotal: 399, total: 399 });
+assert.deepEqual(sent(await turn("How much is the Corvette per day", withSources, { bubbles: ["{rate} a day"], quote: { ...ask, days: 0, area: "" } })), ["reply", "none", ["399 a day"]]);
+assert.match(hits.at(-1)!.url, /slug=corvette-c8&days=1$/);
+assert.deepEqual(sent(await turn("How much is the Corvette", withSources, { bubbles: ["{total} for it, {rate} a day"], quote: { ...ask, days: 0, area: "" } })), ["handoff", "site_down", [DM_AI_HOLDING]], "never a total for days nobody named");
+quoteReply = () => json(siteQuote);
+
+// What the AI read about a car's days is held against the website's open dates (the Corvette is open on 2026-12-03 only), open or out.
+const onDays = (days: string[], open: boolean, slug = "corvette-c8") => turn("Is the Corvette open", withSources, { bubbles: ["Yea its open"], dates: [{ slug, days, open }] });
+assert.deepEqual(sent(await onDays(["2026-12-03"], true)), ["reply", "none", ["Yea its open"]]);
+assert.deepEqual(sent(await onDays(["2026-12-03", "2026-12-04"], true)), ["handoff", "no_answer", []], "one day of them is not open: nothing goes out");
+assert.deepEqual(sent(await onDays(["2026-12-03"], false)), ["handoff", "no_answer", []], "nor is an open car called out");
+assert.deepEqual(sent(await onDays(["2026-12-04"], false)), ["reply", "none", ["Yea its open"]]);
+assert.deepEqual(sent(await onDays([], true)), ["reply", "none", ["Yea its open"]], "no days named, nothing to hold");
 
 // What they sent since our last message: a photo is never read, a voice note only as its words.
 const photo = await turn(null, {}, { bubbles: ["Nice car"] }, { lines: [{ direction: "in", text: "Is this the one you have" }, { direction: "in", text: null, kinds: ["image"] }] });
