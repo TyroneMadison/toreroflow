@@ -7,6 +7,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import type { FastifyBaseLogger, FastifyInstance } from "fastify";
 import { z } from "zod";
 import {
+  DM_AI_BOOK_WHY,
   DM_AI_CAP_KINDS,
   computeDmMetrics,
   DM_AI_DEFAULTS,
@@ -55,7 +56,7 @@ import {
   type DmMetricRange,
   type DmStage,
 } from "@toreroflow/core";
-import { decryptSecret, dmAiWriter, encryptSecret, enqueue, getPrisma, KB_NEVER_HOSTS, Prisma, type DmAiDraft } from "@toreroflow/db";
+import { decryptSecret, dmAiWriter, encryptSecret, enqueue, forgetLesson, getPrisma, KB_NEVER_HOSTS, Prisma, type DmAiDraft } from "@toreroflow/db";
 import { actingUserId } from "../auth/actingUser";
 import { dmWriteGuard } from "../dm/guard";
 import { publicHost, readableLink } from "../dm/knowledgeLink";
@@ -706,7 +707,10 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
     // stays as a draft for a person. A follow-up or a thanks has no words yet, or is not worth a person's send: it is dropped.
     if (patch.enabled === false || patch.mode === "drafts") {
       await prisma.dmAiDraft.updateMany({ where: { dmAccountId: dm.id, status: "queued", kind: { notIn: DRAFT_KINDS } }, data: { status: "discarded", sendAt: null, reason: "Autopilot was turned off" } });
-      await prisma.dmAiDraft.updateMany({ where: { dmAccountId: dm.id, status: "queued", kind: { in: DRAFT_KINDS } }, data: { status: "draft", sendAt: null, reason: "Autopilot was turned off: left as a draft" } });
+      const left = "Autopilot was turned off: left as a draft";
+      // One that used up a free answer from the ebook keeps saying so: the worker counts it when a person sends it.
+      await prisma.dmAiDraft.updateMany({ where: { dmAccountId: dm.id, status: "queued", kind: { in: DRAFT_KINDS }, reason: { startsWith: DM_AI_BOOK_WHY } }, data: { status: "draft", sendAt: null, reason: `${DM_AI_BOOK_WHY}. ${left}` } });
+      await prisma.dmAiDraft.updateMany({ where: { dmAccountId: dm.id, status: "queued", kind: { in: DRAFT_KINDS } }, data: { status: "draft", sendAt: null, reason: left } });
     }
     const fresh = await dmSocialAccounts(client.id, INBOX_PLATFORMS);
     return { account: (await accountViews(fresh.filter((x) => x.id === s.id), new Date()))[0] };
@@ -1292,7 +1296,8 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
 
   /**
    * Remove: the row, the pages read through it (the database removes them
-   * with it) and its stored file. A removed correction is forgotten. A row
+   * with it) and its stored file. A removed correction is forgotten, and one the
+   * learner offered from the DMs is not offered again. A row
    * that would come back, or could not be added back (KB_KEPT), is refused
    * with the sentence the list already shows for it.
    */
@@ -1300,6 +1305,10 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
     const row = await ownedSource(request.params.fileId, request.params.id, request.user.agencyId);
     if (!row) return reply.status(404).send({ error: "source not found" });
     if (KB_KEPT[row.kind]) return reply.status(400).send({ error: KB_KEPT[row.kind], reason: "not_removable" });
+    if (row.sourceUrl?.startsWith("learn:")) {
+      const lesson = await prisma.knowledgeFile.findUnique({ where: { id: row.id }, select: { extractedText: true } });
+      if (lesson) await forgetLesson(prisma, request.user.agencyId, request.params.id, lesson.extractedText);
+    }
     await prisma.knowledgeFile.delete({ where: { id: row.id } });
     const file = storedFile(request.params.id, row);
     if (file) await fs.rm(file, { force: true });

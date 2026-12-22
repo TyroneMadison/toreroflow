@@ -12,6 +12,24 @@ export const KB_SCOPE = "responder";
 /** Sites the knowledge base never reads: the brand's private site (rates and ledgers live there). */
 export const KB_NEVER_HOSTS: readonly string[] = ["dudrents.biz"];
 
+/** Where the learner (worker aiLearn.ts) stands for a brand, an AppSetting: the owner's lines up to "at" are read, "removed" are lessons a person threw away. */
+export const learnKey = (clientId: string): string => `dm_ai_learn:${clientId}`;
+export interface LearnMark {
+  at?: string;
+  removed: string[];
+}
+export async function learnMark(prisma: PrismaClient, agencyId: string, clientId: string): Promise<LearnMark> {
+  const v = (await prisma.appSetting.findUnique({ where: { agencyId_key: { agencyId, key: learnKey(clientId) } } }))?.value as Partial<LearnMark> | null | undefined;
+  return { ...(typeof v?.at === "string" ? { at: v.at } : {}), removed: Array.isArray(v?.removed) ? v.removed : [] };
+}
+/** A learned answer a person removed is never offered again. The newest 60 are kept. */
+export async function forgetLesson(prisma: PrismaClient, agencyId: string, clientId: string, text: string): Promise<void> {
+  const mark = await learnMark(prisma, agencyId, clientId);
+  const value = { ...mark, removed: [text.slice(0, 600), ...mark.removed].slice(0, 60) };
+  const id = { agencyId, key: learnKey(clientId) };
+  await prisma.appSetting.upsert({ where: { agencyId_key: id }, create: { ...id, value }, update: { value } });
+}
+
 /**
  * What the AI answers from: every ready row of the brand, newest first, so
  * the corrections are newest first. A row still being read, one that failed

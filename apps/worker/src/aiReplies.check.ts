@@ -750,6 +750,12 @@ answer = decision({ label: "booking", action: "handoff", handoff: "deal", bubble
 chat("Can you do a better deal?");
 await aiTick(at(30));
 assert.equal(alertCalls.length, 4, "a deal is always a text");
+// So is an investor whose photo names the handoff.
+answer = decision({ label: "investor", action: "handoff", handoff: "investor", bubbles: [] });
+chat("I got this car, want to put it in your fleet");
+db.messages.at(-1)!.attachments = [{ type: "image" }];
+await aiTick(at(40));
+assert.deepEqual([alertCalls.length, alertCalls.at(-1)!.body.reason], [5, "photo"]);
 // A reply that used up a free answer from the ebook keeps saying so once it is sent: the next turn counts it.
 reset();
 settings({ enabled: true, mode: "autopilot" });
@@ -762,6 +768,16 @@ assert.deepEqual(db.drafts.map((d) => [d.status, d.reason]), [["sent", "Answered
 says(teb, "And how do I grow the business?", 120);
 await aiTick(at(180));
 assert.match(writes.at(-1)!.volatile, /free answer 2 of 3/);
+// Held back as a draft it still says so, and it counts once a person sends it.
+convoDown = true;
+await sendDueDrafts(at(240));
+convoDown = false;
+const heldBook = db.drafts.at(-1)!;
+assert.deepEqual([heldBook.status, heldBook.reason], ["draft", "Answered from the ebook. Could not read the chat on Instagram before sending: left as a draft"]);
+Object.assign(heldBook, { status: "sent", sentHow: "as_is", sentAt: at(250) });
+says(teb, "And where do I get customers for the business?", 300);
+await aiTick(at(360));
+assert.match(writes.at(-1)!.volatile, /free answer 3 of 3/);
 setAiKnowledge(async () => []);
 // An answer that cannot be read: a quiet handoff, no line to the customer, no label.
 answer = { nonsense: true };

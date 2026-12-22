@@ -813,6 +813,8 @@ function carsNamed(text: string, cars: ReadonlyArray<DmAiCar>): Array<{ at: numb
     )
     .sort((a, b) => a.at - b.at);
 }
+/** Whether a text names one of the cars. */
+export const dmAiNamesCar = (text: string, cars: ReadonlyArray<DmAiCar>): boolean => carsNamed(text, cars).length > 0;
 /** What the price check knows beyond the bag of numbers: the quote's own figures and the live fleet. */
 export interface DmAiPriceCtx {
   /** The numbers the site's quote filled in: they pass in any shape. */

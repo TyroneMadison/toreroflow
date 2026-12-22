@@ -76,6 +76,8 @@ const cmp = (v: any, c: any): boolean =>
       ? c.in.includes(v)
       : "notIn" in c
         ? v != null && !c.notIn.includes(v)
+        : "startsWith" in c
+          ? String(v ?? "").startsWith(c.startsWith)
         : "not" in c
           ? (v ?? null) !== c.not
           : "gt" in c
@@ -367,9 +369,10 @@ assert.equal((await call("PUT", "/clients/c1/dm/ai/sa-ig", OWNER, { enabled: tru
 assert.equal((await call("PUT", "/clients/c1/dm/ai/sa-ig", OWNER, { replyDelayMaxSec: 900 })).statusCode, 400, "the wait is capped at 5 minutes");
 assert.equal((await call("PUT", "/clients/c1/dm/ai/sa-ig", OWNER, { replyDelayMinSec: 120 })).statusCode, 400, "min above the saved max");
 // Back to drafts: a queued reply or holding line stays a draft for a person. A queued follow-up or thanks is dropped (C21).
-drafts = ["reply", "handoff", "follow1", "thanks"].map((kind, i) => ({ id: `d1${i}`, kind, dmAccountId: "dm-ig", threadId: "t1", status: "queued", sendAt: new Date(), costCents: 3 }));
+drafts = ["reply", "handoff", "follow1", "thanks"].map((kind, i) => ({ id: `d1${i}`, kind, dmAccountId: "dm-ig", threadId: "t1", status: "queued", sendAt: new Date(), costCents: 3, reason: kind === "reply" ? "Answered from the ebook" : null }));
 res = await call("PUT", "/clients/c1/dm/ai/sa-ig", OWNER, { mode: "drafts" });
 assert.equal(res.statusCode, 200);
+assert.deepEqual(drafts.slice(0, 2).map((d) => d.reason), ["Answered from the ebook. Autopilot was turned off: left as a draft", "Autopilot was turned off: left as a draft"], "a used up free answer still counts when a person sends it");
 assert.deepEqual(drafts.map((d) => d.status), ["draft", "draft", "discarded", "discarded"]);
 assert.ok(drafts.every((d) => d.sendAt === null));
 // And back to answering on its own is Deploy's too: the key or the alert address may have gone while it wrote drafts.
@@ -920,6 +923,11 @@ res = await call("DELETE", `${KB}/${site.id}`, OWNER);
 assert.deepEqual(res.json(), { ok: true });
 assert.ok(!kb.some((r) => r.id === site.id || r.id === about.id));
 await call("DELETE", `${KB}/${txt.id}`, OWNER);
+// A learned answer that is removed is remembered, so the learner never offers it again.
+const learnt = kbAdd({ clientId: "c1", scope: KB_SCOPE, kind: "correction", name: "Learned from @sample", storageKey: "", sourceUrl: "learn:mid.1:0", status: "review", extractedText: "When they ask: dogs\nSay: Yea small ones" });
+assert.equal((await call("POST", `${KB}/${learnt.id}/accept`, OWNER)).json().source.status, "ready", "Use it works on a learned answer");
+assert.equal((await call("DELETE", `${KB}/${learnt.id}`, OWNER)).statusCode, 200);
+assert.deepEqual(appSettings.get("dm_ai_learn:c1")!.value, { removed: ["When they ask: dogs\nSay: Yea small ones"] });
 assert.deepEqual(storedFiles(), [`${pdf.id}.pdf`]);
 assert.equal(fetched.length, fetchesBefore, "the API never fetched a link someone typed");
 
@@ -1295,14 +1303,14 @@ assert.deepEqual([kb.length, fix.note], [kbBefore + 1, "Weekends the Urus is 950
 written = [];
 await call("POST", "/clients/c1/dm/ai/test", OWNER, { accountId: "sa-ig2", text: "What does the Urus run this weekend?" });
 assert.match(written[0]!.stable, /Corrections from the team, newest first\. If one covers the question, answer that way:\nWhen they ask: Asked the Urus price\nSay: Weekends the Urus is 950 a day/);
-// The corrections have 4 000 characters in front of the model, newest first. One that no longer fits is left
+// The corrections have 12 000 characters in front of the model, newest first. One that no longer fits is left
 // out, and that is never silent: the answer says how many are saved and how many the AI reads, and a test
 // message names only the ones it read.
-const oldFixes = Array.from({ length: 5 }, (_, i) => kbAdd({ clientId: "c1", scope: KB_SCOPE, kind: "correction", name: `Correction ${i}`, storageKey: "", sourceUrl: `draft:old${i}`, status: "ready", extractedText: `When they ask: sample ${i}\nSay: ${"word ".repeat(196)}`, createdAt: new Date(Date.now() - 3600_000 - i) }));
+const oldFixes = Array.from({ length: 14 }, (_, i) => kbAdd({ clientId: "c1", scope: KB_SCOPE, kind: "correction", name: `Correction ${i}`, storageKey: "", sourceUrl: `draft:old${i}`, status: "ready", extractedText: `When they ask: sample ${i}\nSay: ${"word ".repeat(196)}`, createdAt: new Date(Date.now() - 3600_000 - i) }));
 res = await rate("s1", { rating: "down", correction: "Weekends the Urus is 950 a day" });
-assert.deepEqual(res.json().corrections, { saved: 6, used: 4 }, "two older corrections no longer fit");
+assert.deepEqual(res.json().corrections, { saved: 15, used: 12 }, "three older corrections no longer fit");
 res = await call("POST", "/clients/c1/dm/ai/test", OWNER, { accountId: "sa-ig2", text: "What does the Urus run this weekend?" });
-assert.deepEqual(res.json().used.filter((u: Row) => /correction/.test(u.name)), [{ kind: "stored", name: "4 corrections" }]);
+assert.deepEqual(res.json().used.filter((u: Row) => /correction/.test(u.name)), [{ kind: "stored", name: "12 corrections" }]);
 kb = kb.filter((r) => !oldFixes.includes(r));
 // Sent by AI and the knowledge base both show it.
 const rated = (await call("GET", SENT, OWNER)).json().rows[0];

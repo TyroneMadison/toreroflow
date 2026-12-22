@@ -43,6 +43,24 @@ interface BrandData {
 
 type Load = { state: "loading" } | { state: "error" } | { state: "ready"; data: Record<string, BrandData> };
 
+/** What each account adds to the brand's views, most first. Only when there is more than one to tell apart. */
+function AccountViews({ accounts }: { accounts: ClientAnalytics["accounts"] }) {
+  if (accounts.length < 2) return null;
+  return (
+    <ul className="acct-views" aria-label="Views by account">
+      {[...accounts]
+        .sort((a, b) => b.window.views - a.window.views)
+        .map((a) => (
+          <li key={a.id}>
+            <Pf p={PF_ID[a.platform]} size="sm" />
+            <span>{/\s/.test(a.handle) ? a.handle : `@${a.handle.replace(/^@/, "")}`}</span>
+            <b>{fmt(a.window.views)}</b>
+          </li>
+        ))}
+    </ul>
+  );
+}
+
 /** A small trend line for a card, same shape as the mockup's. */
 function Sparkline({ values, color, w = 120, h = 36 }: { values: number[]; color: string; w?: number; h?: number }) {
   // Min to max, not zero to max: a sparkline is about shape, not size.
@@ -388,6 +406,7 @@ export default function DashboardScreen({ onOpenInsights, onOpenConnect }: Dashb
                       </div>
                     ))}
                   </dl>
+                  {d && <AccountViews accounts={d.a.accounts} />}
                 </section>
               );
             })}
@@ -521,6 +540,7 @@ export default function DashboardScreen({ onOpenInsights, onOpenConnect }: Dashb
                       </div>
                     ))}
                   </dl>
+                  {d && <AccountViews accounts={d.a.accounts} />}
                 </section>
               );
             })}

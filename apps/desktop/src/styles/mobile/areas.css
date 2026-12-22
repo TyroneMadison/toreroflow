@@ -197,7 +197,7 @@
   .wa.ph .wa-krow .lt b{font-size:15px;white-space:normal;overflow-wrap:anywhere}
   .wa.ph .wa-krow .lt small{font-size:13px;color:var(--mb-muted);white-space:normal}
   .wa.ph .wa-krow .lt small.why{color:var(--c-warn)}
-  .wa.ph .wa-krow .acts{flex:1 1 100%;gap:8px;min-height:44px}
+  .wa.ph .wa-krow .acts{flex:1 1 100%;flex-wrap:wrap;justify-content:flex-end;gap:8px;min-height:44px}
   .wa.ph .wa-krow .acts .au-pill{order:-1;margin-right:auto}
   .wa.ph .wa-krow .acts.ro{flex:none;min-height:0}
   .wa.ph .wa-klist .wa-qempty{border-top:0;font-size:14px;color:var(--mb-muted)}

@@ -484,12 +484,13 @@ const SOFT_CODES = ["no_answer", "not_on_site", "other", "photo", "voice_unreada
 const SOFT_TEXTS_A_DAY = 3;
 /**
  * Whether this handoff is worth a text. A deal, an investor, a complaint and
- * someone asking for a person always are. For the rest the owner gets three
- * in 24 hours for the whole brand, and every chat still shows in Needs you.
+ * someone asking for a person always are (core says so as "urgent", also when
+ * the code is a photo or a source that is down). For the rest the owner gets
+ * three in 24 hours for the whole brand, and every chat still shows in Needs you.
  */
 // ponytail: counted by the chats whose text went out (aiAlertAt), so one the team let the AI back into drops out of the count.
-async function textsOwner(t: ThreadRow, code: string, now: Date): Promise<boolean> {
-  if (!SOFT_CODES.includes(code)) return true;
+async function textsOwner(t: ThreadRow, code: string, now: Date, urgent = false): Promise<boolean> {
+  if (urgent || !SOFT_CODES.includes(code)) return true;
   const sent = await prisma.dmThread.count({
     where: { dmAccount: { clientId: t.dmAccount.clientId }, aiAlertAt: { gt: new Date(now.getTime() - DAY) }, OR: SOFT_CODES.map((c) => ({ aiHandoffReason: { startsWith: c } })) },
   });
@@ -497,10 +498,11 @@ async function textsOwner(t: ThreadRow, code: string, now: Date): Promise<boolea
 }
 
 /** A person takes over with nothing sent to the customer (so never "they got the number"): on the chat first, then the text to the owner. */
-async function handOff(t: ThreadRow, code: string, why: string, now: Date): Promise<void> {
+async function handOff(t: ThreadRow, code: string, why: string, now: Date, urgent = false): Promise<void> {
   await prisma.dmThread.update({ where: { id: t.id }, data: { aiHandoffAt: now, aiHandoffReason: `${code}: ${why}`.slice(0, 120), aiAlertAt: null } });
   await publishDmEvent({ clientId: t.dmAccount.clientId, threadId: t.id, kind: "thread" });
-  if (await textsOwner(t, code, now)) await alertOwner(t, code, t.aiLabel, now);
+  // Someone who may put money in is never one of the few a day, also when no answer could be written.
+  if (await textsOwner(t, code, now, urgent || t.aiLabel === "investor")) await alertOwner(t, code, t.aiLabel, now);
 }
 
 /**
@@ -630,7 +632,7 @@ async function turnOf(t: ThreadRow, settings: DmAiSettings, lines: DmAiLine[], n
     native: t.source === "native",
     facts: known,
     // The replies that went out of the ebook, by the reason their row keeps.
-    bookAnswers: await prisma.dmAiDraft.count({ where: { threadId: t.id, status: "sent", reason: DM_AI_BOOK_WHY } }),
+    bookAnswers: await prisma.dmAiDraft.count({ where: { threadId: t.id, status: "sent", reason: { startsWith: DM_AI_BOOK_WHY } } }),
     // The knowledge base comes in here (setAiKnowledge): website pages, files and corrections of this brand.
     knowledge: await knowledgeFor(t.dmAccount.clientId),
     write: (prompt, apiKey) => (keyLost ? Promise.reject(new Error(KEY_LOST)) : writer(prompt, apiKey)),
@@ -770,7 +772,7 @@ export async function draftThread(threadId: string, origin: "auto" | "request", 
   const turn = await dmAiTurn({ ...input, text: chat.lastIn.text, rules: origin === "auto", event: "message", needsDisclosure: () => needsDisclosure(threadId) }).catch((e: unknown) => ({
     step: "error" as const,
     error: e,
-    forced: (e as { forced?: { code: string; why: string } } | null)?.forced,
+    forced: (e as { forced?: { code: string; why: string; urgent?: boolean } } | null)?.forced,
   }));
   if (turn.step === "error") {
     // What went wrong, by its kind and in plain words (core dmAiError): a row and an alert never hold what the SDK answered.
@@ -789,7 +791,7 @@ export async function draftThread(threadId: string, origin: "auto" | "request", 
     // The code had already decided that a person takes over (a handoff rule, a photo, a source that is down):
     // the chat goes to the team for that, with no line to the customer.
     if (turn.forced) {
-      await handOff(t, turn.forced.code, turn.forced.why, now);
+      await handOff(t, turn.forced.code, turn.forced.why, now, turn.forced.urgent);
       return finish({ status: "handoff", kind: "handoff", reason: turn.forced.why });
     }
     if (stops) {
@@ -841,7 +843,7 @@ export async function draftThread(threadId: string, origin: "auto" | "request", 
   // C2: the owner is texted the moment the handoff is stored, not after the holding line went out. Q19: the
   // text says they got the business number only when a line that goes out in this turn holds one.
   const code = d.handoff === "none" ? "other" : d.handoff;
-  if (handed && (await textsOwner(t, code, now))) await alertOwner(t, code, labeled ? label : t.aiLabel, now, true, native && autopilot && d.bubbles.some((b) => PHONE_RE.test(b)));
+  if (handed && (await textsOwner(t, code, now, turn.urgent))) await alertOwner(t, code, labeled ? label : t.aiLabel, now, true, native && autopilot && d.bubbles.some((b) => PHONE_RE.test(b)));
 
   // A thanks line and the holding line of a handoff are for native Instagram chats only. Everywhere else
   // a thanks sends nothing and a handoff stays quiet, as before. At most one thanks per chat in 24 hours.
@@ -872,8 +874,8 @@ export async function draftThread(threadId: string, origin: "auto" | "request", 
 }
 
 const isFollow = (kind: string) => kind.startsWith("follow");
-/** A sent row drops why it was written, unless it used up a free answer from the ebook: turnOf counts those. */
-const keptWhy = (d: { reason: string | null }) => (d.reason === DM_AI_BOOK_WHY ? d.reason : null);
+/** A row that used up a free answer from the ebook says so whatever else is said about it: turnOf counts those, also when a person sends the draft. */
+const keptWhy = (d: { reason: string | null }, why = ""): string | null => (d.reason?.startsWith(DM_AI_BOOK_WHY) ? [DM_AI_BOOK_WHY, why].filter(Boolean).join(". ") : why || null);
 /** The follow-ups this chat got since they last wrote. Both sent: no more until they write back. */
 const followsSent = (t: { id: string; lastInboundAt: Date | null }) =>
   prisma.dmAiDraft.count({ where: { threadId: t.id, kind: { startsWith: "follow" }, status: "sent", ...(t.lastInboundAt ? { sentAt: { gt: t.lastInboundAt } } : {}) } });
@@ -1020,7 +1022,7 @@ export async function sendDueDrafts(now = new Date()): Promise<number> {
     // or a holding line then waits for a person; a thanks or a follow-up is never left as a draft (C21).
     if (!(await pullChat(t))) {
       const keep = d.kind === "reply" || d.kind === "handoff";
-      await finish({ status: keep ? "draft" : "discarded", reason: `Could not read the chat on Instagram before sending${keep ? ": left as a draft" : ""}`, sendAt: null });
+      await finish({ status: keep ? "draft" : "discarded", reason: keptWhy(d, `Could not read the chat on Instagram before sending${keep ? ": left as a draft" : ""}`), sendAt: null });
       continue;
     }
     t = (await loadThread(d.threadId)) ?? t;
@@ -1063,7 +1065,7 @@ export async function sendDueDrafts(now = new Date()): Promise<number> {
       const block = dmAiNoSend(gate);
       if (block) {
         // A thanks that cannot go out is discarded, never kept as a draft for a person (C21).
-        await finish({ status: d.kind === "thanks" ? "discarded" : block.keep === "draft" ? "draft" : "skipped", reason: block.reason, sendAt: null });
+        await finish({ status: d.kind === "thanks" ? "discarded" : block.keep === "draft" ? "draft" : "skipped", reason: keptWhy(d, block.reason), sendAt: null });
         // Only the daily cap stands in the way: the owner is told, the first time in a day for the account.
         if (!dmAiNoSend({ ...gate, sentToday: 0 }) && (await firstToday(t.dmAccount.client.agencyId, `dm_ai_text:daily_cap:${t.dmAccountId}`, at))) await alertOwner(t, "daily_cap", t.aiLabel, at, false);
         continue;
@@ -1120,7 +1122,7 @@ export async function sendDueDrafts(now = new Date()): Promise<number> {
         sentHow: mids.length ? "auto" : null,
         sentAt: mids.length ? at : null,
         messageExternalId: mids[0] ?? null,
-        reason: `${mids.length ? `Sent ${mids.length} of ${bubbles.length}: ` : ""}${msg(e)}`,
+        reason: keptWhy(d, `${mids.length ? `Sent ${mids.length} of ${bubbles.length}: ` : ""}${msg(e)}`),
       });
       continue;
     }
@@ -1158,14 +1160,14 @@ async function sendTikTok(
   const z = zernio();
   const accountId = t.dmAccount.socialAccount.providerAccountId;
   if (!z || !accountId || !t.externalId) {
-    await finish({ status: "draft", reason: "Zernio cannot reach this TikTok chat: left as a draft", sendAt: null });
+    await finish({ status: "draft", reason: keptWhy(d, "Zernio cannot reach this TikTok chat: left as a draft"), sendAt: null });
     return false;
   }
   let messages: Awaited<ReturnType<ZernioProvider["conversationMessages"]>>;
   try {
     messages = await z.conversationMessages(t.externalId, accountId, 50);
   } catch (e) {
-    await finish({ status: "draft", reason: "Could not read the TikTok chat before sending: left as a draft", sendAt: null });
+    await finish({ status: "draft", reason: keptWhy(d, "Could not read the TikTok chat before sending: left as a draft"), sendAt: null });
     console.error("[ai] tiktok read", t.id, msg(e));
     return false;
   }
@@ -1178,11 +1180,11 @@ async function sendTikTok(
   const w = tiktokWindow(state.lastInboundAt, state.outSince, now);
   const block = dmAiNoSend(await contextOf(t, settings, now, null, { lastInboundAt: state.lastInboundAt, lastDirection: state.lastDirection, repliesLeft: w.left }));
   if (block) {
-    await finish({ status: block.keep === "draft" ? "draft" : "skipped", reason: block.reason, sendAt: null });
+    await finish({ status: block.keep === "draft" ? "draft" : "skipped", reason: keptWhy(d, block.reason), sendAt: null });
     return false;
   }
   if (w.left < d.bubbles.length) {
-    await finish({ status: "draft", reason: `Only ${w.left} of TikTok's 10 replies left: left as a draft`, sendAt: null });
+    await finish({ status: "draft", reason: keptWhy(d, `Only ${w.left} of TikTok's 10 replies left: left as a draft`), sendAt: null });
     return false;
   }
   const ids: string[] = [];
@@ -1200,7 +1202,7 @@ async function sendTikTok(
       sentHow: ids.length ? "auto" : null,
       sentAt: ids.length ? now : null,
       messageExternalId: ids[0] ?? null,
-      reason: `${ids.length ? `Sent ${ids.length} of ${d.bubbles.length}: ` : ""}${why}`,
+      reason: keptWhy(d, `${ids.length ? `Sent ${ids.length} of ${d.bubbles.length}: ` : ""}${why}`),
     });
     return false;
   }
