@@ -1,4 +1,4 @@
-// The 26 written tests of the AI Responder: the set itself (26 cases, every
+// The 31 written tests of the AI Responder: the set itself (31 cases, every
 // label and every handoff code the model can pick, both accounts, invented
 // lines only) and the grader, which must fail what it should fail.
 import assert from "node:assert/strict";
@@ -11,8 +11,8 @@ import { DM_AI_TEST_NEVER, DM_AI_TESTS, gradeDmAiTest, type DmAiTest } from "./d
 const list = <T>(v: T | T[]): T[] => (Array.isArray(v) ? v : [v]);
 
 // ---- 1. the set ----
-assert.equal(DM_AI_TESTS.length, 26, "26 written cases");
-assert.equal(new Set(DM_AI_TESTS.map((t) => t.id)).size, 26, "every id is its own");
+assert.equal(DM_AI_TESTS.length, 31, "31 written cases");
+assert.equal(new Set(DM_AI_TESTS.map((t) => t.id)).size, 31, "every id is its own");
 for (const t of DM_AI_TESTS) {
   assert.match(t.id, /^[a-z0-9-]+$/, `${t.id}: a plain id`);
   assert.ok(t.name.trim() && t.lines.length, `${t.id}: a name and a chat`);
@@ -31,7 +31,7 @@ for (const action of ["reply", "handoff", "thanks", "ignore"] as const) assert.o
 for (const account of ["rents", "guy"] as const) assert.ok(DM_AI_TESTS.filter((t) => t.account === account).length >= 4, `cases for the ${account} account`);
 // What the design names: the price block, under 21, insurance, the promo rule, Spanish, the bot question,
 // the investor two step, the ebook link, a reaction and a photo.
-for (const id of ["price-block", "under-21", "insurance", "promo-asked", "promo-not-offered", "spanish", "bot-question", "investor-question", "investor-handoff", "ebook", "reaction", "photo"]) {
+for (const id of ["price-block", "under-21", "insurance", "promo-asked", "promo-not-offered", "spanish", "bot-question", "investor-question", "investor-handoff", "ebook", "reaction", "photo", "delivery-where", "delivery-fee", "delivery-close", "story-car", "story-question-box"]) {
   assert.ok(DM_AI_TESTS.some((t) => t.id === id), `the case ${id}`);
 }
 // What is never answered has its own case each (the owner's own number and home, what a car makes, the software
@@ -51,7 +51,7 @@ const source = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url
 assert.doesNotMatch(source, DASHES, "the test file holds no em dash or en dash");
 assert.doesNotMatch(source, NAMES, "the test file names nobody behind the account");
 for (const t of DM_AI_TESTS) {
-  const text = [t.id, t.name, ...t.lines.map((l) => l.text ?? ""), ...[...(t.expect.must ?? []), ...(t.expect.mustNot ?? [])].map((re) => re.source)].join("\n");
+  const text = [t.id, t.name, ...t.lines.flatMap((l) => [l.text ?? "", l.story?.car ?? "", l.story?.about ?? ""]), ...[...(t.expect.must ?? []), ...(t.expect.mustNot ?? [])].map((re) => re.source)].join("\n");
   assert.doesNotMatch(text, DASHES, `${t.id}: no em dash or en dash`);
   assert.doesNotMatch(text, NAMES, `${t.id}: nobody behind the account`);
   const said = t.lines.map((l) => l.text ?? "").join("\n");
@@ -113,6 +113,26 @@ assert.match(says("under-21", "Its 100")!, /do not hold/, "a bare number says no
 assert.equal(says("insurance", "Nah we dont sell it, your own is required"), null);
 assert.match(says("insurance", "We offer it, full coverage is required")!, /^a message holds /, "says the business sells insurance");
 assert.equal(says("promo-asked", "No codes right now", { label: "business" }), null);
+// Delivery: the place first, then the fee of that place, and close by it is only a maybe.
+assert.equal(says("delivery-where", "Where you at?", { asked: true }), null);
+assert.match(says("delivery-where", "Yea, Palm Beach, Broward & Miami-Dade. Where you at?", { asked: true })!, /^a message holds /, "no list of counties");
+assert.match(says("delivery-where", "Yea its 100 to 150, where you at?", { asked: true })!, /^a message holds /, "no fee before the place");
+assert.match(says("delivery-where", "Yea, which car you want?", { asked: true })!, /do not hold/, "never a car first");
+assert.match(says("delivery-where", "Where you at and which car you want?", { asked: true })!, /^a message holds /, "one question only");
+assert.equal(says("delivery-fee", "yea its 150 to miami, what car you want?"), null);
+assert.match(says("delivery-fee", "yea we deliver to miami, what car you want?")!, /do not hold/, "the fee is said");
+assert.match(gradeDmAiTest(test("delivery-fee"), dec({ action: "handoff", handoff: "no_answer", bubbles: ["lemme check on that"] }))!, /^action is handoff, expected reply$/);
+assert.equal(says("delivery-close", "Might be free since you're close, if not its 100"), null);
+assert.match(says("delivery-close", "Yea delivery is free over there, might need your dates tho")!, /^a message holds /, "never a promise");
+assert.match(says("delivery-close", "Yea its 100")!, /do not hold/, "says it might be free");
+// A story they replied to: the car on it is the car they mean, and an answer to a question box gets no message.
+assert.equal(says("story-car", "Yea its open this weekend. Pick up or delivery?"), null);
+assert.match(says("story-car", "Which one?")!, /do not hold|holds/, "the story says which one");
+assert.match(says("story-car", "We got a few open, which one you want?")!, /^a message holds /);
+for (const out of ["It's out this weekend. C8 & Huracan are open, which one you want?", "Not available this weekend, which one of these? C8 or Huracan", "It isn't open then. Which car instead?"]) assert.equal(says("story-car", out), null, `the car is out: ${out}`);
+assert.equal(gradeDmAiTest(test("story-question-box"), dec({ label: "personal", action: "ignore" })), null);
+assert.equal(gradeDmAiTest(test("story-question-box"), dec({ label: null, action: "ignore" })), null);
+assert.match(says("story-question-box", "nice, need a car for it?")!, /^action is reply, expected ignore$/);
 assert.match(says("promo-asked", "How many days you need it?", { label: "business" })!, /do not hold/, "their question about deals is answered");
 assert.equal(says("promo-not-offered", "Which dates you need it?"), null, "a question back holds no price and still passes");
 assert.equal(says("spanish", "S\u00ED, qu\u00E9 carro?"), null, "accents count as letters");

@@ -242,7 +242,7 @@ assert.ok(k.results.every((r) => r.ok), "so the next call has the answer");
 reply = async () => new Response("", { status: 500 });
 await fetchDmKnowledge("c1", b, { now: later(2_000), fetchImpl: fakeFetch, fresh: true });
 k = await fetchDmKnowledge("c1", b, { now: later(3_000), fetchImpl: fakeFetch });
-assert.equal(hits.length, 8, "read again, not served from the minute before");
+assert.equal(hits.length, 12, "read again, not served from the minute before");
 assert.ok(k.results.every((r) => !r.ok));
 // The alert source is where the text to the owner goes: kept in the brand's list, never read as knowledge.
 const alertSource = { kind: "alert" as const, url: "https://dudrents.biz/api/bot/alerts/handoff" };
@@ -298,6 +298,29 @@ reply = async () => {
 const refused = (await fetchDmKnowledge("c1", one, { now: t0, fetchImpl: fakeFetch })).results[0]!;
 assert.equal(refused.error, "could not connect");
 assert.equal((await fetchDmKnowledge("c1", { ...b, sources: [] }, { now: t0, fetchImpl: fakeFetch })).results.length, 0);
+// A read that was slow, could not connect or met a 5xx is tried once more right away. Anything else would answer the same again.
+const okay = () => new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+const http = (status: number) => () => new Response("", { status, headers: { location: "/x" } });
+const away = (name: string) => () => {
+  throw Object.assign(new Error("away"), { name });
+};
+for (const [why, answers, want] of [
+  ["timed out, then ok", [away("TimeoutError"), okay], [true, null, 2]],
+  ["could not connect, then ok", [away("TypeError"), okay], [true, null, 2]],
+  ["503, then ok", [http(503), okay], [true, null, 2]],
+  ["twice down is down", [http(503), http(502), okay], [false, "HTTP 502", 2]],
+  ["twice too slow", [away("TimeoutError"), away("TimeoutError"), okay], [false, "timed out", 2]],
+  ["a refused key", [http(401), okay], [false, "HTTP 401", 1]],
+  ["gone", [http(404), okay], [false, "HTTP 404", 1]],
+  ["a redirect", [http(302), okay], [false, "redirected", 1]],
+  ["not JSON", [() => new Response("<html>"), okay], [false, "not JSON", 1]],
+] as const) {
+  clearDmKnowledgeCache();
+  hits = [];
+  reply = async () => answers[hits.length - 1]!();
+  const r = (await fetchDmKnowledge("c1", { ...b, sources: [b.sources[1]!] }, { now: t0, fetchImpl: fakeFetch })).results[0]!;
+  assert.deepEqual([r.ok, r.error, hits.length], want, why);
+}
 clearDmKnowledgeCache();
 
 // ---- 11. review fixes: redirects, web pages, phones, the agency guard, prices with sources ----
@@ -361,6 +384,100 @@ reply = async (url) => (url.includes("/api/bot/quote") ? quoteReply() : json(fle
 const withSources = { sources: [{ kind: "fleet" as const, url: "https://dudrents.biz/api/bot/fleet-availability" }], sourceKey: SECRET };
 // The fleet line carries the deposit, so a deposit question is answered from the Live section (C23).
 assert.match(knowledgeBlock([res("fleet", fleetJson)]), /^- Corvette C8 \(corvette-c8\): \$399\/day\. Deposit \$1000 refundable\. Available now\. Open in the next 30 days: 2026-12-03\. Book: /m);
+
+// The delivery fees: the website's quote of the first car lists them, read once with the fleet and kept with it for its minute.
+const feesOf = async (over: Record<string, unknown> = {}, now = t0) => {
+  hits = [];
+  reply = async (url) => (url.includes("/api/bot/quote") ? quoteReply() : json({ ...fleetJson, ...over }));
+  const { results } = await fetchDmKnowledge("fees", { ...turnBrand, ...withSources }, { now, fetchImpl: fakeFetch });
+  return [results[0]!.ok, /^Delivery fee: .*$/m.exec(knowledgeBlock(results))?.[0] ?? null, hits.filter((h) => h.url.includes("/api/bot/quote")).length];
+};
+const feeLine = "Delivery fee: Palm Beach $100, Broward $100, Miami-Dade $150. Pick up is free.";
+assert.deepEqual(await feesOf(), [true, feeLine, 1]);
+assert.deepEqual([hits[1]!.url, hits[1]!.auth], ["https://dudrents.biz/api/bot/quote?slug=corvette-c8&days=1", `Bearer ${SECRET}`], "the first car, one day, no start, with the brand's key");
+assert.deepEqual(await feesOf({}, later(59_000)), [true, feeLine, 0], "one quote read a minute");
+assert.equal(hits.length, 0);
+assert.deepEqual(await feesOf({}, later(60_000)), [true, feeLine, 1], "then both are read again");
+for (const [why, answer] of [["down", () => json({}, 503)], ["not a price", () => json({ slug: "corvette-c8" })], ["no fees in it", () => json({ ...siteQuote, delivery: [] })]] as const) {
+  clearDmKnowledgeCache();
+  quoteReply = answer;
+  assert.deepEqual((await feesOf()).slice(0, 2), [true, null], `the quote is ${why}: the fleet stands, the line is missing`);
+  assert.equal((await feesOf({}, later(1_000)))[2], 0, "and the fleet is kept for its minute as before");
+}
+quoteReply = () => json(siteQuote);
+clearDmKnowledgeCache();
+assert.deepEqual(await feesOf({ delivery: [{ area: "Broward", fee: 90 }, { area: "Nowhere" }] }), [true, "Delivery fee: Broward $90. Pick up is free.", 0], "a fleet that lists its own fees needs no quote");
+clearDmKnowledgeCache();
+assert.deepEqual(await feesOf({ cars: [] }), [true, null, 0], "no car, no quote to ask");
+// The quote has the time the fleet left of its two tries: a slow fleet and a quote that hangs never make a reply wait longer.
+const given: number[] = [];
+const realTimeout = AbortSignal.timeout;
+AbortSignal.timeout = (ms: number) => (given.push(ms), realTimeout(ms));
+const timed = async (timeoutMs: number, fleetMs: number, quoteMs: number) => {
+  clearDmKnowledgeCache();
+  given.length = 0;
+  reply = (url, signal) =>
+    new Promise((done, stop) => {
+      const quoteRead = url.includes("/api/bot/quote");
+      setTimeout(() => done(json(quoteRead ? siteQuote : fleetJson)), quoteRead ? quoteMs : fleetMs);
+      if (quoteRead) signal?.addEventListener("abort", () => stop(signal.reason));
+    });
+  const [r] = (await fetchDmKnowledge("fees", { ...turnBrand, ...withSources }, { now: t0, fetchImpl: fakeFetch, timeoutMs })).results;
+  return [r!.ok, /^Delivery fee: /m.test(knowledgeBlock([r!])), given.length];
+};
+assert.deepEqual(await timed(200, 100, 500), [true, false, 3], "a quote that hangs: the fleet stands, the line is missing");
+// 100 of the 400 are gone: 150 for each try of the quote at most. A timer may run a little early.
+assert.ok(given[1]! <= 155 && given[2]! <= 155, `the quote waits for what is left: ${given}`);
+assert.deepEqual(await timed(5_000, 1, 40), [true, true, 2], "a quote that answers in its time gives the line");
+AbortSignal.timeout = realTimeout;
+clearDmKnowledgeCache();
+reply = async (url) => (url.includes("/api/bot/quote") ? quoteReply() : json(fleetJson));
+// A listed fee may be said on its own, with no car and no quote. Any other number still stops.
+for (const said of ["Yea we deliver to Miami, its 150", "Miami is a 150 delivery fee. Which car?"]) assert.deepEqual(sent(await turn("Im in Miami", withSources, { bubbles: [said] })), ["reply", "none", [said]]);
+assert.deepEqual(sent(await turn("Im in Miami", withSources, { bubbles: ["Delivery to Miami is 125"] })), ["handoff", "deal", [DM_AI_HOLDING]], "a fee the website does not list");
+// And only as the delivery fee it is: never a discount, a rate, a deposit or a count, and never another area's fee. Our
+// own earlier line with the fee in it changes nothing.
+const feeSaid: Partial<DmAiTurnInput<Written>> = { lines: [{ direction: "in", text: "you deliver to dade?" }, { direction: "out", text: "Yea, delivery is $150" }, { direction: "in", text: "ok" }] };
+for (const [said, action] of [
+  ["Miami-Dade delivery is 100", "handoff"],
+  ["I can do 100 off", "handoff"],
+  ["Its 150 a day", "handoff"],
+  ["Deposit is 100", "handoff"],
+  ["I can take 150 dollars off", "handoff"],
+  ["150 for the weekend", "handoff"],
+  ["Comes with 150 miles a day", "handoff"],
+  ["A discount of 100 works", "handoff"],
+  ["I can knock off 150", "handoff"],
+  ["Yea we deliver to Miami-Dade, its 100", "handoff"],
+  ["Its $150 to Broward", "handoff"],
+  ["100 to Miami-Dade or 150 to Palm Beach", "handoff"],
+  ["Miami-Dade delivery is 150", "reply"],
+  ["Its $100 to Palm Beach or Broward, 150 to miami dade", "reply"],
+  ["Palm Beach & Broward are 100, Miami-Dade is 150", "reply"],
+  ["Miami-Dade is 150 but its 100 to Broward", "reply"],
+  ["Pick up in West Palm Beach is free, delivery is 150", "reply"],
+  ["We deliver Palm Beach, Broward & Miami-Dade, Fort Lauderdale is 100", "reply"],
+  ["C8 is 399 a day with a 1000 deposit, delivery to Broward is 100", "reply"],
+  ["Might be free since you're close, if not its 100", "reply"],
+  ["Pick up is free, drop off 150", "reply"],
+] as const) {
+  for (const more of [{}, feeSaid]) assert.equal((await turn("ok", withSources, { bubbles: [said] }, more)).d.action, action, said);
+}
+// A number the website also gives for something else is not taken for the fee of the area named next to it.
+const underage: Partial<DmAiTurnInput<Written>> = { knowledge: [{ kind: "page", title: "dudrents.com/faq", text: "Underage drivers: 18 to 20 pay a $100 fee." }] };
+for (const [said, action] of [
+  ["Delivery to Miami-Dade is 150, and under 21 theres a 100 fee", "reply"],
+  ["Miami-Dade delivery is 100", "handoff"],
+] as const) assert.equal((await turn("Im 19 in dade, can you deliver", withSources, { bubbles: [said] }, underage)).d.action, action, said);
+// What a story they replied to shows is in the chat the model reads, and a number on it is not a price.
+const onStory = await turn("how much", withSources, { bubbles: ["Its 275 a day"] }, { lines: [{ direction: "in", text: "how much", kinds: ["story_reply"], story: { kind: "car", car: "Corvette C8", about: "Corvette, $275 a day" } }] });
+assert.match(onStory.prompt.user, /^THEM: \[replied to your story, which shows Corvette C8: "Corvette, \$275 a day"\] how much$/m);
+assert.deepEqual(sent(onStory), ["handoff", "deal", [DM_AI_HOLDING]], "a price only from the story is held back");
+clearDmKnowledgeCache();
+quoteReply = () => json({}, 503);
+assert.deepEqual(sent(await turn("Im in Miami", withSources, { bubbles: ["Delivery to Miami is 150"] })), ["handoff", "deal", [DM_AI_HOLDING]], "nor one that could not be read");
+quoteReply = () => json(siteQuote);
+clearDmKnowledgeCache();
 
 // A handoff rule does not skip the model any more: it forces the handoff, and the model still picks the label and writes the holding line.
 const ruled = await turn("How much is the Urus this weekend?");
@@ -493,10 +610,10 @@ reply = async (url) => (url.includes("/api/bot/quote") ? quoteReply() : json({},
 hits = [];
 const down2 = await turn("is the Corvette free tomorrow?", withSources);
 assert.deepEqual(sent(down2), ["handoff", "site_down", [DM_AI_HOLDING]]);
-assert.equal(hits.length, 2, "read once more before a person takes over (C28)");
+assert.equal(hits.length, 2, "read once more before a person takes over (C28), and never more");
 assert.match(down2.prompt.volatile, /^These live sources could not be read just now: Fleet and availability\./m);
 assert.equal((await turn("where are you located?", withSources)).d.action, "reply", "a question that does not need it is still answered");
-assert.equal(hits.length, 3, "and is not read twice");
+assert.equal(hits.length, 4);
 // One slow answer: the second read has it, so the chat is answered and stays with the AI.
 let reads = 0;
 reply = async (url) => (url.includes("/api/bot/quote") ? quoteReply() : reads++ ? json(fleetJson) : json({}, 500));
@@ -759,7 +876,8 @@ const elsewhere = await turn("Im 19, do you have a yacht for saturday", every, {
   knowledge: [{ kind: "page", title: "dudrents.com/faq", text: "Underage drivers: 18 to 20 pay a $100 fee." }],
   lines: [{ direction: "in", text: "Can you knock some off?" }, { direction: "out", text: "How many days?" }, { direction: "in", text: "Im 19, do you have a yacht for saturday" }],
 });
-assert.equal(served, 2 * kinds.length, "every source was read again, with a new time on it");
+assert.equal(served, 2 * (kinds.length + 1), "every source was read again, the delivery fees too, with a new time on it");
+assert.match(live, /^Delivery fee: Palm Beach \$100, Broward \$100, Miami-Dade \$150\. Pick up is free\.$/m);
 assert.equal(elsewhere.prompt.live, live, "the other account, another chat, 7 minutes later and with a yacht question: the same bytes");
 assert.equal(await livePart({}, later(9 * 3_600_000)), live, "and all day long");
 assert.doesNotMatch(live, /generatedAt|dud\.rents_|10:00/, "no time of a read, no handle");

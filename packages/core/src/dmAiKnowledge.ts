@@ -19,6 +19,7 @@ import {
   type DmAiChannel,
   type DmAiDecision,
   type DmAiFacts,
+  type DmAiFee,
   type DmAiHandoffCode,
   type DmAiLabel,
   type DmAiLine,
@@ -227,7 +228,15 @@ const cache = new Map<string, DmKnowledgeResult>();
 /** Checks start each case clean. */
 export const clearDmKnowledgeCache = (): void => cache.clear();
 
-async function readSource(s: DmAiSource, headers: Record<string, string>, fetchImpl: typeof fetch, timeoutMs: number, now: Date): Promise<DmKnowledgeResult> {
+/** A site that was only slow or away for a moment. Anything else (a refused key, a page that is no JSON) would answer the same again. */
+const PASSING = /^(?:timed out|could not connect|HTTP 5\d\d)$/;
+/** One read, and one more right away when the first one failed in passing: a read takes two timeouts at most. */
+async function readSource(...a: Parameters<typeof readOnce>): Promise<DmKnowledgeResult> {
+  const r = await readOnce(...a);
+  return PASSING.test(r.error ?? "") ? readOnce(...a) : r;
+}
+
+async function readOnce(s: DmAiSource, headers: Record<string, string>, fetchImpl: typeof fetch, timeoutMs: number, now: Date): Promise<DmKnowledgeResult> {
   const base = { kind: s.kind, url: s.url, label: DM_AI_SOURCE_INFO[s.kind].label, fetchedAt: now };
   const fail = (error: string): DmKnowledgeResult => ({ ...base, ok: false, error, data: null });
   try {
@@ -254,7 +263,9 @@ async function readSource(s: DmAiSource, headers: Record<string, string>, fetchI
  * Every source of the brand, in parallel, each read cached for one minute per
  * client. A failed read is never cached, so the next call reads it again: one
  * slow answer must not stand for a minute. fresh skips the cache. The alert
- * source is skipped: it is not knowledge.
+ * source is skipped: it is not knowledge. A fleet that does not list the
+ * delivery fees gets them from the site's quote of its first car, kept with it
+ * for the same minute.
  */
 export async function fetchDmKnowledge(
   clientId: string,
@@ -263,13 +274,23 @@ export async function fetchDmKnowledge(
 ): Promise<DmKnowledge> {
   const now = opts.now ?? new Date();
   const headers = sourceHeaders(b);
+  const timeoutMs = opts.timeoutMs ?? 6000;
   const results = await Promise.all(
     b.sources.filter((s) => s.kind !== "alert").map(async (s) => {
       const key = `${clientId}|${s.kind}|${s.url}`;
       const hit = cache.get(key);
       if (!opts.fresh && hit && now.getTime() - hit.fetchedAt.getTime() < CACHE_MS) return hit;
+      const from = Date.now();
       // A web page source never gets the key: it is for the brand's own JSON sources.
-      const r = await readSource(s, s.kind === "page" ? {} : headers, opts.fetchImpl ?? fetch, opts.timeoutMs ?? 6000, now);
+      const r = await readSource(s, s.kind === "page" ? {} : headers, opts.fetchImpl ?? fetch, timeoutMs, now);
+      const d = obj(r.data);
+      const slug = s.kind === "fleet" && Array.isArray(d.cars) && !Array.isArray(d.delivery) ? obj(d.cars[0]).slug : null;
+      if (typeof slug === "string") {
+        // In the time the fleet left of its two tries, so a reply never waits longer for it.
+        const left = Math.max(0, Math.floor((2 * timeoutMs - (Date.now() - from)) / 2));
+        const q = await fetchDmQuote({ ...b, sources: [s] }, { slug, days: 1, start: "", area: "" }, { now, fetchImpl: opts.fetchImpl, timeoutMs: left });
+        if (q) r.data = { ...d, delivery: q.delivery };
+      }
       if (r.ok) cache.set(key, r);
       else cache.delete(key);
       return r;
@@ -344,6 +365,14 @@ function fleetLines(d: Obj): string[] {
   });
 }
 
+const feesOf = (d: Obj): DmAiFee[] =>
+  (Array.isArray(d.delivery) ? d.delivery : []).map(obj).filter((x) => typeof x.area === "string" && typeof x.fee === "number").map((x) => ({ area: x.area as string, fee: x.fee as number }));
+/** The delivery fees as one line after the cars. Empty when the website did not give them. */
+function deliveryLine(d: Obj): string {
+  const fees = feesOf(d);
+  return fees.length ? `\nDelivery fee: ${fees.map((x) => `${x.area} $${x.fee}`).join(", ")}. Pick up is free.` : "";
+}
+
 const BLOCK_CAP = 12000;
 
 /** Guides as one line each (title, topic, link), so all 50 fit. */
@@ -354,7 +383,7 @@ function articleLines(d: Obj): string[] {
   });
 }
 
-/** The live sources as plain text: one line per car for the fleet, compact JSON for the rest. */
+/** The live sources as plain text: one line per car for the fleet and one for the delivery fees, compact JSON for the rest. */
 export function knowledgeBlock(results: DmKnowledgeResult[]): string {
   return results
     .map((r) => {
@@ -364,7 +393,7 @@ export function knowledgeBlock(results: DmKnowledgeResult[]): string {
       // The time of the read: it changes on every read, and this text is cached.
       delete d.generatedAt;
       const head = `LIVE SOURCE: ${r.label} (from ${typeof d.url === "string" ? d.url : r.url})`;
-      if (Array.isArray(d.cars)) return `${head}\n${fleetLines(d).join("\n")}`;
+      if (Array.isArray(d.cars)) return `${head}\n${fleetLines(d).join("\n")}${deliveryLine(d)}`;
       if (Array.isArray(d.articles)) return `${head}\n${articleLines(d).join("\n")}`;
       const json = JSON.stringify(data) ?? "null";
       return `${head}\n${json.length > BLOCK_CAP ? `${json.slice(0, BLOCK_CAP)} ...(cut)` : json}`;
@@ -379,6 +408,9 @@ export const knowledgeCars = (results: DmKnowledgeResult[]): DmAiCar[] =>
     .map(obj)
     .filter((c) => typeof c.name === "string" && typeof c.slug === "string" && typeof c.dailyRate === "number")
     .map((c) => ({ name: c.name as string, slug: c.slug as string, rate: c.dailyRate as number, deposit: typeof c.deposit === "number" ? c.deposit : null }));
+
+/** The live delivery fees, as the price check reads them (dmAiGuard's fees). */
+const knowledgeFees = (results: DmKnowledgeResult[]): DmAiFee[] => results.flatMap((r) => (r.ok && Array.isArray(obj(r.data).cars) ? feesOf(obj(r.data)) : []));
 
 /** Every promo code the live sources hold: the values under a key named code. */
 function promoCodes(results: DmKnowledgeResult[]): string[] {
@@ -741,14 +773,9 @@ export async function dmAiTurn<W extends { text: string; refused: boolean }>(i: 
   const text = follow ? null : i.text;
   // Not only their newest message: "STOP" followed by "seriously", a reason or a photo still stops.
   if (i.rules && (dmAiOptOut(text) || (!follow && dmAiOptOutIn(i.lines)))) return { step: "optout", reason: DM_AI_OPT_OUT_WHY, sources: [] };
-  const read = async () => (await fetchDmKnowledge(i.clientId, i.brand, { now: i.now, fetchImpl: i.fetchImpl })).results;
-  let sources = await read();
-  let gap = knowledgeGap(text, sources);
-  // A handed off chat stays with the team until a person lets the AI back in, so one slow answer is read once more first.
-  if (gap) {
-    sources = await read();
-    gap = knowledgeGap(text, sources);
-  }
+  // One slow answer never hands a chat off: readSource already read it once more.
+  const sources = (await fetchDmKnowledge(i.clientId, i.brand, { now: i.now, fetchImpl: i.fetchImpl })).results;
+  const gap = knowledgeGap(text, sources);
   // With live sources, listed prices are answered from them: the price topic stays out, custom deals still hand off.
   const ruleSettings = sources.length ? { ...i.settings, handoffTopics: i.settings.handoffTopics.filter((t) => t !== "price") } : i.settings;
   const rule = i.rules ? dmAiHandoffMatch(text, ruleSettings) : null;
@@ -837,6 +864,10 @@ export async function dmAiTurn<W extends { text: string; refused: boolean }>(i: 
   const year = i.now.getUTCFullYear();
   const wrote = decision;
   const cars = knowledgeCars(sources);
+  // A delivery fee passes as a delivery fee only (the guard's fees). In allowed it would pass as a discount, a rate or a
+  // deposit too, so it is taken out of there: the line of the live block, and our own earlier lines about delivery.
+  const fees = knowledgeFees(sources);
+  const noFee = (t: string | null) => (/deliver|entreg/i.test(t ?? "") ? t!.replace(/\d[\d,]*(?:\.\d{1,2})?/g, (n) => (fees.some((f) => f.fee === Number(n.replace(/,/g, ""))) ? "" : n)) : t);
   // A message that asks about the business and about one of the cars: the car is the lead, and its price may be said.
   const alsoRents = RENT_WHEN.test(freshIn.join(" ")) || dmAiNamesCar(freshIn.join(" "), cars);
   if (alsoRents && decision.label === "ebook") decision = { ...decision, label: "booking" };
@@ -845,10 +876,11 @@ export async function dmAiTurn<W extends { text: string; refused: boolean }>(i: 
     locked: i.labelLocked ? i.label : null,
     native: i.native,
     cars,
+    fees,
     quote: decision.quote.slug ? await fetchDmQuote(i.brand, decision.quote, { now: i.now, fetchImpl: i.fetchImpl }) : null,
     // Never their own lines, never a video transcript or the ebook: a number they typed, the owner said on camera or a chapter gives is not a price.
     allowed: [
-      block,
+      block.replace(/^Delivery fee: .*$/gm, ""),
       topicBlock,
       pinned,
       ...picked.filter((c) => c.kind !== "transcript" && c.kind !== "book").map((c) => c.text),
@@ -858,7 +890,7 @@ export async function dmAiTurn<W extends { text: string; refused: boolean }>(i: 
       ...i.settings.links.map((l) => l.url),
       i.brand.contactEmail,
       `${year} ${year + 1}`,
-      ...i.lines.filter((l) => l.direction === "out").map((l) => l.text),
+      ...i.lines.filter((l) => l.direction === "out").map((l) => noFee(l.text)),
     ],
   });
   // The ebook is for sale. Out of free answers, with a figure of the book in it, or with an answer the rules above took

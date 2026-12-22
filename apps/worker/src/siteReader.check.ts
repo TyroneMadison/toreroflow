@@ -212,6 +212,14 @@ web.set("https://cars.example/api/bot/fleet", () => new Response("down", { statu
 const blind = await refused("https://cars.example/about?x=1", /live sources could not be read just now \(Fleet and availability: HTTP 503\)/, "the live sources are down");
 assert.equal(fetched("/about"), 0);
 assert.equal(blind.status, "failed");
+// A read has 15 seconds here, more than in a reply, and one 503 is tried once more: the page is read.
+let hiccups = 1;
+clearDmKnowledgeCache();
+web.set("https://cars.example/api/bot/fleet", () => (hiccups-- > 0 ? new Response("down", { status: 503 }) : new Response(JSON.stringify({ cars: [] }), { headers: { "content-type": "application/json" } })));
+web.set("https://cars.example/about?x=0", web.get("https://cars.example/about")!);
+assert.equal((await page("https://cars.example/about?x=0")).status, "ready", "one slow or busy moment of the website stops nothing");
+assert.equal(hiccups, -1, "asked twice");
+assert.deepEqual(timeouts.slice(0, 2), [15_000, 15_000]);
 // The note says the real reason, so the person knows what to fix: the website refused the saved key, or no key is saved yet.
 clearDmKnowledgeCache();
 web.set("https://cars.example/api/bot/fleet", () => new Response("no", { status: 401 }));

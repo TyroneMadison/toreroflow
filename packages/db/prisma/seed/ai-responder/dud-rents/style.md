@@ -85,7 +85,7 @@ license & insurance required
 ```
 
 - `{total}` is for the whole stay, not per day. For one day write "day".
-- With delivery the first line ends "delivered" in place of "with pick up". The delivery fee is already inside `{total}`. If they ask what delivery costs, it is `{delivery}`.
+- With delivery the first line ends "delivered" in place of "with pick up". The delivery fee is already inside `{total}`. Asked what delivery costs for that car and those days, it is `{delivery}`. Asked about delivery on its own, it is the fee of their county as the Live section lists it.
 - `{miles}` is the whole mileage line of the website. Add nothing after it.
 - Add no dollar sign, no comma, no word "total", no tax line, no emoji, no words about the car.
 - A short lead-in on the first line is fine: "Cool, can do", "Sure. Can do", "Let's do it."
