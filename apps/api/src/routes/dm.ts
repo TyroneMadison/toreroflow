@@ -16,7 +16,6 @@ import {
   DM_STAGES,
   DM_STATUSES,
   DM_TEXT_MAX,
-  dmAiLikePreview,
   dmAiSettingsOf,
   dmPlatformOf,
   replyWindow,
@@ -349,17 +348,14 @@ export async function dmRoutes(app: FastifyInstance): Promise<void> {
     const aiSent = newest.length
       ? await prisma.dmAiDraft.findMany({
           where: { ...sentByAi, OR: newest.map((n) => ({ threadId: n.threadId, sentAt: n._max.sentAt })) },
-          select: { threadId: true, kind: true, bubbles: true, createdAt: true, sentAt: true },
+          select: { threadId: true, bubbles: true, createdAt: true, sentAt: true },
         })
       : [];
     const byAi = new Set(
       aiSent
         .filter((d) => {
           const t = page.find((x) => x.id === d.threadId);
-          if (!t) return false;
-          // A like is no message, so it has no time of its own on the chat: its line is one only the AI writes.
-          if (d.kind === "like") return dmAiLikePreview(d.bubbles[0] ?? "") === t.lastPreview;
-          return previewOf(d.bubbles.at(-1), []) === t.lastPreview && aiRowHolds(d, t.lastMessageAt);
+          return !!t && previewOf(d.bubbles.at(-1), []) === t.lastPreview && aiRowHolds(d, t.lastMessageAt);
         })
         .map((d) => d.threadId),
     );

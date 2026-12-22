@@ -20,7 +20,6 @@ import {
   DM_AI_FOLLOW_MS,
   dmAiFollowAt,
   dmAiLeadType,
-  dmAiLikePreview,
   dmAiNoDraft,
   dmAiNoFollow,
   dmAiOneMessage,
@@ -712,17 +711,6 @@ async function queueLike(t: ThreadRow, to: { id: string; at: Date }, emoji: stri
       if (!isUniqueViolation(e)) throw e;
     });
 }
-/**
- * Whether Instagram can show the last n story replies that came with no text.
- * What it cannot show may be a voice note, a photo or a GIF with a question
- * in it: that is no emoji to like. Not knowing is a no.
- */
-async function wordlessShown(t: ThreadRow, n: number): Promise<boolean> {
-  if (!n) return true;
-  const rows = await prisma.dmMessage.findMany({ where: { threadId: t.id, direction: "in", text: null, unsentAt: null }, orderBy: [{ sentAt: "desc" }, { id: "desc" }], take: n, select: { externalId: true } });
-  const shown = await Promise.all(rows.map((m) => igMessage(tokenOf(t.dmAccount) ?? "", m.externalId).then((x) => x.is_unsupported === false, () => false)));
-  return shown.every(Boolean);
-}
 /** The likes the model picks are for now and then: one in a chat in 24 hours, the ones on their stories included. */
 const likedToday = async (threadId: string, now: Date): Promise<boolean> =>
   !!(await prisma.dmAiDraft.findFirst({ where: { threadId, kind: "like", status: { in: ["queued", "sending", "sent"] }, createdAt: { gt: new Date(now.getTime() - DAY) } }, select: { id: true } }));
@@ -807,12 +795,8 @@ export async function draftThread(threadId: string, origin: "auto" | "request", 
   // An emoji on a story: a like, no words, and no call to pay for.
   const storyLike = origin === "auto" && !optOut ? dmAiStoryLike(chat.lines) : null;
   if (storyLike) {
-    const fresh = chat.lines.slice(chat.lines.map((l) => l.direction).lastIndexOf("out") + 1);
-    if (t.source === "native" && !(await wordlessShown(t, fresh.filter((l) => !l.text?.trim()).length))) {
-      return finish({ status: "skipped", reason: "Instagram does not show what they sent on the story: a person has to look" });
-    }
     if (!noReply) await queueLike(t, chat.lastIn, storyLike, settings);
-    return finish({ status: "skipped", reason: "No reply needed: an emoji on a story" });
+    return finish({ status: "skipped", reason: chat.lastIn.text ? "No reply needed: an emoji on a story" : "A story reply with no words" });
   }
   // C27: a chat that had 12 replies written in a day is not written for again. An opt-out is still read: it costs no call.
   if (origin === "auto" && !optOut) {
@@ -1038,42 +1022,37 @@ async function followLate(t: ThreadRow, base: string, now: Date): Promise<string
 }
 
 /**
- * Whether a like is the whole answer: its own turn needed no reply, and
- * nothing else they asked since our last message still waits for a person (a
- * draft, a handoff, a reply that failed or was not allowed out).
- */
-async function likeAnswers(threadId: string, mid: string): Promise<boolean> {
-  const out = await prisma.dmMessage.findFirst({ where: { threadId, direction: "out", unsentAt: null }, orderBy: { sentAt: "desc" }, select: { sentAt: true } });
-  const rows = await prisma.dmAiDraft.findMany({ where: { threadId, kind: { not: "like" }, createdAt: { gt: out?.sentAt ?? new Date(0) } }, select: { forExternalId: true, status: true, bubbles: true } });
-  const waits = (r: (typeof rows)[number]) =>
-    ["draft", "handoff"].includes(r.status) || (r.status === "failed" && !r.forExternalId.includes("#")) || (r.status === "skipped" && r.bubbles.length > 0);
-  return rows.some((r) => r.forExternalId === mid && r.status === "skipped") && !rows.some(waits);
-}
-
-/**
  * One due like: the reaction goes on their message, and the Inbox shows it
- * there. When the like was the answer, the chat is on our side, so it does
- * not wait in Needs you.
+ * there. It is no answer: the chat stays where it was, so a like never takes
+ * a question that still waits out of Needs you.
  */
 async function sendLike(t: ThreadRow, d: DmAiDraft, mid: string, clock: () => Date, finish: (data: Prisma.DmAiDraftUpdateInput) => Promise<unknown>): Promise<boolean> {
+  const token = tokenOf(t.dmAccount)!;
   let emoji: string;
   try {
-    emoji = await igReact(tokenOf(t.dmAccount)!, t.contact.externalId, mid, d.bubbles[0]!);
+    // Asked of Instagram first, because our own rows cannot tell: a story reply with no text can be a voice note it
+    // does not show, and a reaction tapped on the phone is on no row when the message came in by a sync.
+    const m = await igMessage(token, mid);
+    const no = m.is_unsupported
+      ? "Instagram does not show what they sent: a person has to look"
+      : m.reactions?.data?.some((r) => r.users?.some((u) => u.id === t.dmAccount.externalId))
+        ? "A person reacted to it already"
+        : null;
+    if (no) {
+      await finish({ status: "discarded", reason: no, sendAt: null });
+      return false;
+    }
+    emoji = await igReact(token, t.contact.externalId, mid, d.bubbles[0]!);
   } catch (e) {
     if (e instanceof InstagramError && e.tokenInvalid) await markRevoked(t.dmAccount, e.message);
     await finish({ status: "failed", reason: msg(e), sendAt: null });
     return false;
   }
   await finish({ status: "sent", sentHow: "auto", sentAt: clock(), bubbles: [emoji] });
-  const { clientId } = t.dmAccount;
   const on = await prisma.dmMessage.findUnique({ where: { threadId_externalId: { threadId: t.id, externalId: mid } }, select: { id: true, reactions: true } });
   if (on) {
     await prisma.dmMessage.update({ where: { id: on.id }, data: { reactions: { ...(on.reactions as Record<string, string> | null), you: emoji } } });
-    await publishDmEvent({ clientId, threadId: t.id, messageId: on.id, kind: "reaction" });
-  }
-  if (await likeAnswers(t.id, mid)) {
-    await prisma.dmThread.updateMany({ where: { id: t.id, lastInboundAt: t.lastInboundAt }, data: { lastDirection: "out", lastPreview: dmAiLikePreview(emoji) } });
-    await publishDmEvent({ clientId, threadId: t.id, kind: "thread" });
+    await publishDmEvent({ clientId: t.dmAccount.clientId, threadId: t.id, messageId: on.id, kind: "reaction" });
   }
   return true;
 }
@@ -1145,8 +1124,7 @@ export async function sendDueDrafts(now = new Date()): Promise<number> {
     // The message it answers (for a follow-up, the one its question answered).
     const base = d.forExternalId.split("#")[0]!;
     // They took that message back while this waited: nothing is said to a message that is gone.
-    const about = await prisma.dmMessage.findUnique({ where: { threadId_externalId: { threadId: t.id, externalId: base } }, select: { unsentAt: true, reactions: true } });
-    if (about?.unsentAt) {
+    if ((await prisma.dmMessage.findUnique({ where: { threadId_externalId: { threadId: t.id, externalId: base } }, select: { unsentAt: true } }))?.unsentAt) {
       await finish({ status: "discarded", reason: "They took the message back", sendAt: null });
       continue;
     }
@@ -1154,11 +1132,6 @@ export async function sendDueDrafts(now = new Date()): Promise<number> {
     // newer message, and "handed to the team" is the one gate that must not stop it. Every other gate holds.
     const holding = d.kind === "handoff";
     const like = d.kind === "like";
-    // A message holds one reaction of ours: the one the owner tapped stays.
-    if (like && (about?.reactions as Record<string, string> | null)?.you) {
-      await finish({ status: "discarded", reason: "A person reacted to it already", sendAt: null });
-      continue;
-    }
     // No fresh turn would read a STOP they wrote after the handoff, so it is read here: the same stop as in
     // draftThread, anywhere in what they wrote since our last message.
     const said = holding ? await chatOf(t, at) : null;

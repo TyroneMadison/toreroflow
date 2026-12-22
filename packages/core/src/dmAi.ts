@@ -1456,17 +1456,14 @@ export interface DmAiLine {
   story?: DmAiStory;
 }
 
-/** The line a chat's row shows after a like that was the whole answer. */
-export const dmAiLikePreview = (emoji: string): string => `Reacted ${emoji} to their message`;
-
 /** Only emoji, or nothing at all: Instagram sends some story reactions with no text. A question mark emoji asks something. */
 const EMOJI_ONLY = /^(?:(?![❓❔⁉])[\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\uFE0F\u200D\u20E3\s])*$/u;
 const SOUR = /[👎🖕💩🤮🤢🤡😡🤬😠]/u;
 /**
  * All they sent since our last message is an emoji on our story: it gets a
  * like and no words, and no model is asked. The emoji to like it with, or null.
- * One with no text can also be a GIF, a photo or a voice note that Instagram
- * does not show: the worker asks Instagram which before it likes it.
+ * One with no text can also be a voice note or a photo that Instagram does not
+ * show: the worker asks Instagram before it likes one.
  */
 export function dmAiStoryLike(lines: DmAiLine[]): string | null {
   const fresh = lines.slice(lines.map((l) => l.direction).lastIndexOf("out") + 1);

@@ -402,6 +402,7 @@ export interface IgApiMessage {
   shares?: { data?: { link?: string; name?: string; description?: string; id?: string }[] };
   story?: { reply_to?: { link?: string; id?: string }; mention?: { link?: string; id?: string } };
   is_unsupported?: boolean;
+  reactions?: { data?: { emoji?: string; users?: { id?: string }[] }[] };
 }
 
 const isPermalink = (u?: string | null) => Boolean(u && /^https:\/\/(www\.)?instagram\.com\//.test(u));

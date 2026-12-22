@@ -855,8 +855,6 @@ listRows = [
   aiThread({ id: "tc", aiLabel: "spam", lastDirection: "in", lastPreview: "Pick up or delivery?" }),
   // The owner answered from the Instagram app with the very words the AI used the day before: his line, not the AI's.
   aiThread({ id: "td", lastDirection: "out", lastPreview: "bet", lastMessageAt: minsAgo(2) }),
-  // The AI's like was the whole answer, on a message from before the like.
-  aiThread({ id: "te", lastDirection: "out", lastPreview: "Reacted \u2764\uFE0F to their message", lastMessageAt: minsAgo(60) }),
 ];
 labelGroups = [{ aiLabel: "booking", _count: { _all: 2 } }, { aiLabel: "spam", _count: { _all: 1 } }];
 aiDrafts = [
@@ -866,19 +864,18 @@ aiDrafts = [
   sentByAi({ threadId: "tb", bubbles: ["An earlier reply of the AI"] }),
   sentByAi({ threadId: "tc", bubbles: ["Pick up or delivery?"] }),
   sentByAi({ threadId: "td", bubbles: ["bet"], sentAt: minsAgo(24 * 60), createdAt: minsAgo(24 * 60) }),
-  sentByAi({ threadId: "te", kind: "like", bubbles: ["\u2764\uFE0F"] }),
 ];
 draftLoads.length = 0;
 res = await call("GET", "/clients/c1/dm/threads?accountId=sa-ig&label=booking", VIEWER);
 assert.equal(res.statusCode, 200, res.body);
 // The list is polled: it reads one AI row a chat (its newest), however many the AI ever sent there.
-assert.deepEqual(draftLoads, [4], "one AI row for each of the four chats whose last line is ours, not the chat's whole history");
+assert.deepEqual(draftLoads, [3], "one AI row for each of the three chats whose last line is ours, not the chat's whole history");
 assert.equal(threadQueries.at(-1)!.aiLabel, "booking", "?label= picks the chats with that label");
 assert.deepEqual(res.json().labelCounts, { booking: 2, spam: 1 });
 assert.deepEqual([labelQueries.at(-1)!.aiLabel, labelQueries.at(-1)!.dmAccount.socialAccountId.in], [{ not: null }, ["sa-ig"]], "counted over the same accounts, whatever label is picked");
 assert.deepEqual(
   res.json().threads.map((t: Row) => [t.id, t.aiLabel, t.lastByAi]),
-  [["ta", "booking", true], ["tb", null, false], ["tc", "spam", false], ["td", null, false], ["te", null, true]],
+  [["ta", "booking", true], ["tb", null, false], ["tc", "spam", false], ["td", null, false]],
   "the AI wrote last only where the last line is its own newest reply, sent when that line was, and never when they wrote last",
 );
 res = await call("GET", "/clients/c1/dm/threads?accountId=sa-ig&label=vip&cursor=ta", VIEWER);
