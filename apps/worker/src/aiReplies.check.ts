@@ -188,6 +188,8 @@ fake("dmThread", {
       .map((t) => ({ id: t.id }));
   },
   update: async ({ where, data }: Row) => apply(db.threads.find((t) => t.id === where.id)!, data),
+  // The soft handoffs that already texted the owner today (one brand here).
+  count: async ({ where: { dmAccount: _brand, ...where } }: Row) => db.threads.filter((t) => match(t, where)).length,
   // C20: "we spoke last" lands only where their last message is still the one that was checked.
   updateMany: async ({ where, data }: Row) => {
     const hit = db.threads.filter((t) => match(t, where));
@@ -737,6 +739,52 @@ const tm = chat("Can I bring my own mat?");
 await aiTick(T0);
 assert.deepEqual([db.drafts[0]!.status, db.drafts[0]!.kind], ["queued", "handoff"]);
 assert.equal(tm.aiHandoffReason, "not_on_site: Not sure about mats");
+// Three texts a day for "the AI had no answer". The fourth chat goes to Needs you with no text. A deal always texts.
+reset();
+settings({ enabled: true, mode: "autopilot" });
+answer = decision({ action: "handoff", handoff: "not_on_site", bubbles: [], reason: "Not sure about mats" });
+const soft = ["Can I bring my own mat?", "Do you have mats?", "Are mats allowed?", "What about mats?"].map((q) => chat(q));
+await aiTick(T0);
+assert.deepEqual([alertCalls.length, soft.filter((t) => t.aiHandoffAt).length, soft.filter((t) => t.aiAlertAt).length], [3, 4, 3], "three texts, four chats in Needs you");
+answer = decision({ label: "booking", action: "handoff", handoff: "deal", bubbles: [] });
+chat("Can you do a better deal?");
+await aiTick(at(30));
+assert.equal(alertCalls.length, 4, "a deal is always a text");
+// So is an investor whose photo names the handoff.
+answer = decision({ label: "investor", action: "handoff", handoff: "investor", bubbles: [] });
+chat("I got this car, want to put it in your fleet");
+db.messages.at(-1)!.attachments = [{ type: "image" }];
+await aiTick(at(40));
+assert.deepEqual([alertCalls.length, alertCalls.at(-1)!.body.reason], [5, "photo"]);
+// And one Claude never answered, with the three texts of the day used up. Anyone else then only shows in Needs you.
+answer = new Error("overloaded");
+const down = [chat("Is there a mat in the back?"), chat("ok I have it ready, whats next", { aiLabel: "investor" })];
+await aiTick(at(50));
+await aiTick(at(50 + 11 * 60));
+assert.deepEqual([down.map((t) => !!t.aiHandoffAt), alertCalls.length, alertCalls.at(-1)!.body.leadType], [[true, true], 6, "investor"]);
+// A reply that used up a free answer from the ebook keeps saying so once it is sent: the next turn counts it.
+reset();
+settings({ enabled: true, mode: "autopilot" });
+setAiKnowledge(async () => [{ kind: "book", title: "Ebook.pdf", text: "Start your rental business with one car people already ask for." }]);
+answer = decision({ label: "ebook", bubbles: ["Start with one car people already ask for"], book: true });
+const teb = chat("How do I start a rental business?");
+await aiTick(T0);
+await sendDueDrafts(at(60));
+assert.deepEqual(db.drafts.map((d) => [d.status, d.reason]), [["sent", "Answered from the ebook"]]);
+says(teb, "And how do I grow the business?", 120);
+await aiTick(at(180));
+assert.match(writes.at(-1)!.volatile, /free answer 2 of 3/);
+// Held back as a draft it still says so, and it counts once a person sends it.
+convoDown = true;
+await sendDueDrafts(at(240));
+convoDown = false;
+const heldBook = db.drafts.at(-1)!;
+assert.deepEqual([heldBook.status, heldBook.reason], ["draft", "Answered from the ebook. Could not read the chat on Instagram before sending: left as a draft"]);
+Object.assign(heldBook, { status: "sent", sentHow: "as_is", sentAt: at(250) });
+says(teb, "And where do I get customers for the business?", 300);
+await aiTick(at(360));
+assert.match(writes.at(-1)!.volatile, /free answer 3 of 3/);
+setAiKnowledge(async () => []);
 // An answer that cannot be read: a quiet handoff, no line to the customer, no label.
 answer = { nonsense: true };
 const tq = chat("What do you offer?");

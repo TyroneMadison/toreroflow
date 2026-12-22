@@ -490,13 +490,15 @@ const str = { type: "string" } as const;
 export const DM_AI_DECISION_SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["label", "action", "handoff", "dates", "bubbles", "asked", "quote", "facts", "stage", "note", "reason"],
+  required: ["label", "action", "handoff", "dates", "book", "bubbles", "asked", "quote", "facts", "stage", "note", "reason"],
   properties: {
     label: { type: "string", enum: [...DM_AI_MODEL_LABELS] },
     action: { type: "string", enum: [...DM_AI_ACTIONS] },
     handoff: { type: "string", enum: [...MODEL_HANDOFFS] },
     // Before the messages, so the days are looked up before anything is written about them.
     dates: { type: "array", items: { type: "object", additionalProperties: false, required: ["slug", "days", "open"], properties: { slug: str, days: { type: "array", items: str }, open: { type: "boolean" } } } },
+    // Also before the messages: whether this turn is about what the ebook teaches.
+    book: { type: "boolean" },
     bubbles: { type: "array", items: str },
     asked: { type: "boolean" },
     quote: {
@@ -525,6 +527,8 @@ export interface DmAiDecision {
   handoff: DmAiHandoffCode | "none";
   /** Each car they asked about for dates, the days (YYYY-MM-DD), and whether the AI read it as open. dmAiTurn holds this against the website's open dates. */
   dates?: Array<{ slug: string; days: string[]; open: boolean }>;
+  /** Their question is about what the ebook teaches. After dmAiTurn: the reply used up one of the chat's free answers from it. */
+  book?: boolean;
   bubbles: string[];
   /** The last bubble asks them something: this arms the follow-ups. */
   asked: boolean;
@@ -548,6 +552,7 @@ const decisionShape = z.object({
   action: z.enum(DM_AI_ACTIONS),
   handoff: z.enum(MODEL_HANDOFFS).catch("none"),
   dates: z.array(z.object({ slug: z.string(), days: z.array(z.string()), open: z.boolean() })).catch([]),
+  book: z.boolean().catch(false),
   bubbles: z.array(z.string()).catch([]),
   asked: z.boolean().catch(false),
   quote: z.object({ slug: z.string().catch(""), days: z.number().catch(0), start: z.string().catch(""), area: z.string().catch("") }).catch(noQuote),
@@ -651,6 +656,7 @@ export function readDmAiDecision(text: string, s: Pick<DmAiSettings, "links">, e
     action,
     handoff,
     ...(d.data.dates.length ? { dates: d.data.dates } : {}),
+    ...(d.data.book ? { book: true } : {}),
     bubbles,
     asked: action === "reply" && d.data.asked && d.data.stage !== "won" && ASKS.test(bubbles[bubbles.length - 1] ?? ""),
     quote:
@@ -807,6 +813,8 @@ function carsNamed(text: string, cars: ReadonlyArray<DmAiCar>): Array<{ at: numb
     )
     .sort((a, b) => a.at - b.at);
 }
+/** Whether a text names one of the cars. */
+export const dmAiNamesCar = (text: string, cars: ReadonlyArray<DmAiCar>): boolean => carsNamed(text, cars).length > 0;
 /** What the price check knows beyond the bag of numbers: the quote's own figures and the live fleet. */
 export interface DmAiPriceCtx {
   /** The numbers the site's quote filled in: they pass in any shape. */
@@ -1274,7 +1282,7 @@ function stablePrompt(i: DmAiPromptInput): string {
     "LABELS (one per chat)",
     "- booking: wants to rent, or asks about a car, a price, dates, availability or delivery.",
     '- investor: wants to invest in the business, or to put a car they own to work with it. First ask one question: do they have a car already, or money to put in. Once they answer, hand off with the code "investor": one message with the investor page link from the knowledge, then the holding line. Never a split, a percentage, earnings or a promise.',
-    "- ebook: asks how to start or run a business like this one, or about the ebook. Give the ebook link from the knowledge. No price.",
+    "- ebook: asks how to start, run or grow a business like this one, how to invest in one of their own, or about the ebook. Give the ebook link from the knowledge. No price. Someone who wants to put money or a car into this business is an investor, not this.",
     "- business: any other real question about the business.",
     "- pitch: someone selling a service, proposing a collab or looking for a job.",
     "- personal: friends, family and personal talk with no business in it.",
@@ -1283,6 +1291,7 @@ function stablePrompt(i: DmAiPromptInput): string {
     "",
     "FIELDS",
     "- dates: each car your messages call open or out. slug: its slug from the Live fleet. days: every single day they want it as YYYY-MM-DD, from the list of coming days (2 days from tomorrow is tomorrow and the day after). open: true when all of those days are inside its open dates, false when one is not. Your messages say the same. Empty when they gave no dates.",
+    "- book: true when what they ask now is about starting, running or growing a business, investing to build one, or anything else the ebook teaches. False for renting a car, for putting money or a car into this business, and when they only ask for the ebook or its link.",
     "- bubbles: your messages, in order. Empty for ignore.",
     "- asked: true only when your last message asks them a question.",
     '- handoff: the code when the action is "handoff", else "none".',

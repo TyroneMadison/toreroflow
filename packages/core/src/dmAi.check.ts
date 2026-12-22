@@ -301,7 +301,7 @@ const walk = (node: Node, where: string): void => {
 };
 walk(DM_AI_DECISION_SCHEMA as unknown as Node, "decision");
 const props = DM_AI_DECISION_SCHEMA.properties;
-assert.deepEqual(Object.keys(props).sort(), Object.keys(read({ dates: [{ slug: "urus", days: ["2026-12-27"], open: true }] })).sort(), "the schema and the decision hold the same fields");
+assert.deepEqual(Object.keys(props).sort(), Object.keys(read({ dates: [{ slug: "urus", days: ["2026-12-27"], open: true }], book: true })).sort(), "the schema and the decision hold the same fields");
 assert.deepEqual(Object.keys(props.quote.properties).sort(), Object.keys(quoted.quote).sort());
 assert.deepEqual(Object.keys(props.facts.properties).sort(), Object.keys(read().facts).sort());
 assert.deepEqual(props.label.enum, [...DM_AI_MODEL_LABELS]);
@@ -480,9 +480,9 @@ const fixed = dmAiSettingsOf({
 const sha = (x: string) => createHash("sha256").update(x).digest("hex");
 // The time of day in the LIVE line is written by the runtime's own locale data, so it stays out of the pin.
 const whole = (i: DmAiPromptInput) => Object.values(dmAiPrompt(i)).join("\n\n").replace(/^LIVE \(read [^)]*\)$/m, "LIVE");
-assert.equal(sha(whole(promptOf({ settings: fixed }))), "f2f2c0938f86ecab9a0bcaa186f4affc9583670262001f4364e5262bbb6f90a7");
-assert.equal(sha(whole(promptOf({ handle: "", channel: "Messenger", settings: dmAiSettingsOf({ handoffTopics: [] }) }))), "9b67ff7416b84fe110528991f74b051f7d74b75a7238548f393fadccd79f9039");
-assert.equal(sha(owner.stable), "a0417d1977e51f3ba97e5de6deeb7cc753acd2dc78974bbbfc41b340ff728eb8");
+assert.equal(sha(whole(promptOf({ settings: fixed }))), "d423143417582efceef4c6700dfebbcfa0c7f57cd315a710b55ffa6f8b0ca1f9");
+assert.equal(sha(whole(promptOf({ handle: "", channel: "Messenger", settings: dmAiSettingsOf({ handoffTopics: [] }) }))), "28e7aecb5cb4770f28f88157e8d4ce07d727ecca23534cdcaa1dbd2c6d9e4a8a");
+assert.equal(sha(owner.stable), "d8cf635a45f24f2196da4c22ee240ac2ae2cba7b2b2c21c6b0f0e06cedae0bcf");
 
 // ---- TikTok gates (TT1) ----
 const tt = (patch: Partial<DmAiContext> = {}, t: Partial<DmAiContext["thread"]> = {}, s: Record<string, unknown> = {}) =>

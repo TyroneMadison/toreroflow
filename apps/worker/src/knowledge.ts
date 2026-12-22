@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import Anthropic from "@anthropic-ai/sdk";
-import { DM_AI_FILE_MAX_MB, htmlToText, pickKnowledge, toPlainText } from "@toreroflow/core";
+import { DM_AI_FILE_MAX_MB, dmAiLooksLikeBook, htmlToText, pickKnowledge, toPlainText } from "@toreroflow/core";
 import { getPrisma, KB_SCOPE } from "@toreroflow/db";
 import { env } from "./env";
 import { transcribe } from "./transcribe";
@@ -131,7 +131,7 @@ const MAX_FILE_BYTES = DM_AI_FILE_MAX_MB * 1024 * 1024;
 /** What is kept of one file here: a whole book, about 500 pages. A reply still gets only the parts that match the chat. */
 const MAX_BOOK_CHARS = 1_000_000;
 /** The kinds that have a stored file. A link is read by the site reader; a study document, a correction and a transcript have no file. */
-const FILE_KINDS = ["pdf", "text", "image", "other"];
+const FILE_KINDS = ["pdf", "text", "image", "other", "book"];
 /** Why a file could not be read, in words for the person who added it: it becomes the row's note. */
 class Unreadable extends Error {}
 const utf8 = new TextDecoder("utf-8", { fatal: true });
@@ -160,7 +160,8 @@ async function responderText(file: { clientId: string; kind: string; name: strin
   if (size > MAX_FILE_BYTES) throw new Unreadable(`This file is over ${DM_AI_FILE_MAX_MB} MB, so it was not read.`);
 
   let text = "";
-  if (file.kind === "pdf") {
+  // A book the brand sells is a PDF or a text file: its stored ending says which.
+  if (file.kind === "pdf" || (file.kind === "book" && /\.pdf$/i.test(file.storageKey))) {
     text = await pdfText(sourcePath);
     if (!text.trim()) throw new Unreadable("No text could be read from this PDF. A scanned PDF has no text in it.");
   } else if (file.kind === "image") {
@@ -252,8 +253,13 @@ async function checkPart(docs: Parameters<typeof pickKnowledge>[1], name: string
  * ends: ready (the AI may use it), review (it disagrees with the website, so
  * a person looks first) or failed (it could not be read). The note says why,
  * in words for the person who added it. Never ready with no text.
+ *
+ * A PDF or text file that reads like a book is taken for one the brand sells
+ * (kind "book") the first time it is read, so it is never given away before
+ * someone looks. The team's own switch on the row wins from then on. A book
+ * is not compared with the website: no price or rule is ever taken from it.
  */
-async function readResponderFile(file: { id: string; clientId: string; kind: string; name: string; storageKey: string }): Promise<void> {
+async function readResponderFile(file: { id: string; clientId: string; kind: string; name: string; storageKey: string; fetchedAt: Date | null }): Promise<void> {
   if (!FILE_KINDS.includes(file.kind)) return;
   let text: string;
   try {
@@ -269,10 +275,11 @@ async function readResponderFile(file: { id: string; clientId: string; kind: str
     if (!known) throw new Error(plain(error));
     return;
   }
-  const differs = await checkAgainstSite(file.clientId, file.name, text);
+  const book = file.kind === "book" || (!file.fetchedAt && ["pdf", "text"].includes(file.kind) && dmAiLooksLikeBook(file.name, text));
+  const differs = book ? null : await checkAgainstSite(file.clientId, file.name, text);
   await prisma.knowledgeFile.update({
     where: { id: file.id },
-    data: { extractedText: text, status: differs ? "review" : "ready", note: differs, fetchedAt: new Date() },
+    data: { ...(book ? { kind: "book" } : {}), extractedText: text, status: differs ? "review" : "ready", note: differs, fetchedAt: new Date() },
   });
   console.log(`[worker] knowledge file ${file.id} ${differs ? "needs a look" : "ready"} (${text.length} chars)`);
 }

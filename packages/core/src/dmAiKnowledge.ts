@@ -7,6 +7,7 @@ import {
   dmAiDeniesBot,
   dmAiGuard,
   dmAiHandoffMatch,
+  dmAiNamesCar,
   dmAiNoAnswer,
   dmAiOptOut,
   dmAiOptOutIn,
@@ -423,7 +424,7 @@ export const DM_AI_FILE_MAX_MB = 200;
 
 /** One knowledge row, as plain data: the caller reads the rows, core never does. */
 export interface DmAiDoc {
-  /** correction and study are pinned; page, transcript, pdf, text and image are picked per chat. */
+  /** correction and study are pinned; page, transcript, pdf, text and image are picked per chat; book only for the few answers a chat gets out of it. */
   kind: string;
   /** The line above its text: "dudrents.com/faq", a file name, a video title. */
   title: string;
@@ -433,6 +434,45 @@ export interface DmAiDoc {
 }
 
 const PICKED_KINDS = ["page", "transcript", "pdf", "text", "image"];
+
+/** A file the brand sells (KnowledgeFile.kind "book"): a chat gets this many answers out of it, then only its link. */
+export const DM_AI_BOOK_FREE = 3;
+/** The reason on the row of a reply that used one up. It stays on the row when it is sent: the count reads it. */
+export const DM_AI_BOOK_WHY = "Answered from the ebook";
+/** What the ebook teaches, in English and Spanish: only then does its text reach the prompt. */
+const BOOK_TOPIC =
+  /\be-?books?\b|\b(?:llc|invest\w*|passive income|entrepreneur\w*|mentor\w*|coaching|inver(?:tir|si[o\u00F3]n|siones)|emprend\w*)\b|\b(?:start\w*|build\w*|grow\w*|scal(?:e|ing)|run(?:ning)?|begin\w*|get(?:ting)? into|open(?:ing)?|empezar|empiezo|comenzar|iniciar|abrir)\b[^.?!\n]{0,40}\b(?:business(?:es)?|company|fleets?|renting out|negocios?|empresas?|flota|rentar (?:carros|autos|coches))\b/i;
+/** The same, said in words someone who rents uses too: only when the message is not about renting a car. */
+const BOOK_MAYBE =
+  /\b(?:business(?:es)?(?! (?:trip|hours?|days?|meeting|card))|course|turo|negocios?)\b|\b(?:start\w*|build\w*|grow\w*|begin\w*|get(?:ting)? into|empezar|comenzar)\b[^.?!\n]{0,40}\b(?:rentals?|renting|renta)\b/i;
+/** Words of someone who rents: a car, its price or deposit, and when. */
+const RENT_ASK =
+  /\b(?:deposits?|availab\w*|weekends?|tonight|today|tomorrow|(?:mon|tues|wednes|thurs|fri|satur|sun)day|(?:a|per) day|how much (?:is|are|for|to)|cheaper|hours|golf|(?:what|which|any) (?:cars?|other cars?)|cars? (?:do|you|yall|y'all)|is (?:the|it) \S+ (?:open|free|available)|rent (?:a|an|the|it|one|your|from)|i rent|pick(?:ing)? ?up|deliver\w*|hoy|ma\u00F1ana|fin de semana|disponib\w*|dep[o\u00F3]sito|rentar|alquilar|cu[a\u00E1]nto|viaje)\b/i;
+/** Whether a message asks what the ebook teaches. In a chat that is already about the ebook a message with no topic of its own counts too. */
+// ponytail: words, and they only decide whether the book's text is in the prompt. The limit goes by what the model says the question is.
+const asksBook = (text: string, label: DmAiLabel | null | undefined): boolean => BOOK_TOPIC.test(text) || (!RENT_ASK.test(text) && (label === "ebook" || BOOK_MAYBE.test(text)));
+/** Someone who also asks about a car for a day: that answer is never replaced by the ebook line. */
+const RENT_WHEN = /\b(?:(?:this|next) weekend|tonight|tomorrow|(?:this |next |on )(?:mon|tues|wednes|thurs|fri|satur|sun)day|ma\u00F1ana|(?:este|el) fin de semana)\b/i;
+/** Someone who bought the ebook, or paid for something, and does not have it: a person's job. */
+const BUYER =
+  /\b(?:bought|purchased|paid|payed|ordered|compr[e\u00E9]|pagu[e\u00E9])(?![\p{L}])[\s\S]{0,60}(?:\be-?book|\blibro|\blink|download|descarg)|(?:\be-?book|download|\blink|\blibro)[\s\S]{0,60}\b(?:never (?:came|got|worked|sent)|didn'?t (?:come|get|work|open)|not working|wont open|won'?t open|no me lleg|no lleg|no abre|refund|reembolso)/iu;
+/**
+ * Whether a dropped file reads like a book the brand sells: its name or its
+ * text says so, or it is long and not named like a contract or a policy. The
+ * team can switch it by hand. A file that only mentions the ebook is not one.
+ */
+export const dmAiLooksLikeBook = (name: string, text: string): boolean =>
+  /(?<![a-z])e[-_ ]?book/i.test(name) ||
+  /\bthis e-?book\b|\btable of contents\b|\bchapter (?:one|1)\b/i.test(text) ||
+  (text.length >= 20_000 && !/agreement|contract|polic|terms|lease|faq|manual|insurance|rates|prices/i.test(name));
+/** A figure in digits or in words. The book's own never go out. */
+const FIGURE = /\d|\b(?:hundred|thousand|grand|million|percent|cien(?:to|tos)?|mil|mill[o\u00F3]n(?:es)?|por ciento)\b/i;
+/** What a chat gets once its free answers are used: one line and the link, not the same line each time, in their language. */
+const PITCH = {
+  en: ["all of that is in my ebook", "thats all covered in the ebook", "the ebook goes step by step on that"],
+  es: ["todo eso est\u00E1 en mi ebook", "eso lo explico todo en el ebook", "en el ebook va paso a paso"],
+};
+const inSpanish = (s: string): boolean => /[\u00F1\u00BF\u00A1]/i.test(s) || (s.match(/\b(?:como|c\u00F3mo|para|quiero|quisiera|negocio|empezar|cu\u00E1nto|cuanto|puedo|tengo|una|que|qu\u00E9|hola|gracias|los|las|del|con|donde|d\u00F3nde)\b/gi) ?? []).length >= 2;
 const usable = (d: DmAiDoc): boolean => !!d.text.trim() && d.status !== "review" && d.status !== "failed";
 const fit = (texts: string[], max: number): string[] => {
   let used = 0;
@@ -441,14 +481,14 @@ const fit = (texts: string[], max: number): string[] => {
 
 /**
  * The pinned text of the cached prompt: the team's corrections first (pass
- * them newest first, 4 000 characters), then the study documents (24 000
+ * them newest first, 12 000 characters), then the study documents (24 000
  * together). A correction is always in front of the model, so it wins. The
  * study documents are sorted, so the cached prompt is the same bytes however
  * the caller read the rows.
  */
 export function pinKnowledge(docs: DmAiDoc[]): string {
   const of = (kind: string) => docs.filter((d) => d.kind === kind && usable(d));
-  const corrections = fit(of("correction").map((d) => d.text.trim()), 4000).join("\n\n");
+  const corrections = fit(of("correction").map((d) => d.text.trim()), 12_000).join("\n\n");
   const study = of("study")
     .map((d) => `[${d.title}]\n${d.text.trim()}`)
     .sort()
@@ -480,12 +520,13 @@ function chunksOf(text: string, size = 1200): string[] {
 /**
  * The stored chunks that best match a chat, best first, until the budget is
  * used. Each returned row is one chunk under its document's title. Website
- * pages count a quarter more: the website is the authority.
+ * pages count a quarter more: the website is the authority. A book the brand
+ * sells is left out unless the caller opens it (book).
  */
 // ponytail: word overlap, no embeddings. Move to pgvector if thumbs-down shows misses.
-export function pickKnowledge(query: string, docs: DmAiDoc[], budget = 6000): DmAiDoc[] {
+export function pickKnowledge(query: string, docs: DmAiDoc[], budget = 6000, book = false): DmAiDoc[] {
   const chunks = docs
-    .filter((d) => PICKED_KINDS.includes(d.kind) && usable(d))
+    .filter((d) => (PICKED_KINDS.includes(d.kind) || (book && d.kind === "book")) && usable(d))
     .flatMap((d) => chunksOf(d.text).map((text) => ({ kind: d.kind, title: d.title, text, words: new Set(wordsOf(text)) })));
   // Rare words weigh more: the inverse document frequency of each query word, summed over the words a chunk holds.
   const asked = [...new Set(wordsOf(query))].filter((w) => !STOP.has(w));
@@ -574,7 +615,7 @@ const DOC_NUMBER_RE = /\b[A-Z]{0,2}\d[\d-]{6,}\d\b/gi;
  * into the chat's later prompts (C14).
  */
 // ponytail: patterns, so a name the person typed inside a message can stay. The prompt rule on these fields is the other half.
-function tidyStored(s: string, name: string | null): string {
+export function tidyStored(s: string, name: string | null): string {
   let t = String(scrubKnowledge(s))
     .replace(/@[\w.]+/g, "")
     .replace(STREET_RE, (m) => (/^\d+\s\p{Lu}/u.test(m) ? "[removed]" : m))
@@ -601,6 +642,9 @@ const FOLLOW_HINT: Record<Exclude<DmAiEvent, "message">, string> = {
   follow2:
     "follow-up 2 of 2, the last one. They have not answered for 10 more minutes. Write one short line that asks nothing and leaves it with them, worded differently from everything you already said.",
 };
+/** The handoffs the owner always gets a text about. The rest are the AI having no answer: he gets a few of those a day. */
+export const DM_AI_ALWAYS_TOLD = ["deal", "investor", "complaint", "wants_person"] as const;
+const alwaysTold = (c: string | null | undefined): boolean => !!c && (DM_AI_ALWAYS_TOLD as readonly string[]).includes(c);
 /** The handoff code of each handoff rule. An own word of the team reads as other. */
 const RULE_CODE: Record<string, DmAiHandoffCode> = { price: "deal", custom: "deal", refund: "complaint", complaint: "complaint", person: "wants_person" };
 
@@ -627,6 +671,8 @@ export interface DmAiTurnInput<W extends { text: string; refused: boolean }> {
   labelLocked?: boolean;
   /** What earlier turns learned. */
   facts?: Partial<DmAiFacts>;
+  /** Replies this chat already got out of the ebook (DM_AI_BOOK_WHY rows that were sent). */
+  bookAnswers?: number;
   event?: DmAiEvent;
   /** The brand's knowledge rows, corrections newest first. */
   knowledge?: DmAiDoc[];
@@ -642,8 +688,18 @@ export interface DmAiTurnInput<W extends { text: string; refused: boolean }> {
 export type DmAiTurn<W> =
   /** written: the model's call, when it was the model that read the request to stop (its usage is still spent). */
   | { step: "optout"; reason: string; sources: DmKnowledgeResult[]; written?: W }
-  /** rule: one of the team's handoff rules decided the handoff, not the model. */
-  | { step: "model"; decision: DmAiDecision; written: W; sources: DmKnowledgeResult[]; rule: boolean };
+  /** rule: one of the team's handoff rules decided the handoff, not the model. urgent: a handoff the owner is always told about. */
+  | { step: "model"; decision: DmAiDecision; written: W; sources: DmKnowledgeResult[]; rule: boolean; urgent: boolean; picked: string[] };
+
+/**
+ * What the ebook allows in this turn, as the line the model reads. The book is
+ * for sale: a chat gets a few short tips out of it, in our own words, and from
+ * then on only the link (dmAiTurn holds the model to that).
+ */
+const bookHint = (left: number): string =>
+  left > 0
+    ? `if they ask about something the ebook teaches, this is free answer ${DM_AI_BOOK_FREE - left + 1} of ${DM_AI_BOOK_FREE} out of it. Answer that one question in one message of 25 words at most: one real tip from the ebook text in the picked knowledge, in your own words and the account's style${left === 2 ? "" : left === 1 ? ", then say the rest is in the ebook, with its link" : ", then the ebook link"}. No figures, no amounts, no list, and never a passage or a chapter. It is an ebook that is for sale: never say you are reading from it, never offer more of it.`
+    : "they already got their free answers out of the ebook. If they ask about anything the ebook teaches, give no tip and no answer: one short line in the account's style that says it is all in the ebook, with its link. Never hand that off.";
 
 /**
  * One turn: an opt-out stops it before the model, read in everything they
@@ -655,7 +711,7 @@ export type DmAiTurn<W> =
  * that could not be read and a live source that is down only force the
  * handoff. Then the cleaner, the site's price, the code rules (dmAiGuard),
  * the name guard and the automated-assistant line. A model error is thrown to
- * the caller, with the forced handoff on it as `forced: { code, why }` when
+ * the caller, with the forced handoff on it as `forced: { code, why, urgent }` when
  * there was one.
  */
 export async function dmAiTurn<W extends { text: string; refused: boolean }>(i: DmAiTurnInput<W>): Promise<DmAiTurn<W>> {
@@ -686,9 +742,19 @@ export async function dmAiTurn<W extends { text: string; refused: boolean }>(i: 
         : gap
           ? { code: "site_down", why: `${gap.why}, so the team should answer` }
           : null;
-  const hint = force ? `${force.why}. A person takes over this chat: choose "handoff".` : i.event && i.event !== "message" ? FOLLOW_HINT[i.event] : "";
+  // Whether the owner is always told, by their words: any message since our last one that a handoff rule covers (also
+  // next to a photo, which names the handoff), an investor's chat, someone who paid for the ebook and does not have it.
+  const freshIn = fresh.filter((l) => l.direction === "in").map((l) => l.text ?? "");
+  const buyer = BUYER.test(freshIn.join("\n"));
+  const mustTell =
+    i.label === "investor" || buyer || (i.rules && freshIn.some((l) => { const m = dmAiHandoffMatch(l, ruleSettings); return !!m && alwaysTold(RULE_CODE[m.topic]); }));
   const links = knowledgeLinks(sources);
   const docs = i.knowledge ?? [];
+  // A book the brand sells. Its text reaches the prompt only for what it teaches, and only while the chat has free answers left.
+  const bookLeft = Math.max(0, DM_AI_BOOK_FREE - (i.bookAnswers ?? 0));
+  const hasBook = !force && !follow && docs.some((d) => d.kind === "book" && usable(d));
+  const onBook = hasBook && asksBook([text, ...freshIn].join(" "), i.label);
+  const hint = force ? `${force.why}. A person takes over this chat: choose "handoff".` : i.event && i.event !== "message" ? FOLLOW_HINT[i.event] : onBook ? bookHint(bookLeft) : "";
   const inbound = i.lines.filter((l) => l.direction === "in" && l.text).map((l) => l.text);
   const theirs = inbound.slice(-3);
   // The fleet, the promo codes, the tolls and the pages go into every prompt. Yachts, chauffeur, hotels and the
@@ -701,6 +767,8 @@ export async function dmAiTurn<W extends { text: string; refused: boolean }>(i: 
   // An age is two digits, which the picker drops ("Im 19 can I rent"): name the topic, so the website's age rule is picked.
   const aged = /\b(?:1[6-9]|2[0-4])\b|\b(?:age|old)\b/i.test(theirs.join(" "));
   const picked = pickKnowledge([...theirs, ...Object.values(i.facts ?? {}), priced ? "discount days deposit miles delivery fee" : "", aged ? "age underage" : ""].join(" "), docs);
+  // The book has its own room, so it never takes the place of a page or a file, and is searched with their words only.
+  if (onBook && bookLeft > 0) picked.push(...pickKnowledge(theirs.join(" "), docs.filter((d) => d.kind === "book"), 3000, true));
   const pinned = pinKnowledge(docs);
   const block = knowledgeBlock(shown);
   const prompt = dmAiPrompt({
@@ -725,7 +793,7 @@ export async function dmAiTurn<W extends { text: string; refused: boolean }>(i: 
   // A model that fails does not undo a handoff the code already decided: the error carries it to the caller.
   // Nothing is sent on that path, so "wants_person" (the owner is told the lead got the number) is carried as "other".
   const written = await i.write(prompt, i.brand.anthropicKey ?? undefined).catch((e: unknown) => {
-    throw force ? Object.assign(e instanceof Error ? e : new Error(String(e)), { forced: force.code === "wants_person" ? { ...force, code: "other" } : force }) : e;
+    throw force ? Object.assign(e instanceof Error ? e : new Error(String(e)), { forced: { ...force, code: force.code === "wants_person" ? "other" : force.code, urgent: mustTell || alwaysTold(force.code) } }) : e;
   });
   let decision = written.refused ? dmAiNoAnswer("The AI declined to answer this chat", i.stage) : readDmAiDecision(written.text, i.settings, links);
   // The model read a request to stop messaging, in words or a language the pattern does not hold: the same stop
@@ -735,17 +803,22 @@ export async function dmAiTurn<W extends { text: string; refused: boolean }>(i: 
     decision = { ...decision, reason: DM_AI_OPT_OUT_WHY };
   }
   const year = i.now.getUTCFullYear();
+  const wrote = decision;
+  const cars = knowledgeCars(sources);
+  // A message that asks about the business and about one of the cars: the car is the lead, and its price may be said.
+  const alsoRents = RENT_WHEN.test(freshIn.join(" ")) || dmAiNamesCar(freshIn.join(" "), cars);
+  if (alsoRents && decision.label === "ebook") decision = { ...decision, label: "booking" };
   decision = dmAiGuard(decision, {
     force,
     locked: i.labelLocked ? i.label : null,
     native: i.native,
-    cars: knowledgeCars(sources),
+    cars,
     quote: decision.quote.slug ? await fetchDmQuote(i.brand, decision.quote, { now: i.now, fetchImpl: i.fetchImpl }) : null,
-    // Never their own lines, never a video transcript: a number they typed or the owner said on camera is not a price.
+    // Never their own lines, never a video transcript or the ebook: a number they typed, the owner said on camera or a chapter gives is not a price.
     allowed: [
       block,
       pinned,
-      ...picked.filter((c) => c.kind !== "transcript").map((c) => c.text),
+      ...picked.filter((c) => c.kind !== "transcript" && c.kind !== "book").map((c) => c.text),
       ...links,
       i.settings.instructions,
       ...i.settings.lessons.map((l) => l.text),
@@ -755,6 +828,28 @@ export async function dmAiTurn<W extends { text: string; refused: boolean }>(i: 
       ...i.lines.filter((l) => l.direction === "out").map((l) => l.text),
     ],
   });
+  // The ebook is for sale. Out of free answers, with a figure of the book in it, or with an answer the rules above took
+  // apart, a question it covers gets one line and the link, whatever the model wrote. It is never a reason to call a
+  // person in. Someone who bought it and has a problem is, and an answer about a car is never replaced.
+  if (hasBook && wrote.book && !alsoRents && decision.label !== "investor") {
+    const link = i.settings.links.find((l) => /\be-?book\b/i.test(l.label))?.url.replace(/^https?:\/\/(?:www\.)?/i, "").replace(/\/$/, "") ?? "";
+    const one = wrote.bubbles.join(" ");
+    const lost = decision.action === "handoff" && (wrote.action === "reply" || (!buyer && ["no_answer", "not_on_site", "other"].includes(decision.handoff)));
+    if (lost || (decision.action === "reply" && (bookLeft === 0 || FIGURE.test(link ? one.replaceAll(link, "") : one)))) {
+      // The account's own capitals: a line with none in it is the personal account's style. The fixed holding line says nothing about that.
+      const ours = i.lines.filter((l) => l.direction === "out").map((l) => l.text ?? "");
+      const low = !/\p{Lu}/u.test((wrote.action === "reply" ? one : "") || ours.join(" ") || "x");
+      const lines = PITCH[inSpanish(theirs.join(" ")) ? "es" : "en"];
+      const line = lines[ours.filter((l) => link && l.includes(link)).length % lines.length]!;
+      decision = { ...decision, action: "reply", handoff: "none", label: i.labelLocked ? decision.label : "ebook", bubbles: [`${low ? line : line[0]!.toUpperCase() + line.slice(1)} ${link}`.trim()], asked: false, book: false };
+    }
+  }
+  // From here on it says whether this reply used up one of the free answers.
+  const { book, ...rest } = decision;
+  decision = book && hasBook && bookLeft > 0 && decision.action === "reply" ? { ...rest, book: true } : rest;
+  // Whether the owner is always told: a deal, an investor, a complaint or someone who wants a person, by the model's own
+  // read or by the code, also when another reason (a photo, a source that is down, a reply held back) names the handoff.
+  const urgent = mustTell || [wrote.handoff, decision.handoff, force?.code].some(alwaysTold) || decision.label === "investor";
   // Whatever the model was told, these never go out: the whole reply is held back and a person takes the chat.
   const stop = (why: string): void => {
     decision = { ...dmAiNoAnswer(why, decision.stage), label: decision.label, facts: decision.facts, note: decision.note };
@@ -796,5 +891,5 @@ export async function dmAiTurn<W extends { text: string; refused: boolean }>(i: 
   if (decision.action === "reply" && i.brand.disclose && (await i.needsDisclosure())) {
     decision = { ...decision, bubbles: [dmAiDisclosureText(i.brandName, i.brand.discloseText), ...decision.bubbles] };
   }
-  return { step: "model", decision, written, sources, rule: !!rule && force?.why === rule.why };
+  return { step: "model", decision, written, sources, rule: !!rule && force?.why === rule.why, urgent, picked: [...new Set(picked.map((c) => c.title))] };
 }

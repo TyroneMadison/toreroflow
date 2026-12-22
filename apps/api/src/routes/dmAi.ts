@@ -7,6 +7,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import type { FastifyBaseLogger, FastifyInstance } from "fastify";
 import { z } from "zod";
 import {
+  DM_AI_BOOK_WHY,
   DM_AI_CAP_KINDS,
   computeDmMetrics,
   DM_AI_DEFAULTS,
@@ -55,7 +56,7 @@ import {
   type DmMetricRange,
   type DmStage,
 } from "@toreroflow/core";
-import { decryptSecret, dmAiWriter, encryptSecret, enqueue, getPrisma, KB_NEVER_HOSTS, Prisma, type DmAiDraft } from "@toreroflow/db";
+import { decryptSecret, dmAiWriter, encryptSecret, enqueue, forgetLesson, getPrisma, KB_NEVER_HOSTS, Prisma, type DmAiDraft } from "@toreroflow/db";
 import { actingUserId } from "../auth/actingUser";
 import { dmWriteGuard } from "../dm/guard";
 import { publicHost, readableLink } from "../dm/knowledgeLink";
@@ -281,6 +282,7 @@ const rateSchema = z
   .refine((b) => b.rating !== "down" || !!b.correction, { message: "A thumbs-down needs what it should have said." });
 
 const toggleSchema = z.object({ off: z.boolean().optional(), resume: z.literal(true).optional() }).strict();
+const bookSchema = z.object({ book: z.boolean() }).strict();
 const killSchema = z.object({ stopped: z.boolean() }).strict();
 /** lines: the chat before the test message, oldest first, for a question about the same chat. */
 const testSchema = z
@@ -288,6 +290,8 @@ const testSchema = z
     accountId: z.string().min(1).max(40),
     text: z.string().trim().min(1).max(1000),
     lines: z.array(z.object({ direction: z.enum(["in", "out"]), text: z.string().trim().min(1).max(1000) }).strict()).max(DM_AI_HISTORY).optional(),
+    // How many of the answers so far came out of the ebook.
+    bookAnswers: z.number().int().min(0).max(100).optional(),
   })
   .strict();
 
@@ -532,7 +536,7 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
         discarded: drafts.filter((d) => d.status === "discarded").length,
         costCents: drafts.reduce((a, d) => a + d.costCents, 0),
       },
-      // ponytail: what the replies and drafts cost. Try a test message and the 25 launch tests call the model too and
+      // ponytail: what the replies and drafts cost. Try a test message and the 26 launch tests call the model too and
       // are not counted: they make no DmAiDraft row, and no table holds their cost. A cost column on the tests row if that ever matters.
       monthCostCents: monthCost._sum.costCents ?? 0,
       stages,
@@ -703,7 +707,10 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
     // stays as a draft for a person. A follow-up or a thanks has no words yet, or is not worth a person's send: it is dropped.
     if (patch.enabled === false || patch.mode === "drafts") {
       await prisma.dmAiDraft.updateMany({ where: { dmAccountId: dm.id, status: "queued", kind: { notIn: DRAFT_KINDS } }, data: { status: "discarded", sendAt: null, reason: "Autopilot was turned off" } });
-      await prisma.dmAiDraft.updateMany({ where: { dmAccountId: dm.id, status: "queued", kind: { in: DRAFT_KINDS } }, data: { status: "draft", sendAt: null, reason: "Autopilot was turned off: left as a draft" } });
+      const left = "Autopilot was turned off: left as a draft";
+      // One that used up a free answer from the ebook keeps saying so: the worker counts it when a person sends it.
+      await prisma.dmAiDraft.updateMany({ where: { dmAccountId: dm.id, status: "queued", kind: { in: DRAFT_KINDS }, reason: { startsWith: DM_AI_BOOK_WHY } }, data: { status: "draft", sendAt: null, reason: `${DM_AI_BOOK_WHY}. ${left}` } });
+      await prisma.dmAiDraft.updateMany({ where: { dmAccountId: dm.id, status: "queued", kind: { in: DRAFT_KINDS } }, data: { status: "draft", sendAt: null, reason: left } });
     }
     const fresh = await dmSocialAccounts(client.id, INBOX_PLATFORMS);
     return { account: (await accountViews(fresh.filter((x) => x.id === s.id), new Date()))[0] };
@@ -755,6 +762,7 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
         text: body.text,
         name: "Test",
         lines,
+        bookAnswers: body.bookAnswers,
         now: new Date(),
         timeZone: env.BUSINESS_TIMEZONE,
         rules: true,
@@ -769,20 +777,17 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
       // They asked not to be messaged: nothing is sent, and the AI stays out of the chat.
       if (r.step === "optout") return { action: "ignore", label: null, handoff: "none", asked: false, bubbles: [], reason: r.reason, optOut: true };
       // What it read: the live sources that answered, then the stored rows in front of the model.
-      // ponytail: the stored pick is worked out again here from their last 3 messages (dmAiTurn does not say which
-      // rows it picked), so a row picked only by the price or age hint is not listed. Return the pick from core to make it exact.
-      const theirs = lines.filter((l) => l.direction === "in" && l.text).slice(-3).map((l) => l.text);
       const pinned = knowledge.filter((k) => k.kind === "study" && k.text.trim()).map((k) => k.title);
       // Only the corrections that are in front of the model: the newest ones, as many as their room holds.
       const fixes = correctionsOf(knowledge).used;
       const used = [
         ...r.sources.filter((x) => x.ok).map((x) => ({ kind: "live" as const, name: x.label })),
-        ...[...new Set([...pickKnowledge(theirs.join(" "), knowledge).map((k) => k.title), ...pinned])].map((name) => ({ kind: "stored" as const, name })),
+        ...[...new Set([...r.picked, ...pinned])].map((name) => ({ kind: "stored" as const, name })),
         ...(fixes ? [{ kind: "stored" as const, name: fixes === 1 ? "1 correction" : `${fixes} corrections` }] : []),
       ];
       // A handoff rule, a photo or a source that is down comes back as a handoff with its code and the holding line.
       const d = r.decision;
-      return { action: d.action, label: d.label, handoff: d.handoff, asked: d.asked, bubbles: dmAiOneMessage(d.bubbles), reason: d.reason, note: d.note, rule: r.rule, sources, source: used[0]?.name ?? null, used };
+      return { action: d.action, label: d.label, handoff: d.handoff, asked: d.asked, bubbles: dmAiOneMessage(d.bubbles), reason: d.reason, note: d.note, ...(d.book ? { book: true } : {}), rule: r.rule, sources, source: used[0]?.name ?? null, used };
     } catch (e) {
       return reply.status(502).send({ error: modelError(e, request.log).text });
     }
@@ -911,7 +916,7 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
   const testRuns = new Set<string>();
 
   /**
-   * The 25 launch tests, against the real model on the brand's own key,
+   * The 26 launch tests, against the real model on the brand's own key,
    * through the same steps as a real chat (core dmAiTurn) with the brand's
    * live sources and knowledge base, and with the brand's own choice about the
    * automated-assistant line: what is tested is what ships. Nothing is sent to
@@ -958,6 +963,7 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
             text: t.lines.filter((l) => l.direction === "in").at(-1)?.text ?? null,
             name: null,
             lines: t.lines,
+            bookAnswers: t.bookAnswers,
             now,
             timeZone: env.BUSINESS_TIMEZONE,
             rules: true,
@@ -1267,8 +1273,31 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
   });
 
   /**
+   * A file the brand sells, or not. Sold (kind "book"): a chat gets a few
+   * answers out of it and then its link, and it is never read for a rental
+   * question. Not sold: an ordinary file again, read and checked against the
+   * website before it is used.
+   */
+  app.post<{ Params: { id: string; fileId: string } }>("/clients/:id/dm/ai/knowledge/:fileId/book", async (request, reply) => {
+    const { book } = bookSchema.parse(request.body ?? {});
+    const row = await ownedSource(request.params.fileId, request.params.id, request.user.agencyId);
+    if (!row) return reply.status(404).send({ error: "source not found" });
+    if (!["pdf", "text", "book"].includes(row.kind) || !storedFile(request.params.id, row)) return reply.status(400).send({ error: "Only a PDF or text file can be a book you sell." });
+    if (row.status === "processing") return reply.status(409).send({ error: "This file is still being read. Try again in a moment." });
+    if (book === (row.kind === "book")) return { source: sourceView(row) };
+    // The text a sold book already has is used as it is: nothing in it is compared with the website.
+    const read = !book || row.status === "failed";
+    const kind = book ? "book" : /\.pdf$/i.test(row.storageKey) ? "pdf" : "text";
+    // fetchedAt says a person or a first read already placed it, so the reader does not call it a book again.
+    const fresh = await prisma.knowledgeFile.update({ where: { id: row.id }, data: { kind, note: null, status: read ? "processing" : "ready", fetchedAt: row.fetchedAt ?? new Date() }, select: kbSelect });
+    if (read) await knowledgeQueue.enqueue("knowledge", { knowledgeFileId: row.id }, { key: `responder-read:${row.id}` });
+    return { source: sourceView(fresh) };
+  });
+
+  /**
    * Remove: the row, the pages read through it (the database removes them
-   * with it) and its stored file. A removed correction is forgotten. A row
+   * with it) and its stored file. A removed correction is forgotten, and one the
+   * learner offered from the DMs is not offered again. A row
    * that would come back, or could not be added back (KB_KEPT), is refused
    * with the sentence the list already shows for it.
    */
@@ -1276,6 +1305,10 @@ export async function dmAiRoutes(app: FastifyInstance): Promise<void> {
     const row = await ownedSource(request.params.fileId, request.params.id, request.user.agencyId);
     if (!row) return reply.status(404).send({ error: "source not found" });
     if (KB_KEPT[row.kind]) return reply.status(400).send({ error: KB_KEPT[row.kind], reason: "not_removable" });
+    if (row.sourceUrl?.startsWith("learn:")) {
+      const lesson = await prisma.knowledgeFile.findUnique({ where: { id: row.id }, select: { extractedText: true } });
+      if (lesson) await forgetLesson(prisma, request.user.agencyId, request.params.id, lesson.extractedText);
+    }
     await prisma.knowledgeFile.delete({ where: { id: row.id } });
     const file = storedFile(request.params.id, row);
     if (file) await fs.rm(file, { force: true });

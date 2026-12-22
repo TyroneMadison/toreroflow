@@ -17,6 +17,7 @@ import {
   knowledgeBlock,
   knowledgeGap,
   knowledgeLinks,
+  dmAiLooksLikeBook,
   pickKnowledge,
   pinKnowledge,
   scrubKnowledge,
@@ -332,7 +333,7 @@ const turn = async (text: string | null, extra: Partial<typeof turnBrand> = {}, 
   });
   assert.equal(r.step, "model");
   if (r.step !== "model") throw new Error("unreachable");
-  return { d: r.decision, prompt: prompt!, sources: r.sources, rule: r.rule };
+  return { d: r.decision, prompt: prompt!, sources: r.sources, rule: r.rule, urgent: r.urgent };
 };
 const sent = (x: { d: DmAiDecision }) => [x.d.action, x.d.handoff, x.d.bubbles];
 const fleetJson = {
@@ -477,6 +478,69 @@ assert.deepEqual([blip.d.action, reads], ["reply", 2], "one failed read does not
 assert.doesNotMatch(blip.prompt.volatile, /could not be read just now/);
 clearDmKnowledgeCache();
 reply = async (url) => (url.includes("/api/bot/quote") ? quoteReply() : json(fleetJson));
+
+// The ebook is for sale: a chat gets three short answers out of it, then one line and its link. Its text is in the
+// prompt only for what it teaches, and never once the three are used up.
+const book = [{ kind: "book", title: "Ebook.pdf", text: "Start your rental business with one car. Get the business insurance before the first rental. A business makes 4000 a month." }];
+const shop = "stan.store/dudthecarguy";
+const sells = { knowledge: book, settings: { ...turnSettings, links: [{ label: "Ebook", url: `https://${shop}` }] } };
+const howTo = "how do i start a rental business";
+const tip = await turn(howTo, {}, { label: "ebook", bubbles: ["get the insurance before the first rental"], book: true }, sells);
+assert.deepEqual([...sent(tip), tip.d.book], ["reply", "none", ["get the insurance before the first rental"], true], "a free answer goes out as it is, and says it used one up");
+assert.match(tip.prompt.volatile, /\[Ebook\.pdf\]\n  Start your rental business with one car/);
+assert.match(tip.prompt.volatile, /^About this turn: .*free answer 1 of 3/m);
+assert.match((await turn(howTo, {}, { label: "ebook", book: true }, { ...sells, bookAnswers: 2 })).prompt.volatile, /free answer 3 of 3.*the rest is in the ebook/);
+for (const more of ["you can get a loan for the second car", `start with one car and get the insurance first then add a second one when the first pays for itself, the rest is here ${shop}`]) {
+  const over = await turn(howTo, {}, { label: "ebook", bubbles: [more], book: true }, { ...sells, bookAnswers: 3 });
+  assert.deepEqual([...sent(over), over.d.book], ["reply", "none", [`all of that is in my ebook ${shop}`], undefined], "the fourth gets the ebook and its link, whatever the model wrote");
+  assert.doesNotMatch(JSON.stringify(over.prompt), /one car\. Get the business insurance/, "and the model never saw the book");
+}
+const saidBefore = (line: string) => ({ lines: [{ direction: "out" as const, text: `${line} ${shop}` }, { direction: "in" as const, text: howTo }] });
+assert.deepEqual(sent(await turn(howTo, {}, { label: "ebook", bubbles: ["get a loan"], book: true }, { ...sells, bookAnswers: 7, ...saidBefore("all of that is in my ebook") }))[2], [`thats all covered in the ebook ${shop}`], "not the same line twice in a row");
+assert.deepEqual(sent(await turn("como empiezo mi negocio de renta", {}, { label: "ebook", bubbles: ["saca el seguro primero"], book: true }, { ...sells, bookAnswers: 3 }))[2], [`todo eso est\u00E1 en mi ebook ${shop}`], "in their language");
+assert.deepEqual(sent(await turn(howTo, {}, { label: "ebook", bubbles: ["get a loan"], book: true }, { knowledge: book, bookAnswers: 3 }))[2], ["all of that is in my ebook"], "the limit holds with no ebook link saved");
+// The book's own figures never go out, whatever label the model gave the chat, and that is never a deal for the owner.
+for (const [label, line] of [["business", "aim for 15 rentals a month per car"], ["ebook", "put 5000 down on the first car"], ["ebook", "put ten thousand down on the first car"]] as const)
+  assert.deepEqual(sent(await turn(howTo, {}, { label, bubbles: [line], book: true }, sells)), ["reply", "none", [`all of that is in my ebook ${shop}`]], line);
+// Someone who bought it and has a problem is a person's job, not a pitch.
+assert.deepEqual(sent(await turn("i bought the ebook and the download link never came", {}, { label: "ebook", action: "handoff", handoff: "other", bubbles: ["let me check on that"] }, { ...sells, bookAnswers: 3 })), ["handoff", "other", ["let me check on that"]]);
+// What someone who rents asks never opens the book, also in a chat that was about the ebook before.
+for (const [ask, label] of [["whats the deposit on the urus", "ebook"], ["Yes of course. Whats the deposit on the Urus and can I rent at 22", null], ["what do you have open this weekend, any cars i can rent under 25", null], ["can I start my rental friday", null]] as const)
+  assert.doesNotMatch(JSON.stringify((await turn(ask, {}, { bubbles: ["Yea"] }, { ...sells, label })).prompt), /Ebook\.pdf|free answer/, ask);
+for (const ask of ["how do i start renting out cars", "and then what", "should i get an llc"])
+  assert.match((await turn(ask, {}, { label: "ebook", bubbles: ["ok"] }, { ...sells, label: "ebook" })).prompt.volatile, /free answer 1 of 3/, ask);
+for (const ask of ["i need a car for a business trip this weekend, do i need my own insurance", "is it cheaper than turo", "what are your business hours", "can you deliver to the golf course saturday", "what cars do you have", "quiero rentar un carro, cuanto cuesta"])
+  assert.doesNotMatch(JSON.stringify((await turn(ask, {}, { bubbles: ["Yea"] }, { ...sells, label: "ebook" })).prompt), /Ebook\.pdf|free answer/, ask);
+// The limit goes by what the model says the question is, not by the words that open the book.
+for (const ask of ["how much is insurance for the first car", "do you take a deposit from customers", "cuanto deposito le pido a los clientes"]) {
+  assert.equal((await turn(ask, withSources, { label: "ebook", bubbles: ["yea take one"], book: true }, sells)).d.book, true, ask);
+  assert.match((await turn(ask, withSources, { label: "ebook", bubbles: ["yea take one"], book: true }, { ...sells, bookAnswers: 3 })).d.bubbles.join(), /ebook stan\.store/, ask);
+  assert.equal((await turn(ask, withSources, { label: "ebook", action: "handoff", handoff: "no_answer", bubbles: [], book: true }, { ...sells, bookAnswers: 3 })).d.action, "reply", ask);
+}
+// Asked about the business and about a car in one message: the answer about the car stays, and so does its price.
+const both = "how do i start a business like yours, and is the Corvette open tomorrow";
+for (const [bookAnswers, line] of [[0, "yea the corvette is open tomorrow, 399 a day"], [3, `yea its open tomorrow, the business side is in the ebook ${shop}`]] as const)
+  assert.deepEqual(sent(await turn(both, withSources, { label: "ebook", bubbles: [line], book: true }, { ...sells, bookAnswers })), ["reply", "none", [line]], line);
+// The owner is told about these whatever the code on the chat says; about a plain "no answer" only a few times a day.
+const hands = { action: "handoff", handoff: "other", bubbles: [] };
+const urgentOf = async (text: string, reply: Record<string, unknown>, more: Partial<DmAiTurnInput<Written>> = {}) => (await turn(text, {}, reply, more)).urgent;
+assert.equal(await urgentOf("can a dog ride", { ...hands, handoff: "no_answer" }), false);
+assert.equal(await urgentOf("i want to put money in", { ...hands, label: "investor" }), true);
+assert.equal(await urgentOf("ok i have it ready, whats next", { text: "not json", refused: false }, { label: "investor" }), true, "an answer nobody could read, in an investor's chat");
+for (const ask of ["i bought the ebook and the download link never came", "i paid for the ebook and cant open it", "compre el ebook y no me llego el link"]) {
+  const stuck = await turn(ask, {}, { ...hands, label: "ebook", book: true }, { ...sells, bookAnswers: 3 });
+  assert.deepEqual([stuck.d.action, stuck.urgent], ["handoff", true], ask);
+}
+const refund = { settings: { ...turnSettings, handoffTopics: ["refund", "complaint", "person"] as const } } as unknown as Partial<DmAiTurnInput<Written>>;
+const upset = { lines: [{ direction: "in" as const, text: "this is unacceptable, i want a refund" }, { direction: "in" as const, text: null, kinds: ["image" as const] }] };
+const angry = await turn(null, {}, { ...hands, handoff: "photo" }, { ...refund, ...upset });
+assert.deepEqual([angry.d.handoff, angry.urgent], ["photo", true], "a refund next to a photo");
+assert.equal((await turn("i want to invest 50k with you", {}, { label: "investor", action: "handoff", handoff: "investor", bubbles: [] }, { ...sells, bookAnswers: 3 })).d.handoff, "investor", "an investor still goes to the owner");
+const rental = await turn("is the Corvette open friday", {}, { bubbles: ["Yea its open"] }, sells);
+assert.deepEqual([rental.d.book, /Ebook\.pdf|free answer/.test(JSON.stringify(rental.prompt))], [undefined, false], "a rental question never sees the book");
+assert.equal((await turn(howTo, {}, { bubbles: ["you make 4000 a month"], book: true }, sells)).d.bubbles.join(" ").includes("4000"), false, "no figure of the book goes out");
+assert.equal((await turn(howTo, {}, { label: "ebook", bubbles: [shop], book: true })).d.book, undefined, "no book in the knowledge base: nothing to count");
+assert.deepEqual([["Dud Ebook.pdf", ""], ["my_ebook_v2.pdf", ""], ["x.pdf", "Table of Contents"], ["x.pdf", "a".repeat(20_000)], ["Rates 2026.pdf", "Urus 899 a day"], ["facebook.txt", "hours"], ["Rental FAQ.txt", "Do you deliver? Yes. Any ebook? Yes, stan.store/x"], ["Rental agreement.pdf", "a".repeat(30_000)]].map(([n, t]) => dmAiLooksLikeBook(n!, t!)), [true, true, true, true, false, false, false, false]);
 
 // After the model: a chat it cannot place, a no-reply label, a refusal, what earlier turns learned.
 const unsure = await turn("Yo", {}, { label: "personal", action: "handoff", handoff: "unsure", bubbles: [] });
@@ -670,9 +734,9 @@ const twoStudy = [{ kind: "study", title: "Style", text: "Short lines." }, { kin
 assert.equal(pinKnowledge(twoStudy), "Study documents:\n[Answers]\nWe deliver.\n\n[Style]\nShort lines.");
 assert.equal(pinKnowledge([...twoStudy].reverse()), pinKnowledge(twoStudy), "the study documents are pinned in one order");
 assert.equal(pinKnowledge(docs.filter((d) => d.kind === "page")), "", "picked kinds are never pinned");
-const many = Array.from({ length: 30 }, (_, n) => ({ kind: "correction", title: "", text: `Correction ${n}: ${"x".repeat(280)}` }));
+const many = Array.from({ length: 60 }, (_, n) => ({ kind: "correction", title: "", text: `Correction ${n}: ${"x".repeat(280)}` }));
 const pinnedMany = pinKnowledge([...many, { kind: "study", title: "Big", text: "y".repeat(30_000) }]);
-assert.ok(pinnedMany.includes("Correction 0:") && pinnedMany.includes("Correction 12:") && !pinnedMany.includes("Correction 14:"), "corrections stop at 4 000 characters, the newest first");
+assert.ok(pinnedMany.includes("Correction 0:") && pinnedMany.includes("Correction 38:") && !pinnedMany.includes("Correction 42:"), "corrections stop at 12 000 characters, the newest first");
 assert.equal(pinnedMany.split("Study documents:\n")[1]!.length, 24_000, "the study documents stop at 24 000");
 const picked = pickKnowledge("how much is the deposit", docs);
 assert.deepEqual(picked.map((c) => [c.kind, c.title]), [["page", "dudrents.com/faq"], ["pdf", "Rental terms"]], "the chunks that match, a website page ahead of the same words in a file");

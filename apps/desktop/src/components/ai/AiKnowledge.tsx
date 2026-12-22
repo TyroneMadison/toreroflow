@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
-import { DM_AI_FILE_MAX_MB } from "@toreroflow/core";
+import { DM_AI_BOOK_FREE, DM_AI_FILE_MAX_MB } from "@toreroflow/core";
 import Pf from "../Pf";
 import { useToast } from "../Toasts";
 import { ApiError, type ClientSummary } from "../../lib/api";
@@ -144,17 +144,18 @@ export default function AiKnowledge({
       setBusy(null);
     }
   };
-  const act = async (s: KnowledgeSource, what: "read" | "accept" | "remove") => {
+  const act = async (s: KnowledgeSource, what: "read" | "accept" | "remove" | "sell" | "free") => {
     setBusy(s.id);
     try {
       if (what === "remove") {
         await aiResponder.removeSource(client.id, s.id);
         setList((l) => l && l.filter((x) => x.id !== s.id));
       } else {
-        const r = await (what === "read" ? aiResponder.readNow : aiResponder.accept)(client.id, s.id);
+        const r = what === "sell" || what === "free" ? await aiResponder.setBook(client.id, s.id, what === "sell") : await (what === "read" ? aiResponder.readNow : aiResponder.accept)(client.id, s.id);
         if (r?.source) setList((l) => l && l.map((x) => (x.id === s.id ? r.source : x)));
       }
-      toast.success(what === "remove" ? (s.kind === "correction" ? "Removed. The AI forgot that fix." : "Removed. The AI no longer answers from it.") : what === "read" ? `Reading ${s.name} again.` : `The AI answers from ${s.name} now.`);
+      if (what === "sell") toast.success(`${s.name} is for sale: ${DM_AI_BOOK_FREE} short answers a chat, then only the link.`);
+      else toast.success(what === "remove" ? (s.kind === "correction" ? "Removed. The AI forgot that fix." : "Removed. The AI no longer answers from it.") : what === "read" || what === "free" ? `Reading ${s.name} again.` : `The AI answers from ${s.name} now.`);
       void changed();
     } catch (e) {
       if (noRoute(e)) toast.error("This server cannot change the knowledge base yet.");
@@ -287,7 +288,10 @@ export default function AiKnowledge({
   const row = (s: KnowledgeSource) => {
     const pill = sourcePill(s.status);
     const isReading = pill.cls === "info";
-    const meta = s.meta || (s.pages != null ? plural(s.pages, "page") : "");
+    const sold = s.kind === "book";
+    const meta = s.meta || (s.pages != null ? plural(s.pages, "page") : sold ? `You sell this: ${DM_AI_BOOK_FREE} short answers a chat, then only the link` : "");
+    // Only a PDF or a text file can be a book.
+    const canSell = !viewer && (sold || s.kind === "pdf" || s.kind === "text") && (pill.cls === "ok" || pill.cls === "warn");
     // The note says why it needs a look or could not be read, so it is amber on those rows.
     const note = s.note && s.note !== meta ? s.note : "";
     const flagged = pill.cls === "warn" || pill.cls === "bad";
@@ -304,7 +308,12 @@ export default function AiKnowledge({
           {meta && <small>{meta}</small>}
           {note && <small className={flagged ? "why" : undefined}>{note}</small>}
         </span>
-        <span className={canUse || canRead || canRemove ? "acts" : "acts ro"}>
+        <span className={canUse || canRead || canRemove || canSell ? "acts" : "acts ro"}>
+          {canSell && (
+            <button type="button" className={btn} disabled={busy === s.id} onClick={() => void act(s, sold ? "free" : "sell")} data-testid="ai.knowledge.book">
+              {sold ? "Use as normal file" : "We sell this"}
+            </button>
+          )}
           {canUse && (
             <button type="button" className={btn} disabled={busy === s.id} onClick={() => void act(s, "accept")} data-testid="ai.knowledge.use">
               Use it
@@ -467,7 +476,8 @@ function Ask({ phone, clientId, accounts: loaded, viewer }: { phone: boolean; cl
     try {
       // The chat so far goes along, so "When is it free?" is about what was asked before (C15).
       const lines = askLines(turns.map((t) => ({ q: t.q, bubbles: t.out.bubbles ?? [] })));
-      const out = await aiResponder.test(clientId, { accountId: acct.accountId, text: question, ...(lines.length ? { lines } : {}) });
+      const books = turns.filter((t) => t.out.book).length;
+      const out = await aiResponder.test(clientId, { accountId: acct.accountId, text: question, ...(lines.length ? { lines } : {}), ...(books ? { bookAnswers: books } : {}) });
       setTurns((t) => [...t, { q: question, out }]);
       setText("");
     } catch (e) {
@@ -531,7 +541,7 @@ function Ask({ phone, clientId, accounts: loaded, viewer }: { phone: boolean; cl
             )}
           </p>
           {turns.map((t, i) => (
-            <AskTurn key={i} turn={t} />
+            <AskTurn key={i} turn={t} book={t.out.book ? turns.slice(0, i + 1).filter((x) => x.out.book).length : 0} />
           ))}
           {asking && (
             <>
@@ -562,7 +572,7 @@ function Ask({ phone, clientId, accounts: loaded, viewer }: { phone: boolean; cl
 }
 
 /** One question and what the AI would answer: the bubbles, Live or Stored with the source, and the label. */
-function AskTurn({ turn }: { turn: Turn }) {
+function AskTurn({ turn, book }: { turn: Turn; book: number }) {
   const out = turn.out;
   const used = out.used ?? [];
   const quiet = out.action !== "reply" && out.action !== "thanks";
@@ -591,6 +601,14 @@ function AskTurn({ turn }: { turn: Turn }) {
               : out.source || (out.sources ? `Live sources: ${out.sources.filter((x) => x.ok).length} of ${out.sources.length} read` : "Nothing")}
           </span>
         </div>
+        {book > 0 && (
+          <div className="wa-kvr">
+            <span className="k">Ebook</span>
+            <span className="v">
+              Free answer {book} of {DM_AI_BOOK_FREE}
+            </span>
+          </div>
+        )}
         <div className="wa-kvr">
           <span className="k">Label</span>
           <span className="v">{out.label ? <LabelPill label={out.label} /> : "No label"}</span>

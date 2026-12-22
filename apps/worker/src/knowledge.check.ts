@@ -114,6 +114,18 @@ for (const [name, body, want] of [
   assert.equal(r.status, "ready", name);
   assert.match(r.extractedText, want, name);
 }
+// A file that reads like a book is taken for one the brand sells the first time it is read, and is not checked against
+// the website. A person's own choice (it was read before) is never changed back.
+const ebook = add({ name: "Dud ebook.txt" }, "Chapter one. Start with one car.");
+await extractKnowledgeFile(ebook.id);
+assert.deepEqual([ebook.kind, ebook.status, ebook.extractedText], ["book", "ready", "Chapter one. Start with one car."]);
+Object.assign(ebook, { kind: "text", status: "processing" });
+await extractKnowledgeFile(ebook.id);
+assert.deepEqual([ebook.kind, ebook.status], ["text", "ready"], "the team said it is not for sale");
+Object.assign(ebook, { kind: "book", status: "processing" });
+await extractKnowledgeFile(ebook.id);
+assert.deepEqual([ebook.kind, ebook.status], ["book", "ready"], "a book is read by what its file is");
+kb.splice(kb.indexOf(ebook), 1);
 // HTML (a saved page, a Claude artifact) is read as the words on it: no script, no markup.
 const page = add({ name: "guide.html" }, "<html><head><title>x</title><script>steal()</script></head><body><h1>Tolls</h1><p>Tolls are billed after the trip.</p></body></html>");
 await extractKnowledgeFile(page.id);
@@ -236,10 +248,10 @@ const differs = add({ name: "Old fees.txt" }, "The under 21 fee is $150. Airport
 await extractKnowledgeFile(differs.id);
 assert.deepEqual([differs.status, differs.note], ["review", "Says $150 under 21 fee, website says $100"]);
 assert.equal(differs.extractedText, "The under 21 fee is $150. Airport delivery is free.");
-// A book: all of it is kept, and each part of it is checked, so a wrong fact on its last page still holds it.
+// A long file that is not for sale: all of it is kept, and each part of it is checked, so a wrong fact on its last page still holds it.
 asked.length = 0;
 answer = (body) => says((body.messages[0].content as string).includes("LAST-PAGE") ? "Says $150 under 21 fee, website says $100" : "SAME");
-const book = add({ name: "book.txt" }, `${"The under 21 fee is $100 per rental.\n\n".repeat(6000)}LAST-PAGE the under 21 fee is $150.`);
+const book = add({ name: "book.txt", fetchedAt: new Date() }, `${"The under 21 fee is $100 per rental.\n\n".repeat(6000)}LAST-PAGE the under 21 fee is $150.`);
 await extractKnowledgeFile(book.id);
 assert.deepEqual([book.status, book.note, asked.length], ["review", "Says $150 under 21 fee, website says $100", 3]);
 assert.ok(book.extractedText.length > 200_000 && book.extractedText.endsWith("LAST-PAGE the under 21 fee is $150."), "nothing of the book is cut");

@@ -26,6 +26,12 @@
 .bcard-tiles dd{font-size:20px;font-weight:700;margin-top:6px;color:var(--text);position:relative;z-index:1;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bcard-tiles .skel{display:block;height:20px;width:70%}
+.acct-views{list-style:none;margin:12px 0 0;padding:0;display:grid;gap:6px;position:relative;z-index:1}
+.acct-views li{display:flex;align-items:center;gap:8px;min-width:0;font-size:12.5px;color:var(--text-3)}
+.acct-views span:not(.pf){flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.acct-views b{color:var(--text);font-weight:700;font-variant-numeric:tabular-nums}
+.mb-bc .acct-views{margin:0;gap:8px}
+.mb-bc .acct-views li{font-size:14px}
 
 /* The chart takes the rest of the height. */
 .vot{flex:1 1 auto;min-height:300px;border-radius:var(--r-chart);padding:22px 26px;display:flex;flex-direction:column}

@@ -45,6 +45,7 @@ import { drainCommentReplies, pollCommentTriggers } from "./commentTriggers";
 import { detectLinkedInUploads, snapshotLinkedInMetrics, syncLinkedInAnalytics, uploadIds } from "./linkedin";
 import { installYouTubeMeter, rebindWaiting } from "@toreroflow/db";
 import { draftQuietThreads, draftThread, sendDueDrafts, setAiKnowledge } from "./aiReplies";
+import { learnFromDms } from "./aiLearn";
 import { landingEmailTick } from "./landingEmail";
 import { sweepYouTubeEnrichment } from "./youtubeEnrich";
 import { sweepThumbnailTests } from "./abThumbs";
@@ -1235,6 +1236,11 @@ const dmTick = () => {
 };
 setTimeout(dmTick, 90_000).unref();
 setInterval(dmTick, 5 * 60_000).unref();
+// The AI Responder learns from what the owner answers himself: every 6 hours and once soon after boot. A pass with
+// nothing new asks the model nothing.
+const learnTick = () => void learnFromDms().catch((e: unknown) => console.error("[learn]", e instanceof Error ? e.message : e));
+setTimeout(learnTick, 4 * 60_000).unref();
+setInterval(learnTick, 6 * 60 * 60_000).unref();
 // DM automations (F4): queued runs (hourly budget, retries) every minute, one tick at a time.
 let draining = false;
 setInterval(() => {

@@ -71,6 +71,8 @@ export interface TestBody {
   text: string;
   /** The chat before `text`, oldest first (30 at most): "in" is the person, "out" is the account. */
   lines?: Array<{ direction: "in" | "out"; text: string }>;
+  /** How many of the answers so far came out of the ebook. Left out at 0: an older server knows no such field. */
+  bookAnswers?: number;
 }
 export interface TestResult {
   action: string;
@@ -80,6 +82,8 @@ export interface TestResult {
   note?: string | null;
   rule?: boolean;
   optOut?: boolean;
+  /** It used up one of the chat's free answers from the ebook. */
+  book?: boolean;
   sources?: Array<{ kind: string; label: string; ok: boolean }>;
   label?: DmAiLabel | null;
   asked?: boolean;
@@ -312,6 +316,8 @@ export const aiResponder = {
   readNow: (clientId: string, fileId: string) => api.post<{ source: KnowledgeSource }>(`/clients/${clientId}/dm/ai/knowledge/${fileId}/read`),
   /** "Use it": a source that needed a look becomes ready. */
   accept: (clientId: string, fileId: string) => api.post<{ source: KnowledgeSource }>(`/clients/${clientId}/dm/ai/knowledge/${fileId}/accept`),
+  /** A book the brand sells, or an ordinary file. */
+  setBook: (clientId: string, fileId: string, book: boolean) => api.post<{ source: KnowledgeSource }>(`/clients/${clientId}/dm/ai/knowledge/${fileId}/book`, { book }),
   removeSource: (clientId: string, fileId: string) => api.del<{ ok: true }>(`/clients/${clientId}/dm/ai/knowledge/${fileId}`),
   /** A person's own label: the server locks it, so the AI does not change it back. */
   setLabel: (clientId: string, threadId: string, aiLabel: DmAiLabel) => api.patch<{ thread: LabelledThread }>(`/clients/${clientId}/dm/threads/${threadId}`, { aiLabel }),
