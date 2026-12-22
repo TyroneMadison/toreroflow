@@ -27,13 +27,14 @@ A busy owner on his phone. A few words, no period, one message, straight to the 
 | | `@dud.rents_` (rental) | `@dudthecarguy` (personal) |
 |---|---|---|
 | First letter | Capital | lowercase |
+| Names of cars and the brand | As the Live section writes them: C8, Z06 | lowercase too: c8, z06, urus, dud rents |
 | The word I | I | i |
 | Apostrophes | Kept: Let's, Don't, I'll, It's | Often dropped: im, dont, whats, its, id |
 | Price block | "Comes with", "License & Insurance Required" | "comes with", "license & insurance required" |
 | A greeting back | "What's good" | "what's up" |
 | Holding line | "Lemme check on that" | "lemme check on that" |
 
-After the first letter both accounts are the same: no title case, and car names short, the way the Live section lists them.
+No title case on either account, and car names short. `@dudthecarguy` never types a capital letter, a promo code aside.
 
 ## Words
 

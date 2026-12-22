@@ -67,6 +67,14 @@ export const DM_AI_SOURCE_INFO: Record<DmAiSourceKind, { label: string; topic: R
 export interface DmAiSource {
   kind: DmAiSourceKind;
   url: string;
+  /** alert only: the US number the text goes to, +1 and ten digits. Missing: the number the website holds. */
+  to?: string;
+}
+
+/** A US phone number however it is typed, as +1 and ten digits. Null when it is not one. */
+export function usPhone(typed: string): string | null {
+  const digits = typed.replace(/[\s().+-]/g, "").replace(/^1(?=\d{10}$)/, "");
+  return /^[2-9]\d{2}[2-9]\d{6}$/.test(digits) ? `+1${digits}` : null;
 }
 
 export interface DmAiBrandSettings {
@@ -111,7 +119,10 @@ export function dmAiBrandOf(row: Record<string, unknown> | null | undefined, dec
     }
   };
   return {
-    sources: (Array.isArray(r.sources) ? r.sources.filter(isSource) : []).slice(0, 10).map((s) => ({ kind: s.kind, url: s.url })),
+    sources: (Array.isArray(r.sources) ? r.sources.filter(isSource) : []).slice(0, 10).map((s) => {
+      const to = s.kind === "alert" && typeof s.to === "string" ? usPhone(s.to) : null;
+      return { kind: s.kind, url: s.url, ...(to ? { to } : {}) };
+    }),
     sourceHeader: typeof r.sourceHeader === "string" && HEADER_RE.test(r.sourceHeader) ? r.sourceHeader : "Authorization",
     sourceKey: key(r.sourceKeyEnc),
     contactEmail: typeof r.contactEmail === "string" && r.contactEmail.trim() ? r.contactEmail.trim() : null,
@@ -146,8 +157,10 @@ export const dmAiBrandPatchSchema = z
           .object({
             kind: z.enum(DM_AI_SOURCE_KINDS),
             url: z.string().trim().url().max(500).refine((u) => /^https:\/\//i.test(u), "sources must start with https://"),
+            to: z.string().max(40).refine((t) => usPhone(t) !== null, "the number for text alerts must be a US phone number with its area code").transform((t) => usPhone(t)!).optional(),
           })
-          .strict(),
+          .strict()
+          .refine((s) => s.kind === "alert" || s.to === undefined, "only the address for text alerts takes a phone number"),
       )
       .max(10)
       .optional(),
@@ -291,6 +304,19 @@ function dateRanges(dates: unknown): string {
   return out.join(", ") || "none";
 }
 
+/** The dates between the open ones, as dateRanges writes them. Said outright: a model that only sees the open ranges can miss the gap. Empty when there is none. */
+function bookedRanges(dates: unknown): string {
+  const open = new Set(Array.isArray(dates) ? dates : []);
+  const days = [...open].filter((d): d is string => typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
+  const gaps: string[] = [];
+  // 400: a feed with one date years away never makes a long list.
+  for (let t = Date.parse(days[0] ?? "") + DAY_MS; t < Date.parse(days.at(-1) ?? "") && gaps.length < 400; t += DAY_MS) {
+    const d = new Date(t).toISOString().slice(0, 10);
+    if (!open.has(d)) gaps.push(d);
+  }
+  return gaps.length ? dateRanges(gaps) : "";
+}
+
 type Obj = Record<string, unknown>;
 const obj = (v: unknown): Obj => (v && typeof v === "object" && !Array.isArray(v) ? (v as Obj) : {});
 
@@ -300,8 +326,9 @@ function fleetLines(d: Obj): string[] {
     const car = obj(c);
     const st = obj(car.status);
     const label = String(st.label ?? st.state ?? "");
+    const booked = bookedRanges(car.openDates);
     const deposit = typeof car.deposit === "number" ? ` Deposit $${car.deposit} refundable.` : "";
-    return `- ${car.name} (${car.slug}): $${car.dailyRate}/day.${deposit} ${label}${st.freeFrom ? `, free from ${st.freeFrom}` : ""}. Open in the next ${days} days: ${dateRanges(car.openDates)}. Book: ${car.bookingUrl}`;
+    return `- ${car.name} (${car.slug}): $${car.dailyRate}/day.${deposit} ${label}${st.freeFrom ? `, free from ${st.freeFrom}` : ""}. Open in the next ${days} days: ${dateRanges(car.openDates)}.${booked ? ` Not open: ${booked}.` : ""} Book: ${car.bookingUrl}`;
   });
 }
 
@@ -728,6 +755,10 @@ export async function dmAiTurn<W extends { text: string; refused: boolean }>(i: 
   const stop = (why: string): void => {
     decision = { ...dmAiNoAnswer(why, decision.stage), label: decision.label, facts: decision.facts, note: decision.note };
   };
+  // What the AI read about a car's days must be what the website shows, open or out. The model reads the dates and can still get one wrong.
+  // ponytail: this holds the days the model lists. A car it calls open in words with an empty list is not seen here: read the words too if one ever gets out.
+  const openOn = new Map(sources.flatMap((r) => (r.ok && r.kind === "fleet" && Array.isArray(obj(r.data).cars) ? (obj(r.data).cars as unknown[]).map(obj) : [])).map((c) => [String(c.slug), new Set(Array.isArray(c.openDates) ? c.openDates : [])]));
+  if (decision.action === "reply" && decision.dates?.some((x) => openOn.has(x.slug) && x.days.length > 0 && x.open !== x.days.every((d) => openOn.get(x.slug)!.has(d)))) stop("The reply read a car's open dates differently from the website");
   // A promo code goes out only when they asked about deals, or when we gave it to them before: its message is dropped.
   const codes = promoCodes(sources).filter((c) => !i.lines.some((l) => l.direction === "out" && l.text?.includes(c)));
   const said = decision.bubbles;

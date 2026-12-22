@@ -14,6 +14,7 @@ import {
   type DmAiQueueRow,
   type DmAiSettingsPatch,
   type DmAiSource,
+  usPhone,
 } from "@toreroflow/core";
 import { startInstagramConnect } from "../DmConnect";
 import Pf from "../Pf";
@@ -1142,13 +1143,14 @@ export function SourcesDialog({
   const [checking, setChecking] = useState(false);
   const [checks, setChecks] = useState<SourceCheck[] | null>(checked ?? null);
   const field = fieldOf(phone);
+  const alertAt = sources.findIndex((x) => x.kind === "alert");
   const setSource = (i: number, patch: Partial<DmAiSource>) => setSources(sources.map((x, k) => (k === i ? { ...x, ...patch } : x)));
   const keyPatch = (v: string | null | undefined) => (v === null ? null : v?.trim() || undefined);
 
   // Only what changed goes up; a key goes up only when typed or removed.
   const commit = async () => {
     const next: DmAiBrandPatch = {
-      sources: sources.map((x) => ({ kind: x.kind, url: x.url.trim() })).filter((x) => x.url && x.url !== "https://"),
+      sources: sources.map((x) => ({ kind: x.kind, url: x.url.trim(), ...(x.kind === "alert" && x.to?.trim() ? { to: usPhone(x.to) ?? x.to } : {}) })).filter((x) => x.url && x.url !== "https://"),
       sourceHeader: header.trim() || "Authorization",
       sourceKey: keyPatch(sourceKey),
       contactEmail: email.trim() || null,
@@ -1248,6 +1250,12 @@ export function SourcesDialog({
           </div>,
           "Read once a minute at most. Links inside them are the only extra links a reply may send.",
         )}
+        {alertAt >= 0 &&
+          field(
+            "Text alerts go to",
+            <input className={phone ? "mb-input" : "au-input"} type="tel" inputMode="tel" autoComplete="off" value={sources[alertAt]!.to ?? ""} maxLength={40} placeholder="(561) 555-0100" disabled={viewer} aria-label="Text alerts go to" onChange={(e) => setSource(alertAt, { to: e.target.value })} data-testid="ai.alert-to" />,
+            "A US number. It gets a text when a chat needs a person. Empty uses the number saved on the website.",
+          )}
         {field(
           "Source key",
           <>

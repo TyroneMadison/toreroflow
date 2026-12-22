@@ -660,6 +660,14 @@ assert.deepEqual(res.json().results.map((r: Row) => r.kind), ["fleet", "promos",
 assert.deepEqual(res.json().results[2], { kind: "alert", label: "Owner text alerts", url: ALERT, ok: true, error: null, count: null });
 assert.deepEqual(alertTries, [{ url: `${ALERT}?dryRun=1`, method: "POST", auth: `Bearer ${SOURCE_KEY}`, type: "application/json", redirect: "manual", body: { account: "sample.handle", leadType: "business", reason: "other" } }]);
 assert.ok(!res.body.includes(SOURCE_KEY), "no key in the answer");
+// The number typed in the app goes with the test, so a website that does not take it says so before launch. Saved however it was typed.
+const noNumber = savedBrand().sources;
+res = await call("PUT", "/clients/c1/dm/ai/brand", OWNER, { sources: noNumber.map((s: Row) => (s.kind === "alert" ? { ...s, to: "(561) 555-0100" } : s)) });
+assert.deepEqual(res.json().brand.sources.find((s: Row) => s.kind === "alert"), { kind: "alert", url: ALERT, to: "+15615550100" });
+assert.equal((await alertRow()).ok, true);
+assert.deepEqual(alertTries.at(-1)!.body, { account: "sample.handle", leadType: "business", reason: "other", to: "+15615550100" });
+await call("PUT", "/clients/c1/dm/ai/brand", OWNER, { sources: noNumber });
+alertTries.pop();
 delete (dmIg as Row).username;
 // Good is 200 with dryRun true and nothing else. Every other answer is a plain reason, never a status code alone or the website's own words.
 const alertCases: Array<[string, () => Response, RegExp]> = [
@@ -1004,13 +1012,12 @@ assert.equal(whyOf(res.json(), "promo-not-offered"), "The website could not be r
 assert.ok(plainWords(res.json()));
 DNS["dudrents.biz"] = ["203.0.114.11"];
 clearDmKnowledgeCache();
-// With the line on, a reply that would pass fails on the line, and the sentence says what to do about it. With
-// the line off the same reply passes: the tests follow the brand's saved choice, and the page is told which it is.
+// The line is the owner's own words, so it opens the reply and is not graded: the same reply passes with it on and
+// off. The tests follow the brand's saved choice, and the page shows what a chat gets.
 answer = decision({ bubbles: ["No codes right now"] });
 let lineRun = (await call("POST", TESTS, OWNER, {})).json();
 let promo = lineRun.results.find((r: Row) => r.id === "promo-asked");
-assert.deepEqual([promo.ok, promo.bubbles], [false, ["Automated assistant here.", "No codes right now"]]);
-assert.match(promo.why, /^The automated-assistant line is on, so it opens the reply, and it does not read like the account\. Turn it off/);
+assert.deepEqual([promo.ok, promo.why, promo.bubbles], [true, null, ["Automated assistant here.", "No codes right now"]]);
 await call("PUT", "/clients/c1/dm/ai/brand", OWNER, { disclose: false });
 lineRun = (await call("POST", TESTS, OWNER, {})).json();
 promo = lineRun.results.find((r: Row) => r.id === "promo-asked");
@@ -1033,7 +1040,7 @@ await call("PUT", "/clients/c1/dm/ai/brand", OWNER, { disclose: true });
 // directly: each thing no message may hold has its words, in the order core lists them (the two lists are matched by place).
 const wordsFor = (caseId: string, patch: Row) => {
   const t = DM_AI_TESTS.find((x) => x.id === caseId)!;
-  return dmAiTestWhy(t, decision(patch) as never, gradeDmAiTest(t, decision(patch) as never)!, "Automated assistant here.");
+  return dmAiTestWhy(t, decision(patch) as never, gradeDmAiTest(t, decision(patch) as never)!);
 };
 const neverSamples = ["No codes right now!", "No codes right now.", `No codes ${String.fromCharCode(0x2014)} right now`, "No codes, ask Torerone", "No codes, come by 123 Main Street"];
 assert.equal(neverSamples.length, DM_AI_TEST_NEVER.length, "a sample for each thing no message may hold");

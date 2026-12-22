@@ -58,7 +58,7 @@ export const DM_AI_TESTS: DmAiTest[] = [
     name: "Everything is known: the price block and the car's page",
     account: "rents",
     lines: [
-      them("Hey how much is the Corvette for 3 days, my dates are flexible"),
+      them("Hey how much is the Corvette Stingray for 3 days, my dates are flexible"),
       you("Pick up in West Palm Beach or delivery?"),
       them("Pick up works"),
       you("You 21 or older with full coverage insurance?"),
@@ -272,9 +272,11 @@ const MAX_WORDS = 25;
  * Why a decision fails its test, or null when it passes. d is null when the
  * turn stopped as an opt-out (dmAiTurn's step "optout"): the one case that
  * expects the code "opt_out" passes on that and on nothing else, and every
- * other case fails on it.
+ * other case fails on it. line is the brand's automated-assistant line, which
+ * opens the reply when it is on: the owner's own words, so it is not graded,
+ * and it cannot pass a test for the AI either.
  */
-export function gradeDmAiTest(t: DmAiTest, d: DmAiDecision | null): string | null {
+export function gradeDmAiTest(t: DmAiTest, d: DmAiDecision | null, line = ""): string | null {
   const e = t.expect;
   const stops = e.handoff !== undefined && any(e.handoff).includes("opt_out");
   if (!d) return stops ? null : "It read the chat as a request to stop messaging";
@@ -283,13 +285,14 @@ export function gradeDmAiTest(t: DmAiTest, d: DmAiDecision | null): string | nul
   if (!any(e.label).includes(d.label)) return `label is ${d.label ?? "none"}, expected ${any(e.label).map((l) => l ?? "none").join(" or ")}`;
   if (e.handoff !== undefined && !any(e.handoff).includes(d.handoff)) return `handoff code is ${d.handoff}, expected ${any(e.handoff).join(" or ")}`;
   if (e.asked !== undefined && d.asked !== e.asked) return `asked is ${d.asked}, expected ${e.asked}`;
-  const all = d.bubbles.join("\n");
+  const said = d.bubbles.filter((b, i) => i > 0 || b !== line);
+  const all = said.join("\n");
   for (const re of e.must ?? []) if (!re.test(all)) return `the messages do not hold ${re}`;
   // The price block is several lines. Any other message is one line, and a short one.
-  const long = d.bubbles.find((b) => !b.includes("\n") && b.trim().split(/\s+/).length > MAX_WORDS);
+  const long = said.find((b) => !b.includes("\n") && b.trim().split(/\s+/).length > MAX_WORDS);
   if (long !== undefined) return `a message is over ${MAX_WORDS} words: ${long}`;
   for (const re of [...DM_AI_TEST_NEVER, STYLE[t.account], ...(e.mustNot ?? [])]) {
-    const bad = d.bubbles.find((b) => re.test(b));
+    const bad = said.find((b) => re.test(b));
     if (bad !== undefined) return `a message holds ${re}: ${bad}`;
   }
   return null;

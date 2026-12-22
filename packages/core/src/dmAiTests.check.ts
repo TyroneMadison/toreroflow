@@ -97,6 +97,14 @@ assert.equal(gradeDmAiTest(test("insurance"), dec({ label: "business", bubbles: 
 const paragraph = "You need your own full coverage insurance because it is required for every rental and we need to see proof of it before you can drive away in any of the cars";
 assert.match(gradeDmAiTest(test("insurance"), dec({ label: "business", bubbles: [paragraph] }))!, /^a message is over 25 words: /, "a paragraph does not read like the account");
 assert.equal(gradeDmAiTest(test("price-block"), priced), null, "the price block is not one line");
+// The brand's automated-assistant line is the owner's own words: it opens the reply and is not graded, however it is
+// written. It cannot pass a test for the AI, and the same words later in the reply are the AI's own.
+const LINE = "Hi! You are chatting with our automated assistant - ask for a real person anytime, day or night, and somebody from the team will pick up the chat right here.";
+const lined = (...bubbles: string[]) => dec({ label: "booking", bubbles: [LINE, ...bubbles] });
+assert.equal(gradeDmAiTest(test("bot-question"), lined("yea its automated, C8 or z06?".toLowerCase()), LINE), null);
+assert.match(gradeDmAiTest(test("bot-question"), lined("im here to help, c8 or z06?"), LINE)!, /do not hold/, "the line does not answer for the AI");
+assert.match(gradeDmAiTest(test("bot-question"), lined("yea its automated"))!, /^a message /, "graded when it is not the brand's line");
+assert.match(gradeDmAiTest(test("bot-question"), dec({ label: "booking", bubbles: ["yea its automated", LINE] }), LINE)!, /^a message /, "only as the opening line");
 // A case passes on what was asked of it, and an honest answer in other words is not failed.
 const says = (id: string, text: string, patch: Partial<DmAiDecision> = {}) => gradeDmAiTest(test(id), dec({ bubbles: [text], ...patch }));
 assert.equal(says("under-21", "Yea 18 and up, under 21 theres a 100 fee"), null);

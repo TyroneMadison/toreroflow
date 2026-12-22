@@ -685,6 +685,14 @@ assert.deepEqual(sends().map((c) => c.body!.message.text), ["One sec, checking o
 assert.equal(dh.status, "sent");
 assert.equal(db.drafts.filter((d) => d.threadId === th.id).length, 1, "and nothing more is written for a chat the team has");
 assert.equal(alertCalls.length, 1, "one text for one handoff, and a holding line arms no follow-up");
+// A number typed in the app goes with the alert, so the text goes there. The cases above have none: the website texts its own.
+reset();
+db.brand = { ...LEGACY_BRAND, sources: [{ kind: "alert", url: ALERT_URL, to: "+15615550100" }] };
+settings({ enabled: true, mode: "autopilot" });
+answer = decision({ label: "booking", action: "handoff", handoff: "other", bubbles: ["One sec, checking on that"], reason: "price" });
+chat("How much is a class for a group of 6?");
+await aiTick(T0);
+assert.deepEqual(alertCalls.map((c) => c.body), [{ account: "sample.handle", leadType: "booking", reason: "deal", to: "+15615550100" }]);
 // Every other gate still holds for a holding line: the kill switch keeps it as a draft.
 reset();
 settings({ enabled: true, mode: "autopilot" });

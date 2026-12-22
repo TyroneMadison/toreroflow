@@ -740,14 +740,17 @@ export async function igLastMessage(token: string, me: string, igsid: string): P
   return { conversationId: c?.id ?? null, events: igApiEvents(me, igsid, c?.messages?.data ?? []) };
 }
 
-/** Recently active conversations, newest first, each with its last 20 messages. */
+/**
+ * Recently active conversations, newest first, without their messages (read
+ * those with igLastMessage). Asking for both at once took Instagram over 15
+ * seconds on a busy account, so every such sync timed out.
+ */
 export async function igConversations(
   token: string,
   next?: string,
 ): Promise<{ data: IgConversation[]; next: string | null }> {
-  const fields = `id,participants,updated_time,messages.limit(20){${IG_MSG_FIELDS}}`;
   const page = await graph<{ data?: IgConversation[]; paging?: { next?: string } }>(
-    next ?? `/me/conversations?platform=instagram&limit=25&fields=${encodeURIComponent(fields)}`,
+    next ?? "/me/conversations?platform=instagram&limit=25&fields=id,participants,updated_time",
     token,
   );
   // Meta puts the token in its own paging links; drop it so it never leaves this function.
