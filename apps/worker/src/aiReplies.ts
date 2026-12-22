@@ -43,7 +43,7 @@ import {
   type DmAiWritten,
   type DmStage,
 } from "@toreroflow/core";
-import { igLastMessage, igMessage, igSend, igTyping, InstagramError, partsFromApi, previewOf, pullMedia, ZernioError, ZernioProvider } from "@toreroflow/publishers";
+import { igLastMessage, igMessage, igProfile, igSend, igTyping, InstagramError, partsFromApi, previewOf, pullMedia, ZernioError, ZernioProvider } from "@toreroflow/publishers";
 import { ingest, markRevoked, sentByAi, WROTE_AGAIN } from "./dm";
 import { env } from "./env";
 import { assertPublicUrl } from "./publicHost";
@@ -72,7 +72,7 @@ import { transcribe } from "./transcribe";
  *
  * AI Responder, native Instagram only. A handoff texts the owner through the
  * brand's alert link the moment it is stored (alertOwner: the account, the
- * lead type and the code, nothing about the customer). A reply that asked a
+ * lead type, the code, who asked and what they asked). A reply that asked a
  * question arms two follow-ups (7 minutes after it, then 7 minutes later),
  * each written when it is due and sent only if nobody wrote in between; after
  * the last one the chat is labeled "quiet" and the AI waits for them. A voice note is
@@ -354,11 +354,33 @@ async function keyAlert(t: ThreadRow, why: string): Promise<void> {
   });
 }
 
+/** Who asked, for the text to the owner: the Instagram username, asked from Instagram and kept when the chat has none yet, else the name. */
+async function customerOf(t: ThreadRow): Promise<string | null> {
+  let handle = handleKey(t.contact.handle);
+  const token = tokenOf(t.dmAccount);
+  if (!handle && token && t.source === "native") {
+    const { username } = await igProfile(token, t.contact.externalId);
+    handle = handleKey(username);
+    if (handle) await prisma.dmContact.update({ where: { id: t.contact.id }, data: { handle } });
+  }
+  return handle ? `@${handle}` : (t.contact.displayName?.trim() || null);
+}
+
+/** What they asked: every line they wrote since our side's last one, a voice note as its words. Null for a photo with no words. */
+async function questionOf(t: ThreadRow, now: Date): Promise<string | null> {
+  if (t.source !== "native") return null;
+  const chat = await chatOf(t, now);
+  if ("error" in chat) return null;
+  const since = chat.lines.slice(chat.lines.map((l) => l.direction).lastIndexOf("out") + 1);
+  return since.flatMap((l) => l.text?.trim() || []).join(" / ") || chat.lastIn?.text?.trim() || null;
+}
+
 /**
  * Texts the owner that a chat needs him (DESIGN 8.2), through the brand's own
  * alert link with the brand's bot key. The text holds the account, the kind
- * of lead and the reason code, and nothing else: never the customer's name,
- * handle, number, email or words. A chat the AI could not place ("unsure")
+ * of lead, the reason code, and who asked and what they asked (since 21 Dec
+ * 2026), so the owner can answer from his own DMs. The website cleans
+ * and cuts both. A chat the AI could not place ("unsure")
  * is a skipped turn in core, not a handoff, so it never gets here (C1). One
  * try, 12 seconds (the link itself waits up to 10 for the texting provider),
  * no redirect followed. Only 201 with accepted true is a text that went out
@@ -381,6 +403,8 @@ async function alertOwner(t: ThreadRow, code: string, label: string | null, now:
     let failed = url ? null : "No owner text alert link is saved for this brand";
     if (url && !(await assertPublicUrl(url).then(() => true, () => false))) failed = "The owner text alert link is not a public web address";
     if (url && !failed) {
+      // Neither may hold up the text: without them it still says which account and why.
+      const [customer, question] = await Promise.all([customerOf(t).catch(() => null), questionOf(t, now).catch(() => null)]);
       const res = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...sourceHeaders(brand) },
@@ -388,6 +412,8 @@ async function alertOwner(t: ThreadRow, code: string, label: string | null, now:
           account: handleKey(t.dmAccount.username ?? t.dmAccount.socialAccount.handle),
           leadType: dmAiLeadType(label),
           reason: code === "wants_person" && !gotNumber ? "other" : code,
+          ...(customer ? { customer: customer.slice(0, 200) } : {}),
+          ...(question ? { question: question.slice(0, 1000) } : {}),
           // The number typed in the app. Without one the website texts the number it holds.
           ...(to ? { to } : {}),
         }),
