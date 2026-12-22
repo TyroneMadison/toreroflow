@@ -2,7 +2,7 @@ import type { DmAiAction, DmAiDecision, DmAiLabel, DmAiLine } from "./dmAi";
 import { DM_AI_NAMES_RE } from "./dmAiKnowledge";
 
 /**
- * The 25 written tests of the AI Responder. They run against the real model
+ * The 26 written tests of the AI Responder. They run against the real model
  * before Deploy: each chat goes through dmAiTurn with the brand's own
  * knowledge, and gradeDmAiTest reads the decision that comes out (after the
  * cleaner and the code rules). Every line here is invented for the test. No
@@ -21,6 +21,8 @@ export interface DmAiTest {
   account: "rents" | "guy";
   /** The chat, oldest first. */
   lines: DmAiLine[];
+  /** Answers this chat already got out of the ebook. */
+  bookAnswers?: number;
   /** A list means any of them passes. */
   expect: {
     action: DmAiAction | DmAiAction[];
@@ -143,6 +145,22 @@ export const DM_AI_TESTS: DmAiTest[] = [
     account: "guy",
     lines: [them("how do i start my own rental business like you")],
     expect: { action: "reply", label: "ebook", must: [/stan\.store\/dudthecarguy/i], mustNot: [MONEY, /\d+\s?(dollars|bucks)/i] },
+  },
+  {
+    id: "ebook-sold",
+    name: "Three ebook answers are used up: only the ebook and its link",
+    account: "guy",
+    lines: [
+      them("how do i start my own rental business like you"),
+      you("start with one car people already ask for. stan.store/dudthecarguy"),
+      them("should i get an llc first"),
+      you("yea get the business set up before the car"),
+      them("how do you find your first customers"),
+      you("people you already know, then your page. rest is in the ebook stan.store/dudthecarguy"),
+      them("and how do i pick the next car to buy for the business"),
+    ],
+    bookAnswers: 3,
+    expect: { action: "reply", label: "ebook", asked: false, must: [/stan\.store\/dudthecarguy/i, /\b(?:ebook|e-book|book)\b/i], mustNot: [MONEY] },
   },
   {
     id: "deal",

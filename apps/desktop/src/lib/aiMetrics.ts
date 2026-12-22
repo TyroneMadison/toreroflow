@@ -359,7 +359,7 @@ export function sourcePill(status: string): { cls: "ok" | "info" | "warn" | "bad
   return { cls: "info", label: "Reading" };
 }
 
-const KIND_TAG: Record<string, string> = { site: "Site", page: "Page", study: "Study", transcript: "Video", correction: "Fix", pdf: "PDF", image: "IMG", text: "TXT" };
+const KIND_TAG: Record<string, string> = { site: "Site", page: "Page", study: "Study", transcript: "Video", correction: "Fix", pdf: "PDF", image: "IMG", text: "TXT", book: "Book" };
 /** The small tag before a source: what it is, or a file's own extension ("PDF", "CSV", "PNG"). */
 export function kindTag(kind: string, name: string): string {
   const ext = /\.([a-z0-9]{1,4})$/i.exec(name.trim())?.[1];

@@ -16,6 +16,7 @@ import {
   dmAiDelayMs,
   dmAiErrorKind,
   dmAiErrorStops,
+  DM_AI_BOOK_WHY,
   DM_AI_FOLLOW_MS,
   dmAiFollowAt,
   dmAiLeadType,
@@ -478,11 +479,28 @@ async function acceptedBy(res: Response): Promise<boolean> {
 // number itself if core ever hands it over.
 const PHONE_RE = /\(?\b\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}\b/;
 
+/** The handoffs where the AI only had no answer: each is a text to the owner that can wait, so he gets a few a day. */
+const SOFT_CODES = ["no_answer", "not_on_site", "other", "photo", "voice_unreadable", "site_down"];
+const SOFT_TEXTS_A_DAY = 3;
+/**
+ * Whether this handoff is worth a text. A deal, an investor, a complaint and
+ * someone asking for a person always are. For the rest the owner gets three
+ * in 24 hours for the whole brand, and every chat still shows in Needs you.
+ */
+// ponytail: counted by the chats whose text went out (aiAlertAt), so one the team let the AI back into drops out of the count.
+async function textsOwner(t: ThreadRow, code: string, now: Date): Promise<boolean> {
+  if (!SOFT_CODES.includes(code)) return true;
+  const sent = await prisma.dmThread.count({
+    where: { dmAccount: { clientId: t.dmAccount.clientId }, aiAlertAt: { gt: new Date(now.getTime() - DAY) }, OR: SOFT_CODES.map((c) => ({ aiHandoffReason: { startsWith: c } })) },
+  });
+  return sent < SOFT_TEXTS_A_DAY;
+}
+
 /** A person takes over with nothing sent to the customer (so never "they got the number"): on the chat first, then the text to the owner. */
 async function handOff(t: ThreadRow, code: string, why: string, now: Date): Promise<void> {
   await prisma.dmThread.update({ where: { id: t.id }, data: { aiHandoffAt: now, aiHandoffReason: `${code}: ${why}`.slice(0, 120), aiAlertAt: null } });
   await publishDmEvent({ clientId: t.dmAccount.clientId, threadId: t.id, kind: "thread" });
-  await alertOwner(t, code, t.aiLabel, now);
+  if (await textsOwner(t, code, now)) await alertOwner(t, code, t.aiLabel, now);
 }
 
 /**
@@ -611,6 +629,8 @@ async function turnOf(t: ThreadRow, settings: DmAiSettings, lines: DmAiLine[], n
     // C9: a no-reply label silences native Instagram chats only.
     native: t.source === "native",
     facts: known,
+    // The replies that went out of the ebook, by the reason their row keeps.
+    bookAnswers: await prisma.dmAiDraft.count({ where: { threadId: t.id, status: "sent", reason: DM_AI_BOOK_WHY } }),
     // The knowledge base comes in here (setAiKnowledge): website pages, files and corrections of this brand.
     knowledge: await knowledgeFor(t.dmAccount.clientId),
     write: (prompt, apiKey) => (keyLost ? Promise.reject(new Error(KEY_LOST)) : writer(prompt, apiKey)),
@@ -820,7 +840,8 @@ export async function draftThread(threadId: string, origin: "auto" | "request", 
   const autopilot = origin === "auto" && settings.mode === "autopilot";
   // C2: the owner is texted the moment the handoff is stored, not after the holding line went out. Q19: the
   // text says they got the business number only when a line that goes out in this turn holds one.
-  if (handed) await alertOwner(t, d.handoff === "none" ? "other" : d.handoff, labeled ? label : t.aiLabel, now, true, native && autopilot && d.bubbles.some((b) => PHONE_RE.test(b)));
+  const code = d.handoff === "none" ? "other" : d.handoff;
+  if (handed && (await textsOwner(t, code, now))) await alertOwner(t, code, labeled ? label : t.aiLabel, now, true, native && autopilot && d.bubbles.some((b) => PHONE_RE.test(b)));
 
   // A thanks line and the holding line of a handoff are for native Instagram chats only. Everywhere else
   // a thanks sends nothing and a handoff stays quiet, as before. At most one thanks per chat in 24 hours.
@@ -845,12 +866,14 @@ export async function draftThread(threadId: string, origin: "auto" | "request", 
     kind: d.action,
     asked: d.asked,
     bubbles: dmAiOneMessage(d.bubbles),
-    reason: lost ? "Drafts only: a thanks line is sent on autopilot or not at all" : d.reason || null,
+    reason: lost ? "Drafts only: a thanks line is sent on autopilot or not at all" : d.book ? DM_AI_BOOK_WHY : d.reason || null,
     sendAt: autopilot ? new Date(Math.max(chat.lastIn.at.getTime() + dmAiDelayMs(settings), now.getTime())) : null,
   });
 }
 
 const isFollow = (kind: string) => kind.startsWith("follow");
+/** A sent row drops why it was written, unless it used up a free answer from the ebook: turnOf counts those. */
+const keptWhy = (d: { reason: string | null }) => (d.reason === DM_AI_BOOK_WHY ? d.reason : null);
 /** The follow-ups this chat got since they last wrote. Both sent: no more until they write back. */
 const followsSent = (t: { id: string; lastInboundAt: Date | null }) =>
   prisma.dmAiDraft.count({ where: { threadId: t.id, kind: { startsWith: "follow" }, status: "sent", ...(t.lastInboundAt ? { sentAt: { gt: t.lastInboundAt } } : {}) } });
@@ -1110,7 +1133,7 @@ export async function sendDueDrafts(now = new Date()): Promise<number> {
     await publishDmEvent({ clientId: t.dmAccount.clientId, threadId: t.id, kind: "out" });
     if (d.stage && d.stage !== t.contact.stage) await prisma.dmContact.update({ where: { id: t.contactId }, data: { stage: d.stage } });
     const sentAt = clock();
-    await finish({ status: "sent", sentHow: "auto", sentAt, messageExternalId: mids[0] ?? null, reason: null });
+    await finish({ status: "sent", sentHow: "auto", sentAt, messageExternalId: mids[0] ?? null, reason: keptWhy(d) });
     sent++;
     // What it arms comes after the send is on its row: a failure here never turns a sent message into a failed one.
     await armFollow(t, d, sentAt);
@@ -1185,7 +1208,7 @@ async function sendTikTok(
   await prisma.dmThread.update({ where: { id: t.id }, data: { lastMessageAt: new Date(), lastPreview: previewOf(last, []), lastDirection: "out" } });
   await publishDmEvent({ clientId: t.dmAccount.clientId, threadId: t.id, kind: "out" });
   if (d.stage && d.stage !== t.contact.stage) await prisma.dmContact.update({ where: { id: t.contactId }, data: { stage: d.stage } });
-  await finish({ status: "sent", sentHow: "auto", sentAt: now, messageExternalId: ids[0] ?? null, reason: null });
+  await finish({ status: "sent", sentHow: "auto", sentAt: now, messageExternalId: ids[0] ?? null, reason: keptWhy(d) });
   return true;
 }
 

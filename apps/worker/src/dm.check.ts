@@ -116,6 +116,14 @@ fake("dmAiDraft", {
     return { count: hit.length };
   },
 });
+const offered: Row[] = [];
+fake("knowledgeFile", {
+  create: async ({ data }: Row) => {
+    if (offered.some((r) => r.sourceUrl === data.sourceUrl)) throw new Prisma.PrismaClientKnownRequestError("dup", { code: "P2002", clientVersion: "x" });
+    offered.push(data);
+    return data;
+  },
+});
 fake("dmAutomationRun", { findFirst: async ({ where }: Row) => db.runs.find((r) => match(r, where)) ?? null });
 
 let conversations: Row = { data: [] };
@@ -312,6 +320,19 @@ await deliver([echo("mid.p1", "Yes it is, call me", NOW - 30_000)], ME2);
 assert.equal(+t2.aiPausedUntil, NOW - 30_000 + 12 * HOUR, "12 hours from the owner's own message");
 assert.deepEqual([waiting.status, waiting.reason, waiting.sendAt], ["discarded", "The owner replied from his phone", null]);
 assert.equal(later.status, "queued", "a row made after his message is not his to cancel (C17)");
+
+// 9b. What he answers where the AI had no answer waits in the knowledge base for a person's "Use it": his first line
+// only, with no contact details, and nothing at all for a chat the AI did not hand off or a deal.
+assert.equal(offered.length, 0, "no handoff, nothing to learn");
+Object.assign(t2, { aiHandoffAt: new Date(NOW - 29_000), aiHandoffReason: "not_on_site: Asked about dogs" });
+draft({ status: "sent", kind: "handoff", note: "Asked if a dog can ride in the car" });
+await deliver([echo("mid.l1", "Yea small dogs are fine, text me 561-555-0100", NOW - 28_000)], ME2);
+await deliver([echo("mid.l2", "Just bring a blanket for the seat", NOW - 27_000)], ME2);
+assert.deepEqual(offered.map((r) => [r.kind, r.scope, r.status, r.extractedText]), [["correction", "responder", "review", "When they ask: Asked if a dog can ride in the car\nSay: Yea small dogs are fine, text me [removed]"]]);
+Object.assign(t2, { aiHandoffAt: new Date(NOW - 26_000), aiHandoffReason: "deal: Wants it cheaper" });
+await deliver([echo("mid.l3", "I can do 300 for you this once", NOW - 25_000)], ME2);
+assert.equal(offered.length, 1, "a deal is never offered as an answer");
+Object.assign(t2, { aiHandoffAt: null, aiHandoffReason: null });
 
 // 10. Our own sends come back as echoes too, and never count as the owner.
 const own = async (mid: string, text: string, at = NOW - 20_000) => {

@@ -17,6 +17,7 @@ import {
   knowledgeBlock,
   knowledgeGap,
   knowledgeLinks,
+  dmAiLooksLikeBook,
   pickKnowledge,
   pinKnowledge,
   scrubKnowledge,
@@ -477,6 +478,31 @@ assert.deepEqual([blip.d.action, reads], ["reply", 2], "one failed read does not
 assert.doesNotMatch(blip.prompt.volatile, /could not be read just now/);
 clearDmKnowledgeCache();
 reply = async (url) => (url.includes("/api/bot/quote") ? quoteReply() : json(fleetJson));
+
+// The ebook is for sale: a chat gets three short answers out of it, then one line and its link. Its text is in the
+// prompt only for what it teaches, and never once the three are used up.
+const book = [{ kind: "book", title: "Ebook.pdf", text: "Start your rental business with one car. Get the business insurance before the first rental. A business makes 4000 a month." }];
+const shop = "stan.store/dudthecarguy";
+const sells = { knowledge: book, settings: { ...turnSettings, links: [{ label: "Ebook", url: `https://${shop}` }] } };
+const howTo = "how do i start a rental business";
+const tip = await turn(howTo, {}, { label: "ebook", bubbles: ["get the insurance before the first rental"], book: true }, sells);
+assert.deepEqual([...sent(tip), tip.d.book], ["reply", "none", ["get the insurance before the first rental"], true], "a free answer goes out as it is, and says it used one up");
+assert.match(tip.prompt.volatile, /\[Ebook\.pdf\]\n  Start your rental business with one car/);
+assert.match(tip.prompt.volatile, /^About this turn: .*free answer 1 of 3/m);
+assert.match((await turn(howTo, {}, { label: "ebook", book: true }, { ...sells, bookAnswers: 2 })).prompt.volatile, /free answer 3 of 3.*the rest is in the ebook/);
+for (const more of ["you can get a loan for the second car", `start with one car and get the insurance first then add a second one when the first pays for itself, the rest is here ${shop}`]) {
+  const over = await turn(howTo, {}, { label: "ebook", bubbles: [more], book: true }, { ...sells, bookAnswers: 3 });
+  assert.deepEqual([...sent(over), over.d.book], ["reply", "none", [`all of that is in my ebook ${shop}`], undefined], "the fourth gets the ebook and its link, whatever the model wrote");
+  assert.doesNotMatch(JSON.stringify(over.prompt), /one car\. Get the business insurance/, "and the model never saw the book");
+}
+assert.deepEqual(sent(await turn(howTo, {}, { label: "ebook", bubbles: [`its all in the ebook ${shop}`], book: true }, { ...sells, bookAnswers: 7 }))[2], [`its all in the ebook ${shop}`], "a short line with the link is the model's own");
+assert.deepEqual(sent(await turn(howTo, {}, { label: "ebook", action: "handoff", handoff: "no_answer", bubbles: [], book: true }, { ...sells, bookAnswers: 3 })), ["reply", "none", [`all of that is in my ebook ${shop}`]], "a book question is never a text to the owner");
+assert.equal((await turn("i want to invest 50k with you", {}, { label: "investor", action: "handoff", handoff: "investor", bubbles: [] }, { ...sells, bookAnswers: 3 })).d.handoff, "investor", "an investor still goes to the owner");
+const rental = await turn("is the Corvette open friday", {}, { bubbles: ["Yea its open"] }, sells);
+assert.deepEqual([rental.d.book, /Ebook\.pdf|free answer/.test(JSON.stringify(rental.prompt))], [undefined, false], "a rental question never sees the book");
+assert.equal((await turn(howTo, {}, { bubbles: ["you make 4000 a month"], book: true }, sells)).d.bubbles.join(" ").includes("4000"), false, "no figure of the book goes out");
+assert.equal((await turn(howTo, {}, { label: "ebook", bubbles: [shop], book: true })).d.book, undefined, "no book in the knowledge base: nothing to count");
+assert.deepEqual([["Dud Ebook.pdf", ""], ["my_ebook_v2.pdf", ""], ["x.pdf", "Table of Contents"], ["x.pdf", "a".repeat(20_000)], ["Rates 2026.pdf", "Urus 899 a day"], ["facebook.txt", "hours"]].map(([n, t]) => dmAiLooksLikeBook(n!, t!)), [true, true, true, true, false, false]);
 
 // After the model: a chat it cannot place, a no-reply label, a refusal, what earlier turns learned.
 const unsure = await turn("Yo", {}, { label: "personal", action: "handoff", handoff: "unsure", bubbles: [] });

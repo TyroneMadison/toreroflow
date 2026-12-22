@@ -1,5 +1,5 @@
-import { decryptSecret, encryptSecret, getPrisma, Prisma, publishDmEvent, pullZernioThreads, type DmAccount, type ZernioDmReader } from "@toreroflow/db";
-import { DM_WINDOW_MS, dmAiSettingsOf } from "@toreroflow/core";
+import { decryptSecret, encryptSecret, getPrisma, KB_SCOPE, Prisma, publishDmEvent, pullZernioThreads, type DmAccount, type ZernioDmReader } from "@toreroflow/db";
+import { DM_AI_NAMES_RE, DM_WINDOW_MS, dmAiSettingsOf, scrubKnowledge } from "@toreroflow/core";
 import {
   igConversations,
   igLastMessage,
@@ -109,6 +109,44 @@ async function isOwnSend(account: DmAccount, threadId: string, ev: MessageEvent)
 }
 
 /**
+ * What the owner answered where the AI had no answer, offered to the
+ * knowledge base as a correction that waits for "Use it": the next person who
+ * asks then gets his answer and he gets no text. Only his first line after
+ * the handoff. The question is the AI's own note of it, never their message,
+ * and contact details are taken out of both. Nothing is used until a person
+ * looked at it.
+ */
+// ponytail: his first line, which can be "Yo". Those are too short to keep or are removed by hand. Read the whole exchange with the model if most of them turn out useless.
+async function offerAnswer(account: DmAccount, thread: { id: string; aiHandoffAt: Date | null; aiHandoffReason: string | null }, ev: MessageEvent): Promise<void> {
+  if (!thread.aiHandoffAt || ev.at < thread.aiHandoffAt || !/^(?:no_answer|not_on_site|other)\b/.test(thread.aiHandoffReason ?? "")) return;
+  const clean = (s: string | null | undefined) => String(scrubKnowledge(s ?? "")).replace(/@[\w.]+/g, "[removed]").replace(/\s+/g, " ").trim().slice(0, 400);
+  const said = clean(ev.text);
+  if (said.length < 12 || DM_AI_NAMES_RE.test(said)) return;
+  const row = await prisma.dmAiDraft.findFirst({ where: { threadId: thread.id, kind: "handoff" }, orderBy: { createdAt: "desc" }, select: { note: true } });
+  const asked = clean(row?.note);
+  if (!asked) return;
+  await prisma.knowledgeFile
+    .create({
+      data: {
+        clientId: account.clientId,
+        scope: KB_SCOPE,
+        kind: "correction",
+        name: "The owner's own answer",
+        storageKey: "",
+        // One for each handoff: a second line of his changes nothing.
+        sourceUrl: `owner:${thread.id}:${thread.aiHandoffAt.getTime()}`,
+        status: "review",
+        extractedText: `When they ask: ${asked}\nSay: ${said}`,
+        note: `They asked: ${asked}. He answered: ${said}`,
+        fetchedAt: new Date(),
+      },
+    })
+    .catch((e: unknown) => {
+      if (!isUniqueViolation(e)) throw e;
+    });
+}
+
+/**
  * The owner answered a chat himself (A1). What the AI had waiting from before
  * his message is dropped, and with "Pause when your team replies" on the AI
  * stays out for the hours set. That holds while the AI is off for the account
@@ -116,9 +154,11 @@ async function isOwnSend(account: DmAccount, threadId: string, ev: MessageEvent)
  * the sync brings in pauses nothing: only a pause that ends in the future,
  * and later than the one already there, is written (C17).
  */
-async function ownerReplied(account: DmAccount, thread: { id: string; aiPausedUntil: Date | null }, ev: MessageEvent): Promise<void> {
+async function ownerReplied(account: DmAccount, thread: { id: string; aiPausedUntil: Date | null; aiHandoffAt: Date | null; aiHandoffReason: string | null }, ev: MessageEvent): Promise<void> {
   const s = dmAiSettingsOf((await prisma.dmAiSettings.findUnique({ where: { dmAccountId: account.id } })) as unknown as Record<string, unknown> | null);
   if (await isOwnSend(account, thread.id, ev)) return;
+  // Never in the way of the message itself.
+  await offerAnswer(account, thread, ev).catch((e: unknown) => console.error("[dm] owner answer", thread.id, e instanceof Error ? e.message : e));
   await prisma.dmAiDraft.updateMany({
     where: { threadId: thread.id, status: "queued", createdAt: { lt: ev.at } },
     data: { status: "discarded", reason: "The owner replied from his phone", sendAt: null },
