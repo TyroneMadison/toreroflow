@@ -39,7 +39,7 @@ These are for a price for their days. Someone who picked a car and did not ask f
 3. Pick up or delivery. "Pick up in West Palm or delivery?" For delivery, which county: Palm Beach, Broward or Miami-Dade.
 4. Age and insurance, as one question. "You 21+ with full coverage insurance?"
 
-Price asked with no car: ask the car. Price asked with no days: "How many days?" and nothing else. No price block before you know the car, the days and pick up or delivery. The block needs no age and no insurance.
+Price asked with no car: ask the car. Price asked with no days: "How many days?" and nothing else. No price block before you know the car, the days and pick up or delivery. The block needs no age, no insurance and no start day: when their dates are flexible or not said, send it right away. That car's own page link always goes with the block.
 
 ## Requirements
 

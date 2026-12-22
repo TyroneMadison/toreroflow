@@ -220,7 +220,7 @@ fake("dmMessage", { findMany: async () => [] });
 fake("dmAutomationRun", { findMany: async () => [] });
 fake("dmAutomation", { findMany: async () => [], count: async () => 2 });
 fake("workflow", { count: async () => 3 });
-let written: Array<{ stable: string; volatile: string; user: string; apiKey?: string }> = [];
+let written: Array<{ stable: string; live: string; volatile: string; user: string; apiKey?: string }> = [];
 // What the model answers: a whole decision. The cleaner takes the last period out of it.
 const decision = (patch: Row = {}): Row => ({
   label: "business",
@@ -697,7 +697,7 @@ assert.equal(res.statusCode, 200);
 assert.deepEqual(res.json().bubbles, ["Automated assistant here.\nWe are open Sundays 9 to 5"]);
 assert.equal(res.json().sources.length, 2);
 assert.equal(written[1]!.apiKey, CLAUDE_KEY, "written on the brand's key");
-assert.match(written[1]!.volatile, /LIVE SOURCE: Fleet and availability \(from https:\/\/dudrents\.com\/fleet\)/);
+assert.match(written[1]!.live, /LIVE SOURCE: Fleet and availability \(from https:\/\/dudrents\.com\/fleet\)/);
 assert.match(written[1]!.volatile, /These live sources could not be read just now: Specials and promo codes\./);
 assert.match(written[1]!.stable, /give exactly team@sample\.test\.$/m);
 // A saved Claude key that cannot be read (C33): the test says so, and the server's key is never used in its place.
