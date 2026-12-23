@@ -11,6 +11,7 @@ import {
   DM_AI_FACTS,
   DM_AI_CODE_ONLY_CODES,
   DM_AI_DECISION_SCHEMA,
+  dmAiWarmRequest,
   DM_AI_DEFAULTS,
   DM_AI_DELAY_CAP_SEC,
   DM_AI_FOLLOW_MS,
@@ -194,9 +195,9 @@ assert.equal(dmAiNoDraft(ctx({}, { aiPausedUntil: new Date(now.getTime() - 1) })
 assert.ok(dmAiNoDraft(ctx({ friend: true })), "friends are never answered");
 assert.ok(dmAiNoDraft(ctx({}, { lastDirection: "out" })), "only when they spoke last (one reply per message)");
 assert.equal(dmAiNoSend(ctx({}, { lastDirection: "out" }))?.keep, "skip", "someone replied in the meantime");
-assert.equal(DM_AI_QUIET_MS, 1_500, "the AI starts writing as their message comes in, so the answer is there within 7 s");
+assert.equal(DM_AI_QUIET_MS, 1_000, "the AI starts writing as their message comes in, so the answer is there within 7 s");
 assert.ok(DM_AI_QUIET_MS < DM_AI_REPLY_WAIT_MS);
-assert.ok(dmAiNoDraft(ctx({}, { lastInboundAt: new Date(now.getTime() - DM_AI_QUIET_MS + 1000) })), "waits until the chat goes quiet");
+assert.ok(dmAiNoDraft(ctx({}, { lastInboundAt: new Date(now.getTime() - DM_AI_QUIET_MS + 500) })), "waits until the chat goes quiet");
 assert.equal(dmAiNoDraft(ctx({}, { lastInboundAt: new Date(now.getTime() - DM_AI_QUIET_MS) })), null, "and writes once it is");
 assert.ok(dmAiNoDraft(ctx({}, { windowEndsAt: new Date(now.getTime() - 1) })), "never outside the 24h window");
 assert.equal(dmAiNoSend(ctx({}, { windowEndsAt: new Date(now.getTime() + 60_000) }))?.keep, "skip", "not when the window is about to close");
@@ -299,16 +300,25 @@ const walk = (node: Node, where: string): void => {
   for (const k of BANNED) assert.ok(!(k in node), `${where}: structured outputs take no ${k}`);
   if (node.type === "object") {
     assert.equal(node.additionalProperties, false, `${where}: additionalProperties false`);
-    assert.deepEqual([...node.required!].sort(), Object.keys(node.properties!).sort(), `${where}: every property is required`);
+    // Every fact may be left out: the model says only what it knows, and the reader puts an empty one in its place.
+    assert.deepEqual([...node.required!].sort(), where === "decision.facts" ? [] : Object.keys(node.properties!).sort(), `${where}: every property is required`);
     for (const [k, v] of Object.entries(node.properties!)) walk(v, `${where}.${k}`);
   }
   if (node.type === "array") walk(node.items!, `${where}[]`);
 };
 walk(DM_AI_DECISION_SCHEMA as unknown as Node, "decision");
 const props = DM_AI_DECISION_SCHEMA.properties;
-assert.deepEqual(Object.keys(props).sort(), Object.keys(read({ dates: [{ slug: "urus", days: ["2026-12-27"], open: true }], book: true, react: "heart" })).sort(), "the schema and the decision hold the same fields");
+assert.deepEqual(Object.keys(props).sort(), Object.keys(read({ dates: [{ slugs: ["urus"], from: "2026-12-27", to: "2026-12-27", open: true }], book: true, react: "heart" })).sort(), "the schema and the decision hold the same fields");
 assert.deepEqual(Object.keys(props.quote.properties).sort(), Object.keys(quoted.quote).sort());
 assert.deepEqual(Object.keys(props.facts.properties).sort(), Object.keys(read().facts).sort());
+assert.deepEqual(read({ facts: { car: "urus" } }).facts, { ...read({ facts: {} }).facts, car: "urus" }, "a fact that is left out is an empty one");
+// The model writes the first and the last day for all the cars they hold for, the reader every day of each car.
+const days = (from: string, to: string, slugs = ["urus"]) => read({ dates: [{ slugs, from, to, open: true }] }).dates;
+assert.deepEqual(days("2026-12-30", "2027-01-02", ["urus", "c8"]), ["urus", "c8"].map((slug) => ({ slug, days: ["2026-12-30", "2026-12-31", "2027-01-01", "2027-01-02"], open: true })));
+assert.deepEqual(days("2026-12-27", "")?.[0]!.days, ["2026-12-27"], "one day");
+assert.deepEqual(days("", "")?.[0]!.days, [], "no days named");
+assert.equal(days("2026-12-01", "2027-12-01")?.[0]!.days.length, 60);
+for (const [a, b] of [["2026-12-27", "2026-12-23"], ["dec 23", "dec 27"], ["2026-02-31x", "2026-03-01"]]) assert.deepEqual(days(a!, b!)?.[0]!.days, [a, b], "days that cannot be read match no open date");
 assert.deepEqual(props.label.enum, [...DM_AI_MODEL_LABELS]);
 assert.deepEqual(props.handoff.enum, ["none", ...DM_AI_MODEL_CODES]);
 for (const label of props.label.enum) assert.equal(read({ label }).label, label);
@@ -554,9 +564,9 @@ const fixed = dmAiSettingsOf({
 const sha = (x: string) => createHash("sha256").update(x).digest("hex");
 // The time the Live section was read is written by the runtime's own locale data, so it stays out of the pin.
 const whole = (i: DmAiPromptInput) => Object.values(dmAiPrompt(i)).join("\n\n").replace(/^The Live section was read .*$/m, "READ");
-assert.equal(sha(whole(promptOf({ settings: fixed }))), "f8b735d60c7172b1d8266f0e95b1183e08c93f737b5935ed01822fc1d74b600d");
-assert.equal(sha(whole(promptOf({ handle: "", channel: "Messenger", settings: dmAiSettingsOf({ handoffTopics: [] }) }))), "9c78bf3b349092a1727ae9a9b8c672b725c988c7f5da28caf38c6c4a7cac799c");
-assert.equal(sha(owner.stable), "b98c500d9aecf9c750ce6c2a4847c52935a5cf27ae851fdc6ab064e9b840c38b");
+assert.equal(sha(whole(promptOf({ settings: fixed }))), "8a5a306af0defb5a605720aff6184f1422f33123747de7b96964860e0a5ebe09");
+assert.equal(sha(whole(promptOf({ handle: "", channel: "Messenger", settings: dmAiSettingsOf({ handoffTopics: [] }) }))), "dba93836e619a1f27a8829ff43bc43ade8054ac3f29f7a39fc9eb2b5c9e598a9");
+assert.equal(sha(owner.stable), "30264fd85209ac953387282c7ce42f6c8de9c52b4ace92a29c0610e9a0242641");
 
 // ---- TikTok gates (TT1) ----
 const tt = (patch: Partial<DmAiContext> = {}, t: Partial<DmAiContext["thread"]> = {}, s: Record<string, unknown> = {}) =>
@@ -896,7 +906,11 @@ assert.equal(DM_AI_MODEL, "claude-sonnet-5-5");
 assert.equal(dmAiRequest("", owner).model, "claude-sonnet-5-5");
 assert.equal(dmAiRequest("claude-other-model", owner).model, "claude-other-model", "DM_AI_MODEL in the caller's env wins");
 assert.deepEqual(Object.keys(req).sort(), ["max_tokens", "messages", "model", "output_config", "system", "thinking"], "no temperature, top_p, top_k, tools or tool_choice");
-assert.deepEqual(req.thinking, { type: "adaptive" }, "this model refuses thinking disabled and a fixed budget");
+assert.deepEqual(req.thinking, { type: "between_tools" }, "no thinking: the customer waits for it. This model refuses disabled and a fixed budget");
+assert.deepEqual(dmAiRequest("claude-other-model", owner).thinking, { type: "adaptive" }, "no other model takes between_tools");
+const { max_tokens: one, system: kept, messages: hello, ...same } = dmAiWarmRequest(undefined, owner);
+assert.deepEqual([one, kept.slice(0, 2), same], [1, req.system.slice(0, 2), { model: req.model, thinking: req.thinking, output_config: req.output_config }], "what keeps the cache ready is the same up to the last cached byte, or it would keep another one ready");
+assert.deepEqual([kept[2], hello], [{ type: "text", text: "." }, [{ role: "user", content: "." }]], "and holds nothing of a chat");
 assert.deepEqual(req.output_config, { effort: "low", format: { type: "json_schema", schema: DM_AI_DECISION_SCHEMA } });
 const hour = { type: "ephemeral", ttl: "1h" };
 assert.deepEqual(

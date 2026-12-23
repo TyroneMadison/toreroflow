@@ -587,7 +587,7 @@ assert.deepEqual(sent(await turn("How much is the Corvette", withSources, { bubb
 quoteReply = () => json(siteQuote);
 
 // What the AI read about a car's days is held against the website's open dates (the Corvette is open on 2026-12-03 only), open or out.
-const onDays = (days: string[], open: boolean, slug = "corvette-c8") => turn("Is the Corvette open", withSources, { bubbles: ["Yea its open"], dates: [{ slug, days, open }] });
+const onDays = (days: string[], open: boolean, slug = "corvette-c8") => turn("Is the Corvette open", withSources, { bubbles: ["Yea its open"], dates: [{ slugs: [slug], from: days[0] ?? "", to: days.at(-1) ?? "", open }] });
 assert.deepEqual(sent(await onDays(["2026-12-03"], true)), ["reply", "none", ["Yea its open"]]);
 assert.deepEqual(sent(await onDays(["2026-12-03", "2026-12-04"], true)), ["handoff", "no_answer", []], "one day of them is not open: nothing goes out");
 assert.deepEqual(sent(await onDays(["2026-12-03"], false)), ["handoff", "no_answer", []], "nor is an open car called out");
