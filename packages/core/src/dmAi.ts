@@ -1405,6 +1405,24 @@ function livePrompt(k: DmAiPromptKnowledge): string {
   ].join("\n");
 }
 
+/** The investor questions of the Knowledge, in its order, by the fact each one fills. */
+const INVESTOR_ASKS: ReadonlyArray<[(typeof DM_AI_FACTS)[number], string]> = [
+  ["car", "which car"],
+  ["profit", "what they want to make a month"],
+  ["ready", "when they want to start"],
+  ["journey", "own a car, buying one or new to this"],
+  ["credit", "their credit"],
+  ["down", "how much they can put down"],
+  ["heard", "how they heard about us"],
+];
+/** What an investor already told and what is still open, spelled out: from the facts alone the model asked again when they start. */
+const investorAsks = (facts: Partial<DmAiFacts> | null | undefined): string[] => {
+  const told = INVESTOR_ASKS.filter(([f]) => facts?.[f]?.trim()).map(([, q]) => q);
+  if (!told.length) return [];
+  const open = INVESTOR_ASKS.filter(([f]) => !facts?.[f]?.trim()).map(([, q]) => q);
+  return [`Investor questions they answered, never ask one again: ${told.join("; ")}. Still open, in this order: ${open.join("; ") || "none"}.`];
+};
+
 /** The part that changes: this account and its style, the live sources only this chat needs, the knowledge picked for it, and its own state. */
 function volatilePrompt(i: DmAiPromptInput): string {
   const { k, settings: s } = i;
@@ -1430,6 +1448,7 @@ function volatilePrompt(i: DmAiPromptInput): string {
     "THIS CHAT",
     `Label so far: ${i.label ? `${i.label} (${DM_AI_LABEL_NAME[i.label]})${i.labelLocked ? ", set by a person: keep it" : ""}` : "none yet"}`,
     `Known facts: ${facts || "none yet"}`,
+    ...(i.label === "investor" ? investorAsks(i.facts) : []),
     ...(i.hint ? [`About this turn: ${i.hint}`] : []),
   ].join("\n");
 }

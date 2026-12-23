@@ -364,7 +364,7 @@ assert.ok(await own("mid.o9", "Saw your comment, I can do Friday"), "a comment n
 db.runs.length = 0;
 
 // An old keyword bot in a tool of its own answers in 2 to 5 seconds, and Instagram does not say who sent it. It is not
-// the owner: a whole sentence right behind theirs, and the one line that follows it at once. His next one, or a quick word, is him.
+// the owner: a whole sentence right behind theirs, and the one line that follows it at once. His next one is him.
 const BOT = "Hey, wussup! What are you looking to do?";
 await deliver([theirs("mid.b0", "Invest", NOW - 19_000, "55501")], ME2);
 const lead = db.threads.at(-1)!;
@@ -377,12 +377,19 @@ const queuedNow = draft({ threadId: lead.id });
 assert.equal(await pausedBy("mid.b1", BOT, NOW - 16_000), null, "the bot's answer pauses nothing");
 assert.equal(queuedNow.status, "queued", "and drops nothing");
 assert.equal(lead.lastDirection, "in", "their message still waits for the AI");
-assert.equal(await pausedBy("mid.b2", "Any questions?", NOW - 5_000), null, "nor does its next line");
-await deliver([theirs("mid.b3", "how I start?", NOW - 4_000, "55501")], ME2);
-assert.ok(await pausedBy("mid.b4", "what car do you have?", NOW - 2_000), "a short line is the owner, however fast");
+assert.equal(await pausedBy("mid.b2", "Any questions?", NOW - 11_000), null, "nor does its next line");
+await deliver([theirs("mid.b3", "how I start?", NOW - 10_000, "55501")], ME2);
+assert.ok(await pausedBy("mid.b4", "what car do you have?", NOW - 2_000), "a short line 8 seconds after theirs is the owner");
 assert.equal(lead.lastDirection, "out");
 assert.ok(await pausedBy("mid.b5", "I can call you tomorrow about the car if you want", NOW - 1_000), "and so is what he types after it");
 assert.deepEqual(otherBot([["in", 0, "Invest"], ["out", 5, BOT], ["out", 20, "Any questions?"], ["out", 36, "you still there"], ["in", 50, "yes"], ["out", 56, "ok send me the car and the year"], ["in", 70, "ok"], ["out", 73, "Yea its open friday, I got you"], ["out", 83, "Ill bring it to you myself"], ["out", 95, "Send me your license when you can"]].map(([direction, s, text]) => ({ direction: direction as string, sentAt: new Date(+s! * 1000), text: text as string }))), [false, true, true, false, false, false, false, true, true, false]);
+// The old bot's own investor questions: a short line and the third in a row are the bot's too, or they read as the owner and shut the AI out of a live lead.
+const LONG = "Here is a quick breakdown of how it works. ".repeat(12);
+const told = (rows: Array<[string, number, string]>) => otherBot(rows.map(([direction, s, text]) => ({ direction, sentAt: new Date(s * 1000), text })));
+assert.deepEqual(told([["in", 0, "30 days"], ["out", 4, "Got you. Based on that range, here is what we look for."], ["out", 11, "What is your credit range?"], ["in", 14, "700+"], ["out", 18, "Thats great."], ["out", 23, LONG], ["out", 34, "Any questions?"], ["out", 44, "Call me when you can"]]), [false, true, true, false, true, true, true, false]);
+// With no bot line near it, a quick short answer is the owner's, and so is one an hour after the bot's last.
+assert.deepEqual(told([["in", 0, "yo"], ["out", 4, "Wsp"], ["out", 9, "What you need"]]), [false, false, false]);
+assert.deepEqual(told([["in", 0, "Invest"], ["out", 4, "Hey, wussup! What are you looking to do?"], ["in", 3600, "you there"], ["out", 3604, "Yea"]]), [false, true, false, false]);
 db.drafts.length = 0;
 
 // The sync reads the newest line first. The bot is still told by the message it answered.
