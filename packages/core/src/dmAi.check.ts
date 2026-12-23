@@ -318,7 +318,7 @@ assert.deepEqual(days("2026-12-30", "2027-01-02", ["urus", "c8"]), ["urus", "c8"
 assert.deepEqual(days("2026-12-27", "")?.[0]!.days, ["2026-12-27"], "one day");
 assert.deepEqual(days("", "")?.[0]!.days, [], "no days named");
 assert.equal(days("2026-12-01", "2027-12-01")?.[0]!.days.length, 60);
-for (const [a, b] of [["2026-12-27", "2026-12-23"], ["dec 23", "dec 27"], ["2026-02-31x", "2026-03-01"]]) assert.deepEqual(days(a!, b!)?.[0]!.days, [""], "days that cannot be read hold the reply back");
+for (const [a, b] of [["2026-12-27", "2026-12-23"], ["dec 23", "dec 27"], ["2026-02-31x", "2026-03-01"], ["2027-02-28", "2027-02-29"], ["2026-13-01", ""]]) assert.deepEqual(days(a!, b!)?.[0]!.days, [""], "days that cannot be read hold the reply back");
 assert.deepEqual(days("", "2026-12-27")?.[0]!.days, ["2026-12-27"], "one day, written as the last");
 assert.deepEqual(props.label.enum, [...DM_AI_MODEL_LABELS]);
 assert.deepEqual(props.handoff.enum, ["none", ...DM_AI_MODEL_CODES]);
