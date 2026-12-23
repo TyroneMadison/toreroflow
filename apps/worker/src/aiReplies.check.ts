@@ -39,7 +39,7 @@ process.env.STORAGE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "tf-ai-check-"))
 const { encryptSecret, getPrisma, Prisma, setDmNotify } = await import("@toreroflow/db");
 const notified: Array<Record<string, unknown>> = [];
 setDmNotify(async (_c, payload) => void notified.push(JSON.parse(payload)));
-const { aiTick, draftQuietThreads, draftThread, keepWarm, sendDueDrafts, setAiHear, setAiKnowledge, setAiLook, setAiPause, setAiWriter, setAiZernio, DM_AI_KILL_KEY } = await import("./aiReplies");
+const { aiTick, draftQuietThreads, draftThread, keepWarm, sendDueDrafts, setAiHear, setAiKnowledge, setAiPause, setAiWriter, setAiZernio, DM_AI_KILL_KEY } = await import("./aiReplies");
 const { assertPublicUrl, setHostLookup } = await import("./publicHost");
 const { setStoryClaude } = await import("./storyLook");
 const { clearDmKnowledgeCache, DM_AI_ERROR_TEXT } = await import("@toreroflow/core");
@@ -330,8 +330,6 @@ setAiPause(async (ms) => {
   onPause = null;
   then?.();
 });
-// The look at Instagram that starts while a reply is written: only block 21 is about it, elsewhere a send looks for itself.
-setAiLook(false);
 // What the draft rows being sent looked like the moment each message left (C18).
 let leaving: Row[] = [];
 type Call = { url: string; body: Row | null };
@@ -2419,41 +2417,23 @@ await aiTick(at(5));
 assert.deepEqual([ttSends.length, db.drafts.map((d) => [d.kind, d.asked, d.status])], [1, [["reply", true, "sent"]]], "follow-ups are for native Instagram only");
 assert.equal(reads.length, 0, "and TikTok is never read through Instagram");
 
-// 21. Seconds that are not spent. The look at Instagram a send needs starts while the model writes, a late reply shows
-// no dots, and the owner's own answer still stops it.
-const quick = async (then: () => unknown = () => undefined): Promise<Row> => {
+// 21. A late reply shows no dots, and it still reads Instagram itself, after it was written: what the owner typed on the
+// phone while the model wrote stops it, also when no echo has brought it yet.
+const slow = async (onPhone: Row[]): Promise<void> => {
   reset();
   settings({ enabled: true, mode: "autopilot" });
-  setAiLook(true);
   const t = chat("Are you open on Sundays?", { lastInboundAt: at(-10), windowEndsAt: at(24 * 3600) });
   // Enough of a history, so the turn does not read Instagram for that.
   for (const s of [-900, -800]) db.messages.push({ id: id("m"), threadId: t.id, externalId: id("mid.old"), direction: "in", text: "hey", transcript: null, status: "sent", sentAt: at(s), unsentAt: null, attachments: null });
   await draftQuietThreads(T0);
-  assert.equal(db.drafts[0]!.status, "queued");
-  assert.equal(reads.length, 1, "Instagram was read while the model wrote");
-  await then();
+  assert.deepEqual([db.drafts[0]!.status, reads.length], ["queued", 0]);
+  convo = onPhone;
   await sendDueDrafts(at(1));
-  setAiLook(false);
-  return t;
 };
-await quick();
-assert.deepEqual([sends().length, reads.length, typing().length], [1, 1, 0], "it goes out on that one look, with no dots");
-// What the look could not read is read again, and a second failure leaves the reply to a person.
-await quick(() => (convoDown = true));
-assert.deepEqual([sends().length, reads.length], [1, 1], "a look that worked counts, also when Instagram goes away after it");
-reset();
-settings({ enabled: true, mode: "autopilot" });
-setAiLook(true);
-const t21 = chat("Are you open on Sundays?", { lastInboundAt: at(-10), windowEndsAt: at(24 * 3600) });
-for (const s of [-900, -800]) db.messages.push({ id: id("m"), threadId: t21.id, externalId: id("mid.old"), direction: "in", text: "hey", transcript: null, status: "sent", sentAt: at(s), unsentAt: null, attachments: null });
-convoDown = true;
-await draftQuietThreads(T0);
-await sendDueDrafts(at(1));
-assert.deepEqual([sends().length, reads.length, db.drafts[0]!.status], [0, 2, "draft"], "read twice, not known: a person sends it");
-setAiLook(false);
-// The owner's own answer lands on the chat between the look and the send: every gate still reads the chat as it is then.
-await quick(() => Object.assign(db.threads[0]!, { aiPausedUntil: at(12 * 3600), lastDirection: "out" }));
-assert.equal(sends().length, 0, "a person took the chat over: nothing goes out");
+await slow([]);
+assert.deepEqual([sends().length, reads.length, typing().length], [1, 1, 0], "one look, no dots");
+await slow([phone("mid.phone21", 0, "Yea we open at 7")]);
+assert.deepEqual([sends().length, db.drafts[0]!.status], [0, "skipped"], "the owner answered on the phone: nothing goes over it");
 
 // 22. The long part of the prompt is kept ready: once, again when it changed, never for an account that is off or on drafts.
 reset();
@@ -2466,6 +2446,8 @@ assert.deepEqual([writes.length, writes[0]!.warm], [1, true]);
 assert.doesNotMatch(writes[0]!.stable + writes[0]!.live, /Sundays|Alex/, "nothing of a chat is in the part that is kept");
 assert.equal(await keepWarm(at(40 * 86_400 + 600)), 0, "it is still there");
 assert.equal(await keepWarm(at(41 * 86_400)), 1, "a new day is a new prompt");
+db.brand = { ...LEGACY_BRAND, anthropicKeyEnc: encryptSecret("sk-ant-other-account") };
+assert.deepEqual([await keepWarm(at(41 * 86_400)), writes.at(-1)!.apiKey], [1, "sk-ant-other-account"], "another Claude key has nothing ready yet");
 assert.deepEqual([db.drafts.length, calls.length, alerts.length], [0, 0, 0], "no row, no message, no alert");
 fails = sdk(401, "authentication_error", "invalid x-api-key");
 assert.equal(await keepWarm(at(42 * 86_400)), 0, "a refused key is not told here");

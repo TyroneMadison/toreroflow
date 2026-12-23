@@ -560,9 +560,9 @@ const line = (max: number) =>
 // ponytail: 60 days at most, the live list shows 30. A longer rental is held against its first 60 days.
 const daysFrom = (from: string, to: string): string[] => {
   if (!from && !to) return [];
-  const [a, b] = [from, to || from].map((d) => (/^\d{4}-\d{2}-\d{2}$/.test(d) ? Date.parse(d) : NaN)) as [number, number];
-  // Not a date, or the wrong way round: what it wrote stays, so the days match no open date and the reply is held back.
-  if (!(a <= b)) return [from, to];
+  const [a, b] = [from || to, to || from].map((d) => (/^\d{4}-\d{2}-\d{2}$/.test(d) ? Date.parse(d) : NaN)) as [number, number];
+  // Not a date, or the wrong way round: "" is a day nobody can read, and dmAiTurn holds the reply back for it.
+  if (!(a <= b)) return [""];
   return Array.from({ length: Math.min(60, Math.round((b - a) / 86_400_000) + 1) }, (_, i) => new Date(a + i * 86_400_000).toISOString().slice(0, 10));
 };
 const decisionShape = z.object({

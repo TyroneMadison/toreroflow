@@ -593,6 +593,7 @@ assert.deepEqual(sent(await onDays(["2026-12-03", "2026-12-04"], true)), ["hando
 assert.deepEqual(sent(await onDays(["2026-12-03"], false)), ["handoff", "no_answer", []], "nor is an open car called out");
 assert.deepEqual(sent(await onDays(["2026-12-04"], false)), ["reply", "none", ["Yea its open"]]);
 assert.deepEqual(sent(await onDays([], true)), ["reply", "none", ["Yea its open"]], "no days named, nothing to hold");
+for (const open of [true, false]) assert.deepEqual(sent(await onDays(["2026-12-04", "2026-12-03"], open)), ["handoff", "no_answer", []], "days the wrong way round are held, open or out");
 
 // What they sent since our last message: a photo is never read, a voice note only as its words.
 const photo = await turn(null, {}, { bubbles: ["Nice car"] }, { lines: [{ direction: "in", text: "Is this the one you have" }, { direction: "in", text: null, kinds: ["image"] }] });

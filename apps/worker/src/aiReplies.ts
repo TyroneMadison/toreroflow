@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import Anthropic from "@anthropic-ai/sdk";
@@ -573,26 +573,6 @@ async function pullChat(t: ThreadRow): Promise<boolean> {
   }
 }
 
-/** The look at Instagram a reply needs before it leaves starts while the model still writes: this long into it, so it is as fresh as it can be and still costs no time. */
-const LOOK_AFTER_MS = 1_500;
-/** A look that started longer ago than this says too little about now: the send looks again. */
-const LOOK_FRESH_MS = 6_000;
-// ponytail: one small entry per chat until the worker restarts.
-const looks = new Map<string, { at: number; ok: Promise<boolean> }>();
-/** Off, a send always looks for itself: the checks turn it on where they are about it. */
-let lookOn = true;
-export const setAiLook = (on: boolean): void => {
-  lookOn = on;
-};
-const lookAhead = (t: ThreadRow): void => {
-  if (lookOn) looks.set(t.id, { at: Date.now() + LOOK_AFTER_MS, ok: pause(LOOK_AFTER_MS).then(() => pullChat(t)).catch(() => false) });
-};
-/** pullChat for a send: the look that started while the reply was written, when it is fresh and could be read, else a new one. */
-const lookedAt = async (t: ThreadRow): Promise<boolean> => {
-  const l = looks.get(t.id);
-  return (!!l && Date.now() - l.at < LOOK_FRESH_MS && (await l.ok)) || pullChat(t);
-};
-
 const VOICE_MAX_BYTES = 10 * 1024 * 1024;
 /** One voice note into a temp file and through the captions service. Null when it cannot be heard. */
 async function hearOne(token: string, mid: string, file: string): Promise<string | null> {
@@ -673,8 +653,10 @@ const usageOf = (w: DmAiWritten) => ({
 
 const secs = (ms: number): string => `${(ms / 1000).toFixed(1)} s`;
 
-/** The cached part of each brand's last prompt, and when Claude last read it. */
-const warmed = new Map<string, { text: string; at: number }>();
+/** What Claude keeps ready: the cached part of a prompt, for the key it was read with (another Claude account does not have it). A hash, so no key stays in here. */
+const cachedPart = (p: DmAiPrompt, apiKey = ""): string => createHash("sha256").update(`${apiKey}\n${p.stable}\n${p.live}`).digest("hex");
+/** Each brand's last one, and when Claude read it. */
+const warmed = new Map<string, { part: string; at: number }>();
 /** Claude keeps it for an hour after its last use, and keepWarm looks every 10 minutes. */
 const WARM_MS = 45 * 60_000;
 const NOTHING: DmAiWritten = { text: "", model: "", inputTokens: 0, cacheWriteTokens: 0, cacheReadTokens: 0, outputTokens: 0, refused: true };
@@ -714,7 +696,7 @@ async function turnOf(t: ThreadRow, settings: DmAiSettings, lines: DmAiLine[], n
       if (keyLost) throw new Error(KEY_LOST);
       const from = Date.now();
       const w = await writer(prompt, apiKey);
-      warmed.set(clientId, { text: prompt.stable + prompt.live, at: Date.now() });
+      warmed.set(clientId, { part: cachedPart(prompt, apiKey), at: Date.now() });
       console.log(`[ai] written in ${secs(Date.now() - from)}: ${w.outputTokens} tokens, ${w.cacheWriteTokens} new to the cache`);
       return w;
     },
@@ -892,7 +874,6 @@ export async function draftThread(threadId: string, origin: "auto" | "request", 
     if (!("error" in again)) lines = again.lines;
   }
   const { keyLost, known, input } = await turnOf(t, settings, lines, now);
-  if (origin === "auto" && t.source === "native" && settings.mode === "autopilot") lookAhead(t);
   // Core dmAiTurn, the same steps as Try a test message: an opt-out stops it
   // before the model. Everything else goes through the model, the code rules,
   // the name guard and the automated-assistant line, and comes back as one decision.
@@ -1199,7 +1180,7 @@ export async function sendDueDrafts(now = new Date()): Promise<number> {
     }
     // What Instagram holds, before anything else: not knowing whether the owner answered is not a yes. A reply
     // or a holding line then waits for a person; a thanks, a like or a follow-up is never left as a draft (C21).
-    if (!(await lookedAt(t))) {
+    if (!(await pullChat(t))) {
       const keep = d.kind === "reply" || d.kind === "handoff";
       await finish({ status: keep ? "draft" : "discarded", reason: keptWhy(d, `Could not read the chat on Instagram before sending${keep ? ": left as a draft" : ""}`), sendAt: null });
       return;
@@ -1524,8 +1505,8 @@ export async function draftQuietThreads(now = new Date(), withTiktok = true): Pr
  * Keeps the long part of the prompt ready at Claude for every brand that
  * answers on its own, so the first lead after a quiet hour waits no longer
  * than the next one. It goes out when that part was not used for 45 minutes or
- * is not the same any more (a car was booked, a new day, a new version of the
- * worker). The prompt is the one of a real turn, built on the brand's newest
+ * is not the same any more (a car was booked, a new day, another Claude key, a
+ * new version of the worker). The prompt is the one of a real turn, built on the brand's newest
  * chat with none of it in the request. Nothing is written or sent.
  */
 // ponytail: what it costs (a fifth of a cent when nothing changed, up to 8 cents when all of it did) is on no row, so the month's total does not count it.
@@ -1543,11 +1524,11 @@ export async function keepWarm(now = new Date()): Promise<number> {
       const { keyLost, input } = await turnOf(t, dmAiSettingsOf(t.dmAccount.aiSettings as unknown as Record<string, unknown> | null), lines, now);
       if (keyLost) continue;
       const write = async (prompt: DmAiPrompt, apiKey?: string): Promise<DmAiWritten> => {
-        const text = prompt.stable + prompt.live;
+        const part = cachedPart(prompt, apiKey);
         const last = warmed.get(clientId);
-        if (last?.text === text && Date.now() - last.at < WARM_MS) return NOTHING;
+        if (last?.part === part && Date.now() - last.at < WARM_MS) return NOTHING;
         const w = await writer(prompt, apiKey, true);
-        warmed.set(clientId, { text, at: Date.now() });
+        warmed.set(clientId, { part, at: Date.now() });
         console.log(`[ai] kept ready: ${w.cacheReadTokens} tokens were, ${w.cacheWriteTokens} are new`);
         n++;
         return NOTHING;
