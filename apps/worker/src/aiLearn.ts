@@ -175,7 +175,7 @@ async function chatsOf(clientId: string, since: Date, until: Date): Promise<Chat
     let cutAt = 0;
     rows.reverse();
     // What an old keyword bot wrote is nobody's own words.
-    const bot = otherBot(rows);
+    const bot = otherBot(rows, (m) => ai.has(same(m.text ?? "")));
     for (const [n, m] of rows.entries()) {
       const text = clean(m.text || m.transcript, 500, t.contact.displayName, who);
       const own = m.direction === "out" && !ai.has(same(m.text ?? "")) && !auto(m) && !bot[n];

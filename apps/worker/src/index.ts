@@ -1326,26 +1326,30 @@ setTimeout(tiktokDmTick, 45_000).unref();
 setInterval(tiktokDmTick, 60_000).unref();
 
 // AI replies (F5): autopilot sends that are due, and drafts for chats that
-// went quiet, every 5 seconds. Each has its own timer and runs one beat at a
-// time (C16): a slow model call or a voice note never holds up a send, and a
+// went quiet. Each has its own timer (C16): a slow model call or a voice note never holds up a send, and a
 // send's typing pause never holds up the writing. Nothing runs for an account
 // until a person turns AI replies on.
-const aiBeat = (name: string, run: () => Promise<unknown>): void => {
-  let busy = false;
+// An answer is due within 7 seconds, so they look twice a second, and a tick
+// that is still at work does not hold up the next one: a row is leased and a
+// chat is written for by one tick only.
+const aiBeat = (name: string, run: (tick: number) => Promise<unknown>): void => {
+  let busy = 0;
+  let tick = 0;
   setInterval(() => {
-    if (busy) return;
-    busy = true;
-    void run()
+    if (busy >= 6) return;
+    busy++;
+    void run(tick++)
       .catch((e: unknown) => console.error(`[ai] ${name}`, e instanceof Error ? e.message : e))
       .finally(() => {
-        busy = false;
+        busy--;
       });
-  }, 5_000).unref();
+  }, 500).unref();
 };
 // What a reply answers from besides the live sources: the brand's knowledge base, read for each turn.
 setAiKnowledge((clientId) => responderDocs(prisma, clientId));
 aiBeat("send", () => sendDueDrafts());
-aiBeat("draft", () => draftQuietThreads());
+// TikTok chats every 5 seconds: each one that waits is a read from Zernio.
+aiBeat("draft", (tick) => draftQuietThreads(new Date(), tick % 10 === 0));
 
 // Landing page emails (K1): a torerone.com form saves the lead as queued and
 // answers at once; this sends the video's file every 10 seconds, one pass at a time.

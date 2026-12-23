@@ -96,16 +96,16 @@ export function sentByAi(mid: string): void {
  * comment no automation matched) is never the sender.
  * Times count from the message's own time, so a late sync reads it the same.
  */
-async function isOwnSend(account: DmAccount, threadId: string, ev: MessageEvent): Promise<boolean> {
-  if (aiMids.has(ev.mid)) return true;
+async function isOwnSend(account: DmAccount, threadId: string, ev: MessageEvent): Promise<"ai" | "automation" | null> {
+  if (aiMids.has(ev.mid)) return "ai";
   const near = (ms: number) => ({ gt: new Date(ev.at.getTime() - ms), lt: new Date(ev.at.getTime() + ms) });
   const draft = await prisma.dmAiDraft.findFirst({ where: { threadId, status: "sending", sentAt: near(2 * 60_000) }, select: { id: true } });
-  if (draft) return true;
+  if (draft) return "ai";
   const run = await prisma.dmAutomationRun.findFirst({
     where: { dmAccountId: account.id, contactExternalId: ev.contactId, OR: [{ messageId: ev.mid }, { status: "queued", updatedAt: near(2 * 60_000) }, { sentAt: near(2 * 60_000) }] },
     select: { id: true },
   });
-  return !!run;
+  return run ? "automation" : null;
 }
 
 /**
@@ -114,11 +114,15 @@ async function isOwnSend(account: DmAccount, threadId: string, ev: MessageEvent)
  * sent an echo). A whole sentence within 5 seconds of theirs, and one more line
  * within 15 seconds of it, was typed by nobody. Minutes after such a line a
  * short one counts too ("Thats great."), and a long text that came faster than
- * a person types carries the line after it ("Any questions?").
+ * a person types carries the line after it ("Any questions?"). ours: what the AI
+ * sent. It is no bot's line, and one that lands between two of the bot's does
+ * not make the second one the owner's.
  */
 // ponytail: by the clock. On these accounts the old bot takes 2 to 5 seconds and the owner's fastest was 6. An owner
-// whose sentence happens to land right behind theirs reads as a bot once: the next one he types counts.
-export function otherBot(rows: ReadonlyArray<{ direction: string; sentAt: Date; text: string | null }>): boolean[] {
+// whose sentence happens to land right behind theirs reads as a bot once: the next one he types counts. So does one
+// he types within 15 seconds of the bot's, the AI's reply in between or not: the bot's own next line takes 7 to 11.
+export function otherBot<T extends { direction: string; sentAt: Date; text: string | null }>(all: readonly T[], ours: (m: T) => boolean = () => false): boolean[] {
+  const rows = all.filter((m) => m.direction !== "out" || !ours(m));
   const bot: boolean[] = [];
   let lastBotAt = -Infinity;
   const gapAt = (n: number) => (n > 0 ? rows[n]!.sentAt.getTime() - rows[n - 1]!.sentAt.getTime() : Infinity);
@@ -136,8 +140,45 @@ export function otherBot(rows: ReadonlyArray<{ direction: string; sentAt: Date; 
     if (is) lastBotAt = m.sentAt.getTime();
     bot.push(is);
   });
-  return bot;
+  const bots = new Set(rows.filter((_, n) => bot[n]));
+  return all.map((m) => bots.has(m));
 }
+
+/**
+ * Who wrote an outgoing message, and whose turn it is after it. An old keyword bot is not the owner: its lines must
+ * not keep the AI out of the chat, and their message still waits for an answer. turn null: left as it is. The AI's
+ * own send says whose turn it is once it is done (aiReplies.ts), and a bot's line changes nothing about that.
+ */
+async function writerOf(account: DmAccount, threadId: string, ev: MessageEvent): Promise<{ owner: boolean; turn: "in" | "out" | null }> {
+  const own = await isOwnSend(account, threadId, ev);
+  if (own) return { owner: false, turn: own === "ai" ? null : "out" };
+  const rows = await writers(threadId, { sentAt: { lte: ev.at } });
+  if (rows.find((m) => m.externalId === ev.mid)?.by !== "bot") return { owner: true, turn: "out" };
+  return { owner: false, turn: (await prisma.dmAiSettings.findUnique({ where: { dmAccountId: account.id } }))?.enabled ? null : "out" };
+}
+
+/** The newest messages of a chat, oldest first, with who wrote each one: them, the AI, an old keyword bot, or a person on our side. */
+async function writers(threadId: string, where: Prisma.DmMessageWhereInput = {}): Promise<Array<{ externalId: string; sentAt: Date; by: "them" | "ai" | "bot" | "us" }>> {
+  const rows = await prisma.dmMessage.findMany({
+    where: { threadId, ...where },
+    orderBy: [{ sentAt: "desc" }, { id: "desc" }],
+    take: 13,
+    select: { direction: true, sentAt: true, text: true, externalId: true },
+  });
+  rows.reverse();
+  const sent = await prisma.dmAiDraft.findMany({ where: { threadId, status: "sent", messageExternalId: { in: rows.map((m) => m.externalId) } }, select: { messageExternalId: true } });
+  // The AI answers in seconds, so its reply can land in the middle of the bot's lines.
+  const ours = new Set(sent.map((d) => d.messageExternalId));
+  const ai = (m: { externalId: string }) => ours.has(m.externalId) || aiMids.has(m.externalId);
+  const bot = otherBot(rows, ai);
+  return rows.map((m, n) => ({ externalId: m.externalId, sentAt: m.sentAt, by: m.direction === "in" ? "them" : ai(m) ? "ai" : bot[n] ? "bot" : "us" }));
+}
+
+/**
+ * A message of theirs that reached us after a newer one of ours: it still waits, because the AI's replies after it
+ * were written without it and an old bot answers nobody. A person who wrote after it has seen it.
+ */
+const missedByAi = async (threadId: string, at: Date): Promise<boolean> => (await writers(threadId)).every((m) => m.by !== "us" || m.sentAt < at);
 
 /**
  * The owner answered a chat himself (A1). What the AI had waiting from before
@@ -149,18 +190,6 @@ export function otherBot(rows: ReadonlyArray<{ direction: string; sentAt: Date; 
  */
 async function ownerReplied(account: DmAccount, thread: { id: string; aiPausedUntil: Date | null }, ev: MessageEvent): Promise<void> {
   const s = dmAiSettingsOf((await prisma.dmAiSettings.findUnique({ where: { dmAccountId: account.id } })) as unknown as Record<string, unknown> | null);
-  if (await isOwnSend(account, thread.id, ev)) return;
-  // Nor is an old keyword bot the owner: its lines must not keep the AI out of the chat, and their message still waits for an answer.
-  const last = await prisma.dmMessage.findMany({
-    where: { threadId: thread.id, sentAt: { lte: ev.at }, externalId: { not: ev.mid } },
-    orderBy: [{ sentAt: "desc" }, { id: "desc" }],
-    take: 12,
-    select: { direction: true, sentAt: true, text: true },
-  });
-  if (otherBot([...last.reverse(), { direction: "out", sentAt: ev.at, text: ev.text }]).at(-1)) {
-    if (s.enabled) await prisma.dmThread.updateMany({ where: { id: thread.id, lastMessageAt: ev.at }, data: { lastDirection: "in" } });
-    return;
-  }
   await prisma.dmAiDraft.updateMany({
     where: { threadId: thread.id, status: "queued", createdAt: { lt: ev.at } },
     data: { status: "discarded", reason: "The owner replied from his phone", sendAt: null },
@@ -200,7 +229,7 @@ async function ingestMessage(account: DmAccount, ev: MessageEvent, token: string
   }
 
   // A chat first mirrored through Zernio becomes a native chat when a native message lands on it.
-  const thread = await prisma.dmThread.upsert({
+  let thread = await prisma.dmThread.upsert({
     where: { dmAccountId_contactId: { dmAccountId: account.id, contactId: contact.id } },
     create: { dmAccountId: account.id, contactId: contact.id, source: "native", externalId: conversationId ?? null },
     update: { source: "native", ...(conversationId ? { externalId: conversationId } : {}) },
@@ -233,20 +262,27 @@ async function ingestMessage(account: DmAccount, ev: MessageEvent, token: string
     throw e;
   }
 
+  const inbound = ev.direction === "in";
+  // Known before the chat's row is written, so nobody reads "we spoke last" off a bot's line in between.
+  const writer = inbound ? null : await writerOf(account, thread.id, ev);
+  // That took a moment, and a message of theirs may have come in: the row as it is now.
+  if (writer) thread = (await prisma.dmThread.findUnique({ where: { id: thread.id } })) ?? thread;
   // By the second: Instagram's read gives whole seconds, and the row of a chat mirrored through Zernio holds
   // milliseconds. The same message read again from Instagram is the newest one, not one just before it.
   const second = (d: Date) => Math.floor(d.getTime() / 1000);
   const newest = !thread.lastMessageAt || second(ev.at) >= second(thread.lastMessageAt);
-  const inbound = ev.direction === "in";
+  const turn = writer ? writer.turn : "in";
+  const missed = inbound && !newest && (!thread.lastInboundAt || ev.at > thread.lastInboundAt) && (await missedByAi(thread.id, ev.at));
   const lastInboundAt = inbound && (!thread.lastInboundAt || ev.at > thread.lastInboundAt) ? ev.at : thread.lastInboundAt;
   await prisma.dmThread.update({
     where: { id: thread.id },
     data: {
       ...(newest
-        ? { lastMessageAt: thread.lastMessageAt && thread.lastMessageAt > ev.at ? thread.lastMessageAt : ev.at, lastPreview: previewOf(ev.text, ev.parts), lastDirection: ev.direction }
-        : {}),
-      lastInboundAt,
-      windowEndsAt: lastInboundAt ? new Date(lastInboundAt.getTime() + DM_WINDOW_MS) : null,
+        ? { lastMessageAt: thread.lastMessageAt && thread.lastMessageAt > ev.at ? thread.lastMessageAt : ev.at, lastPreview: previewOf(ev.text, ev.parts), ...(turn ? { lastDirection: turn } : {}) }
+        : missed
+          ? { lastDirection: "in" }
+          : {}),
+      ...(inbound ? { lastInboundAt, windowEndsAt: lastInboundAt ? new Date(lastInboundAt.getTime() + DM_WINDOW_MS) : null } : {}),
       ...(inbound && (!thread.readAt || ev.at > thread.readAt) ? { unread: { increment: 1 } } : {}),
       // A new message from them reopens a conversation someone marked done.
       ...(inbound && thread.status === "done" ? { status: "open" } : {}),
@@ -256,7 +292,7 @@ async function ingestMessage(account: DmAccount, ev: MessageEvent, token: string
     await prisma.dmContact.update({ where: { id: contact.id }, data: { lastSeenAt: ev.at } });
   }
   await publishDmEvent({ clientId: account.clientId, threadId: thread.id, messageId: row.id, kind: ev.direction });
-  if (!inbound) await ownerReplied(account, thread, ev);
+  if (writer?.owner) await ownerReplied(account, thread, ev);
   return inbound
     ? { mid: ev.mid, contactId: ev.contactId, username: contact.handle, text: ev.text, parts: ev.parts, firstMessage, at: ev.at }
     : null;

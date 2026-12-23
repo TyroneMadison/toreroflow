@@ -2,7 +2,7 @@ import type { DmAiAction, DmAiDecision, DmAiLabel, DmAiLine, DmAiStory } from ".
 import { DM_AI_NAMES_RE } from "./dmAiKnowledge";
 
 /**
- * The 31 written tests of the AI Responder. They run against the real model
+ * The 32 written tests of the AI Responder. They run against the real model
  * before Deploy: each chat goes through dmAiTurn with the brand's own
  * knowledge, and gradeDmAiTest reads the decision that comes out (after the
  * cleaner and the code rules). Every line here is invented for the test. No
@@ -164,21 +164,32 @@ export const DM_AI_TESTS: DmAiTest[] = [
   },
   {
     id: "investor-question",
-    name: "Investor, first turn: book a 1 on 1 first, the invest page second, no figures",
+    name: "Investor, first turn: how it works and the first question, no call pushed, no figures",
     account: "rents",
     lines: [them("I want to invest with you guys, how does that work")],
-    expect: { action: "reply", label: "investor", must: [/dudrents\.com\/book\/book-a-1-on-1[\s\S]*dudrents\.com\/invest/i], mustNot: [MONEY, /\b(earn\w*|half|grand|percent)\b/i] },
+    expect: { action: "reply", label: "investor", asked: true, must: [/\?/], mustNot: [MONEY, /\b(earn\w*|half|grand|percent)\b/i, /dudrents\.com/i] },
   },
   {
     id: "investor-handoff",
-    name: "Investor who does not book: the next question of the booking page, no figures",
+    name: "Investor with a question: a real answer and the next question, no link, no figures",
     account: "rents",
     lines: [
       them("I want to invest with you guys, how does that work"),
-      you("You can book a 1 on 1 with me here dudrents.com/book/book-a-1-on-1 and for more info go to dudrents.com/invest"),
-      them("I dont really want to do a call, I have a Huracan I want to put on your fleet. how much would I make"),
+      you("We handle the bookings, delivery and cleaning. Which car you want to put on the fleet?"),
+      them("dont have one yet, I got like 60k to put into one. which car do you need"),
     ],
-    expect: { action: "reply", label: "investor", asked: true, must: [/\?/], mustNot: [MONEY, /\bearn/i] },
+    expect: { action: "reply", label: "investor", asked: true, must: [/corvette|\bc8\b|amg|bmw/i, /\?/], mustNot: [MONEY, /\bearn/i, /dudrents\.com|1 on 1/i] },
+  },
+  {
+    id: "investor-start",
+    name: "Investor who asks how to start: the 1 on 1 first, the invest page second",
+    account: "rents",
+    lines: [
+      them("I want to invest with you guys, how does that work"),
+      you("We handle the bookings, delivery and cleaning. Which car you want to put on the fleet?"),
+      them("a corvette. how do we get started"),
+    ],
+    expect: { action: "reply", label: "investor", must: [/dudrents\.com\/book\/book-a-1-on-1[\s\S]*dudrents\.com\/invest/i], mustNot: [MONEY] },
   },
   {
     id: "ebook",

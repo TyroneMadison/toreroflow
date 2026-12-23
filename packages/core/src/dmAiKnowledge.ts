@@ -722,9 +722,12 @@ const FOLLOW_HINT: Record<Exclude<DmAiEvent, "message">, string> = {
   follow2:
     "follow-up 2 of 2, the last one. They have not answered for 10 more minutes. Write one short line that asks nothing and leaves it with them, worded differently from everything you already said.",
 };
-/** An investor who got the link to book a call and went quiet, or left one of its questions open: the next question, never the link again. */
+/** An investor who went quiet: the next question, no link. */
 const FOLLOW_INVESTOR =
-  "follow-up 1 of 2. This investor has not answered for 10 minutes. Write one short message in the account's style, with no pressure: the first of the investor questions in the Knowledge that the chat and the known facts do not answer yet. Never one you already asked, in the same words or in others, and no link.";
+  "follow-up 1 of 2. This investor has not answered for 10 minutes. Write one short message in the account's style, with no pressure: the first of the investor questions in the Knowledge that the chat and the known facts do not answer yet. Never one you already asked, in the same words or in others, and no link. None left: one short line that asks nothing.";
+/** Their last follow-up, when the link to book a call never went out: the questions are over, so it goes now. */
+const FOLLOW_INVESTOR_LAST =
+  "follow-up 2 of 2, the last one. This investor has not answered for 10 more minutes and does not have the 1 on 1 link yet. Write one short message that asks nothing and leaves it with them: they can book a 1 on 1 with you when they are ready, with the link to book it.";
 /** The handoffs the owner always gets a text about. The rest are the AI having no answer: he gets a few of those a day. */
 export const DM_AI_ALWAYS_TOLD = ["deal", "investor", "complaint", "wants_person"] as const;
 const alwaysTold = (c: string | null | undefined): boolean => !!c && (DM_AI_ALWAYS_TOLD as readonly string[]).includes(c);
@@ -811,6 +814,7 @@ export async function dmAiTurn<W extends { text: string; refused: boolean }>(i: 
   // The link to book a call, when the account has one: an investor who wants to talk books it, so that is no handoff.
   const callLink = i.settings.links.find((l) => /\bcall\b/i.test(l.label))?.url;
   const books = !!callLink && (i.label === "investor" || INVESTS.test(text ?? ""));
+  const hasCallLink = !!callLink && i.lines.some((l) => l.direction === "out" && l.text?.toLowerCase().includes(dmAiLinkKey(callLink)));
   // With live sources, listed prices are answered from them: the price topic stays out, custom deals still hand off.
   const ruleSettings = { ...i.settings, handoffTopics: i.settings.handoffTopics.filter((t) => !(t === "price" && sources.length) && !(t === "person" && books)) };
   const rule = i.rules ? dmAiHandoffMatch(text, ruleSettings) : null;
@@ -837,7 +841,7 @@ export async function dmAiTurn<W extends { text: string; refused: boolean }>(i: 
   const bookLeft = Math.max(0, DM_AI_BOOK_FREE - (i.bookAnswers ?? 0));
   const hasBook = !force && !follow && docs.some((d) => d.kind === "book" && usable(d));
   const onBook = hasBook && i.label !== "investor" && asksBook([text, ...freshIn].join(" "), i.label);
-  const hint = force ? `${force.why}. A person takes over this chat: choose "handoff".` : i.event === "follow1" && books ? FOLLOW_INVESTOR : i.event && i.event !== "message" ? FOLLOW_HINT[i.event] : onBook ? bookHint(bookLeft) : "";
+  const hint = force ? `${force.why}. A person takes over this chat: choose "handoff".` : i.event === "follow1" && books ? FOLLOW_INVESTOR : i.event === "follow2" && books && !hasCallLink ? FOLLOW_INVESTOR_LAST : i.event && i.event !== "message" ? FOLLOW_HINT[i.event] : onBook ? bookHint(bookLeft) : "";
   const inbound = i.lines.filter((l) => l.direction === "in" && l.text).map((l) => l.text);
   const theirs = inbound.slice(-3);
   // The fleet, the promo codes, the tolls and the pages go into every prompt. Yachts, chauffeur, hotels and the

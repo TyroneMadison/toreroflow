@@ -138,7 +138,7 @@ export function queueNote(r: DmAiQueueRow, accounts: DmAiAccountView[]): string 
 // plain words (mockups Home, PhoneHome, Main and PhoneSetup)
 // ---------------------------------------------------------------------------
 
-/** "47.5 seconds": the wait before every reply. */
+/** "5 seconds": the wait before every reply. */
 export const REPLY_WAIT_TEXT = `${DM_AI_REPLY_WAIT_MS / 1000} seconds`;
 /** 7 and 14: the minutes after its question at which it follows up. */
 export const FOLLOW_MINUTES = DM_AI_FOLLOW_MS.map((_, i) => DM_AI_FOLLOW_MS.slice(0, i + 1).reduce((sum, ms) => sum + ms, 0) / 60_000);

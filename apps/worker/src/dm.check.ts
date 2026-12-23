@@ -75,6 +75,7 @@ fake("dmThread", {
     return row;
   },
   update: async ({ where, data }: Row) => apply(db.threads.find((t) => t.id === where.id)!, data),
+  findUnique: async ({ where }: Row) => db.threads.find((t) => t.id === where.id) ?? null,
 });
 fake("dmMessage", {
   findUnique: async ({ where }: Row) => {
@@ -88,7 +89,7 @@ fake("dmMessage", {
     return row;
   },
   findMany: async ({ where, take }: Row) =>
-    db.messages.filter((m) => m.threadId === where.threadId && m.externalId !== where.externalId.not && +m.sentAt <= +where.sentAt.lte).sort((a, b) => +b.sentAt - +a.sentAt).slice(0, take),
+    db.messages.filter((m) => m.threadId === where.threadId && +m.sentAt <= +(where.sentAt?.lte ?? Infinity)).sort((a, b) => +b.sentAt - +a.sentAt).slice(0, take),
   // Any message of theirs in a chat (their first ever), or with an order their newest one that is still there.
   findFirst: async ({ where, orderBy }: Row) =>
     where.threadId
@@ -113,6 +114,7 @@ Object.assign((prisma as Row).dmThread, {
 fake("systemAlert", { upsert: async ({ create }: Row) => (db.alerts.push(create), create) });
 fake("dmAiSettings", { findUnique: async ({ where }: Row) => db.settings.find((s) => s.dmAccountId === where.dmAccountId) ?? null });
 fake("dmAiDraft", {
+  findMany: async ({ where }: Row) => db.drafts.filter((d) => match(d, where)),
   findFirst: async ({ where }: Row) => db.drafts.find((d) => match(d, where)) ?? null,
   updateMany: async ({ where, data }: Row) => {
     const hit = db.drafts.filter((d) => match(d, where));
@@ -387,6 +389,48 @@ assert.deepEqual(otherBot([["in", 0, "Invest"], ["out", 5, BOT], ["out", 20, "An
 const LONG = "Here is a quick breakdown of how it works. ".repeat(12);
 const told = (rows: Array<[string, number, string]>) => otherBot(rows.map(([direction, s, text]) => ({ direction, sentAt: new Date(s * 1000), text })));
 assert.deepEqual(told([["in", 0, "30 days"], ["out", 4, "Got you. Based on that range, here is what we look for."], ["out", 11, "What is your credit range?"], ["in", 14, "700+"], ["out", 18, "Thats great."], ["out", 23, LONG], ["out", 34, "Any questions?"], ["out", 44, "Call me when you can"]]), [false, true, true, false, true, true, true, false]);
+// The AI answers in seconds, so its line lands between two of the bot's. The bot's next line is still the bot's, the AI's is not, and the owner's still counts.
+assert.deepEqual(
+  otherBot([["in", 0, "700+"], ["out", 4, "Got you. Based on that range, here is what we look for."], ["out", 6, "ours"], ["out", 11, "What is your credit range?"], ["out", 40, "Call me when you can"]].map(([direction, s, text]) => ({ direction: direction as string, sentAt: new Date(+s! * 1000), text: text as string })), (m) => m.text === "ours"),
+  [false, true, false, true, false],
+);
+lead.aiPausedUntil = null;
+await deliver([theirs("mid.c0", "invest", NOW - 900, "55501")], ME2);
+await deliver([echo("mid.c1", BOT, NOW - 800, "55501")], ME2);
+sentByAi("mid.c2");
+await deliver([echo("mid.c2", "bet. which car you want to put on the fleet?", NOW - 700, "55501")], ME2);
+lead.lastDirection = "out"; // the send itself writes that
+assert.equal(await pausedBy("mid.c3", "What is your credit range?", NOW - 600), null, "the bot's next line pauses nothing");
+assert.equal(lead.lastDirection, "out", "and a message the AI answered does not wait again");
+// The echo of the AI's own reply says nothing about whose turn it is: they may have written while it left.
+await deliver([theirs("mid.e0", "a corvette", NOW + 1_000, "55501")], ME2);
+sentByAi("mid.e1");
+await deliver([echo("mid.e1", "bet. when you trying to start?", NOW + 5_000, "55501")], ME2);
+assert.equal(lead.lastDirection, "in", "the send itself writes that, once it is done");
+// A message of theirs that reaches us after the reply, written before it: the AI never saw it, so it still waits.
+lead.lastDirection = "out";
+await deliver([theirs("mid.e2", "or an amg", NOW + 3_000, "55501")], ME2);
+assert.deepEqual([lead.lastDirection, +lead.lastInboundAt], ["in", NOW + 3_000]);
+// An old bot's line after it answered nobody either.
+await deliver([theirs("mid.e5", "yo", NOW + 10_000, "55501")], ME2);
+await deliver([echo("mid.e6", BOT, NOW + 13_000, "55501")], ME2);
+sentByAi("mid.e7");
+await deliver([echo("mid.e7", "wsp. which car", NOW + 16_000, "55501")], ME2);
+lead.lastDirection = "out";
+await deliver([theirs("mid.e8", "how much do I need to start", NOW + 12_000, "55501")], ME2);
+assert.equal(lead.lastDirection, "in");
+// Nor does the bot's next line take it off the list: they wrote right before the AI's reply left.
+await deliver([theirs("mid.e9", "and where are you at", NOW + 18_000, "55501")], ME2);
+sentByAi("mid.e10");
+await deliver([echo("mid.e10", "bet", NOW + 19_000, "55501")], ME2);
+await deliver([echo("mid.e11", "What is your credit range? We look at 700 and up", NOW + 21_000, "55501")], ME2);
+assert.deepEqual([lead.lastDirection, lead.aiPausedUntil], ["in", null]);
+// A person who wrote after it has seen it.
+lead.aiPausedUntil = null;
+await deliver([echo("mid.e4", "call me tomorrow and we go over it", NOW + 40_000, "55501")], ME2);
+lead.aiPausedUntil = null;
+await deliver([theirs("mid.e3", "you there", NOW + 30_000, "55501")], ME2);
+assert.equal(lead.lastDirection, "out");
 // With no bot line near it, a quick short answer is the owner's, and so is one an hour after the bot's last.
 assert.deepEqual(told([["in", 0, "yo"], ["out", 4, "Wsp"], ["out", 9, "What you need"]]), [false, false, false]);
 assert.deepEqual(told([["in", 0, "Invest"], ["out", 4, "Hey, wussup! What are you looking to do?"], ["in", 3600, "you there"], ["out", 3604, "Yea"]]), [false, true, false, false]);

@@ -111,11 +111,11 @@ assert.equal(dmAiSettingsPatchSchema.safeParse({ quietStartHour: 24 }).success, 
 // A stored row past the cap is clamped, and min never exceeds max.
 const clamped = dmAiSettingsOf({ replyDelayMinSec: 900, replyDelayMaxSec: 10 });
 assert.ok(clamped.replyDelayMaxSec <= DM_AI_DELAY_CAP_SEC && clamped.replyDelayMinSec <= clamped.replyDelayMaxSec);
-// Every reply waits the same 47.5 s, whatever the row holds.
-assert.equal(DM_AI_REPLY_WAIT_MS, 47_500);
-assert.equal(dmAiDelayMs({ replyDelayMinSec: 20, replyDelayMaxSec: 90 }), 47_500);
-assert.equal(dmAiDelayMs({ replyDelayMinSec: 0, replyDelayMaxSec: 0 }), 47_500);
-assert.equal(dmAiDelayMs(), 47_500);
+// Every reply waits the same 5 s, whatever the row holds.
+assert.equal(DM_AI_REPLY_WAIT_MS, 5_000);
+assert.equal(dmAiDelayMs({ replyDelayMinSec: 20, replyDelayMaxSec: 90 }), 5_000);
+assert.equal(dmAiDelayMs({ replyDelayMinSec: 0, replyDelayMaxSec: 0 }), 5_000);
+assert.equal(dmAiDelayMs(), 5_000);
 
 // ---- 3. handoff rules and quiet hours ----
 const topics = { handoffTopics: [...DM_AI_DEFAULTS.handoffTopics], handoffWords: [] as string[] };
@@ -194,7 +194,7 @@ assert.equal(dmAiNoDraft(ctx({}, { aiPausedUntil: new Date(now.getTime() - 1) })
 assert.ok(dmAiNoDraft(ctx({ friend: true })), "friends are never answered");
 assert.ok(dmAiNoDraft(ctx({}, { lastDirection: "out" })), "only when they spoke last (one reply per message)");
 assert.equal(dmAiNoSend(ctx({}, { lastDirection: "out" }))?.keep, "skip", "someone replied in the meantime");
-assert.equal(DM_AI_QUIET_MS, 30_000, "the AI starts writing 30 s after their last message, so the reply is ready at 47.5 s");
+assert.equal(DM_AI_QUIET_MS, 1_500, "the AI starts writing as their message comes in, so the answer is there within 7 s");
 assert.ok(DM_AI_QUIET_MS < DM_AI_REPLY_WAIT_MS);
 assert.ok(dmAiNoDraft(ctx({}, { lastInboundAt: new Date(now.getTime() - DM_AI_QUIET_MS + 1000) })), "waits until the chat goes quiet");
 assert.equal(dmAiNoDraft(ctx({}, { lastInboundAt: new Date(now.getTime() - DM_AI_QUIET_MS) })), null, "and writes once it is");
@@ -463,10 +463,22 @@ assert.match(owner.volatile, /^The Live section was read [^\n]*\.\n\nPICKED KNOW
 assert.doesNotMatch(owner.volatile, /could not be read just now|About this turn/, "no failed line and no hint when there is none");
 // An investor's answered questions are spelled out: the model asked "when you trying to start?" of one who had told it.
 const asksOf = (label: "investor" | "booking", facts: Record<string, string>) => dmAiPrompt(promptOf({ ...dud, label, facts })).volatile;
+assert.doesNotMatch(asksOf("investor", { journey: "owns a Huracan" }), /put down/, "an owner puts nothing down");
+for (const journey of ["wants to buy one", "new to this", "has no car yet", "has never done this before", "has 20k saved, new to this", "got a friend doing it"]) assert.match(asksOf("investor", { journey }), /put down/);
+for (const b of ["in your range id go c8 or a gle 53", "amg gt 63 or an m4", "720s or an m440i", "2 sets of keys, service history", "porsche 911", "gle 53/gt 63, both rent good", "a gle 53 is a good one to start"]) assert.equal(moneyGuard("investor", b), false, b);
+for (const b of ["you get 63", "gle 53 makes 3000", "720 a day", "we do 65 you do 35", "ferrari 500 a day", "2 grand", "on the gle 65 goes to you, the rest to us", "sl 65 to the owner", "we keep gt 35 you keep the rest", "huracans rent in the 750s", "amg 45,000", "gle 63k"]) assert.equal(moneyGuard("investor", b), true, b);
 assert.match(asksOf("investor", { ready: "30 to 60 days", credit: "700+", age: "30" }), /^Investor questions they answered, never ask one again: when they want to start; their credit\. Still open, in this order: which car; what they want to make a month; own a car, buying one or new to this; how much they can put down; how they heard about us\.$/m);
 assert.doesNotMatch(asksOf("investor", {}) + asksOf("booking", { car: "Urus" }), /Investor questions/);
 assert.equal(moneyGuard("investor", "Repairs are on the owner. We can put part of each rental in a reserve to cover it, anything over that is on you"), false, "who pays for repairs is told");
 assert.equal(moneyGuard("investor", "We put $50 from each rental in a maintenance reserve"), true, "the amount is not");
+// What the answers tell an investor passes the guard, so no answer turns into a handoff.
+for (const b of [
+  "In your range I'd go Corvette. Newest body style, low miles, clean title", "in your range i'd go c8. AMGs and M BMWs rent good out here too",
+  "We handle the marketing, bookings, screening, delivery and cleaning. You cover the car payment, insurance and repairs",
+  "Regular personal insurance is fine, and we check the renter's before every rental",
+  "Depends on the car and how often it goes out. We go over the numbers on the 1 on 1",
+  "The car in your name, not leased, two sets of keys, service history and a tracker with a kill switch, we help with that",
+]) assert.equal(moneyGuard("investor", b), false, b);
 for (const [part, heads] of [
   [other.live, ["Today is", "Coming days:", "LIVE\n", "LIVE SOURCE:", "You may send these links"]],
   [other.volatile, ["THIS ACCOUNT", "The Live section was read", "LIVE, more", "PICKED KNOWLEDGE", "THIS CHAT"]],
@@ -644,6 +656,8 @@ for (const b of ["Owners keep 70 and we take 30", "Its a 70/30 split", "50/50", 
 for (const b of ["1797/3 days with pick up", "+ 1000 refundable deposit", "Comes with 100 miles a day", "Its 899 a day", "Code NEWYEAR gets you 15% off", "Bring it back with a quarter tank", "You get 100 miles a day", "That makes it 899 a day", "24/7 pick up"]) {
   for (const label of ["booking", "business", null] as const) assert.equal(moneyGuard(label, b), false, `a rental line is not earnings, label ${label}: ${b}`);
 }
+for (const [b, to] of [["Yea a porsche 911 works. When you trying to start?", "reply"], ["In your range a 720s or an m440i. When you trying to start?", "reply"], ["A 911 makes 9110 a month", "handoff"], ["We pay 720 a day for a 720s", "handoff"]] as const)
+  assert.equal(dmAiGuard(read({ label: "investor", bubbles: [b] }), { allowed: ["C8, Urus, 2026"] }).action, to, b);
 const splitOut = dmAiGuard(read({ label: "booking", bubbles: ["Owners keep 70 and we take 30"] }), { locked: "booking" });
 assert.deepEqual([splitOut.action, splitOut.handoff], ["handoff", "other"], "a booking label, locked or picked, does not let a split out");
 // The card fee is the website's own percent, not a split, however the line is worded.
