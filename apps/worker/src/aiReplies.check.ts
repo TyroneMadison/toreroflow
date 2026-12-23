@@ -39,7 +39,7 @@ process.env.STORAGE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "tf-ai-check-"))
 const { encryptSecret, getPrisma, Prisma, setDmNotify } = await import("@toreroflow/db");
 const notified: Array<Record<string, unknown>> = [];
 setDmNotify(async (_c, payload) => void notified.push(JSON.parse(payload)));
-const { aiTick, draftQuietThreads, draftThread, sendDueDrafts, setAiHear, setAiKnowledge, setAiPause, setAiWriter, setAiZernio, DM_AI_KILL_KEY } = await import("./aiReplies");
+const { aiTick, draftQuietThreads, draftThread, keepWarm, sendDueDrafts, setAiHear, setAiKnowledge, setAiPause, setAiWriter, setAiZernio, DM_AI_KILL_KEY } = await import("./aiReplies");
 const { assertPublicUrl, setHostLookup } = await import("./publicHost");
 const { setStoryClaude } = await import("./storyLook");
 const { clearDmKnowledgeCache, DM_AI_ERROR_TEXT } = await import("@toreroflow/core");
@@ -262,8 +262,11 @@ fake("dmContact", {
 fake("dmAccount", {
   update: async ({ where, data }: Row) => apply(db.accounts.find((a) => a.id === where.id)!, data),
   findFirst: async ({ where }: Row) => db.accounts.find((a) => match(a, where)) ?? null,
-  // The brand's other accounts (the own-account rule).
-  findMany: async ({ where }: Row) => db.accounts.filter((a) => match(a, where)),
+  // The brand's other accounts (the own-account rule), and the ones that answer on their own (keepWarm).
+  findMany: async ({ where: { aiSettings, ...where } }: Row) =>
+    db.accounts
+      .filter((a) => match(a, where) && (!aiSettings || db.settings.some((s) => s.dmAccountId === a.id && match(s, aiSettings.is))))
+      .map((a) => ({ ...a, threads: db.threads.filter((t) => t.dmAccountId === a.id).slice(-1) })),
 });
 fake("dmAiSettings", { findUnique: async ({ where }: Row) => db.settings.find((s) => s.dmAccountId === where.dmAccountId) ?? null });
 fake("client", { findUnique: async () => ({ agencyId: "A" }) });
@@ -278,7 +281,7 @@ fake("systemAlert", {
 });
 
 // ---- Claude, Instagram and Zernio, faked ----
-let writes: Array<{ stable: string; live: string; volatile: string; user: string; apiKey?: string }> = [];
+let writes: Array<{ stable: string; live: string; volatile: string; user: string; apiKey?: string; warm?: boolean }> = [];
 // What the model answers: a whole decision. The cleaner takes the exclamation mark and the last period out of it.
 const HOURS = "Hi We are open 7 AM to 8 PM";
 const HOLDING = "Lemme check on that";
@@ -307,8 +310,8 @@ const sdk = (status: number, type: string, message: string, details?: { error_co
 });
 // Something that happens while the model writes, once.
 let onWrite: (() => unknown) | null = null;
-setAiWriter(async (prompt, apiKey) => {
-  writes.push({ ...prompt, apiKey });
+setAiWriter(async (prompt, apiKey, warm) => {
+  writes.push({ ...prompt, apiKey, ...(warm ? { warm } : {}) });
   const then = onWrite;
   onWrite = null;
   await then?.();
@@ -672,7 +675,7 @@ chat("hi", { aiHandoffAt: T0 });
 chat("hi", { aiPausedUntil: at(3600) });
 chat("hi", { lastDirection: "out" });
 chat("hi", { windowEndsAt: at(-1) });
-chat("hi", { lastInboundAt: at(-1), windowEndsAt: at(3600) });
+chat("hi", { lastInboundAt: at(-0.5), windowEndsAt: at(3600) });
 const friend = chat("hi");
 db.contacts.find((c) => c.id === friend.contactId)!.tags = ["Friend"];
 const auto = chat("GUIDE");
@@ -1907,11 +1910,13 @@ assert.deepEqual(db.drafts.map((d) => [d.kind, d.status, d.reason, d.sendAt]), [
 // They write while the reply is being typed: one answer to both, not two in a row.
 reset();
 settings({ enabled: true, mode: "autopilot" });
-const trace = chat("What time do you open?");
+const trace = chat("What time do you open?", { lastInboundAt: at(-2), windowEndsAt: at(24 * 3600) });
 await draftQuietThreads(T0);
-onPause = () => says(trace, "and on Sundays?", 61);
-await sendDueDrafts(at(60));
+onPause = () => says(trace, "and on Sundays?", 2.5);
+// A second before its time: nothing to wait out but the dots.
+await sendDueDrafts(at(2));
 onPause = null;
+assert.equal(typing().length, 1);
 assert.deepEqual([sends().length, db.drafts[0]!.status, db.drafts[0]!.reason, db.drafts[0]!.sentAt, trace.lastDirection], [0, "discarded", "They wrote again before it went out", null, "in"]);
 await draftQuietThreads(at(120));
 assert.equal(db.drafts.length, 2, "and the next beat writes for both");
@@ -2411,6 +2416,50 @@ await aiTick(T0);
 await aiTick(at(5));
 assert.deepEqual([ttSends.length, db.drafts.map((d) => [d.kind, d.asked, d.status])], [1, [["reply", true, "sent"]]], "follow-ups are for native Instagram only");
 assert.equal(reads.length, 0, "and TikTok is never read through Instagram");
+
+// 21. A late reply shows no dots, and it still reads Instagram itself, after it was written: what the owner typed on the
+// phone while the model wrote stops it, also when no echo has brought it yet.
+const slow = async (onPhone: Row[]): Promise<void> => {
+  reset();
+  settings({ enabled: true, mode: "autopilot" });
+  const t = chat("Are you open on Sundays?", { lastInboundAt: at(-10), windowEndsAt: at(24 * 3600) });
+  // Enough of a history, so the turn does not read Instagram for that.
+  for (const s of [-900, -800]) db.messages.push({ id: id("m"), threadId: t.id, externalId: id("mid.old"), direction: "in", text: "hey", transcript: null, status: "sent", sentAt: at(s), unsentAt: null, attachments: null });
+  await draftQuietThreads(T0);
+  assert.deepEqual([db.drafts[0]!.status, reads.length], ["queued", 0]);
+  convo = onPhone;
+  await sendDueDrafts(at(1));
+};
+await slow([]);
+assert.deepEqual([sends().length, reads.length, typing().length], [1, 1, 0], "one look, no dots");
+await slow([phone("mid.phone21", 0, "Yea we open at 7")]);
+assert.deepEqual([sends().length, db.drafts[0]!.status], [0, "skipped"], "the owner answered on the phone: nothing goes over it");
+
+// 22. The long part of the prompt is kept ready: once, again when it changed, never for an account that is off or on drafts.
+reset();
+settings({ enabled: true, mode: "autopilot" });
+chat("Are you open on Sundays?");
+answer = decision();
+// Whatever the blocks above left there: another day is another prompt.
+assert.equal(await keepWarm(at(40 * 86_400)), 1);
+assert.deepEqual([writes.length, writes[0]!.warm], [1, true]);
+assert.doesNotMatch(writes[0]!.stable + writes[0]!.live, /Sundays|Alex/, "nothing of a chat is in the part that is kept");
+assert.equal(await keepWarm(at(40 * 86_400 + 600)), 0, "it is still there");
+assert.equal(await keepWarm(at(41 * 86_400)), 1, "a new day is a new prompt");
+db.brand = { ...LEGACY_BRAND, anthropicKeyEnc: encryptSecret("sk-ant-other-account") };
+assert.deepEqual([await keepWarm(at(41 * 86_400)), writes.at(-1)!.apiKey], [1, "sk-ant-other-account"], "another Claude key has nothing ready yet");
+assert.deepEqual([db.drafts.length, calls.length, alerts.length], [0, 0, 0], "no row, no message, no alert");
+fails = sdk(401, "authentication_error", "invalid x-api-key");
+assert.equal(await keepWarm(at(42 * 86_400)), 0, "a refused key is not told here");
+assert.deepEqual([alerts.length, alertCalls.length], [0, 0]);
+fails = null;
+for (const off of [{ enabled: false, mode: "autopilot" }, { enabled: true, mode: "drafts" }]) {
+  settings(off);
+  assert.equal(await keepWarm(at(43 * 86_400)), 0);
+}
+settings({ enabled: true, mode: "autopilot" });
+db.kill = { value: { at: T0.toISOString() } };
+assert.equal(await keepWarm(at(43 * 86_400)), 0, "nor while everything is stopped");
 
 // Security: whatever went wrong on the way, no token and no key was ever logged.
 assert.ok(logged.length > 0, "the failures above were logged");

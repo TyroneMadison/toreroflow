@@ -23,7 +23,7 @@ export const DM_AI_DELAY_CAP_SEC = 300;
 /** No autopilot reply goes out sooner than this after their last message. The goal is an answer within 7 seconds: the model takes 2 to 5 of them. */
 export const DM_AI_REPLY_WAIT_MS = 5_000;
 /** The AI writes this long after their last message, about when Instagram has delivered it. One in 30 writes again within 5 seconds: that reply is dropped before it leaves and written anew. */
-export const DM_AI_QUIET_MS = 1_500;
+export const DM_AI_QUIET_MS = 1_000;
 /** No autopilot send this close to the end of the 24h window: it could bounce while it waits. */
 export const DM_AI_WINDOW_MARGIN_MS = 10 * 60_000;
 /** "Waiting" in Needs you: nobody has answered for this long. */
@@ -501,7 +501,7 @@ export const DM_AI_DECISION_SCHEMA = {
     action: { type: "string", enum: [...DM_AI_ACTIONS] },
     handoff: { type: "string", enum: [...MODEL_HANDOFFS] },
     // Before the messages, so the days are looked up before anything is written about them.
-    dates: { type: "array", items: { type: "object", additionalProperties: false, required: ["slug", "days", "open"], properties: { slug: str, days: { type: "array", items: str }, open: { type: "boolean" } } } },
+    dates: { type: "array", items: { type: "object", additionalProperties: false, required: ["slugs", "from", "to", "open"], properties: { slugs: { type: "array", items: str }, from: str, to: str, open: { type: "boolean" } } } },
     // Also before the messages: whether this turn is about what the ebook teaches.
     book: { type: "boolean" },
     bubbles: { type: "array", items: str },
@@ -516,7 +516,8 @@ export const DM_AI_DECISION_SCHEMA = {
     facts: {
       type: "object",
       additionalProperties: false,
-      required: [...DM_AI_FACTS],
+      // None of them has to be there: every empty one it writes out is time the customer waits.
+      required: [],
       properties: eachFact(str),
     },
     stage: { type: "string", enum: [...DM_STAGES] },
@@ -555,11 +556,23 @@ const line = (max: number) =>
     .string()
     .catch("")
     .transform((x) => noDash(x).replace(/\s+/g, " ").replace(/ ,/g, ",").trim().slice(0, max));
+/** Every day of a rental, the first and the last included. The model writes the two ends only: a list of all of them for four cars took it most of a second. */
+// ponytail: 60 days at most, the live list shows 30. A longer rental is held against its first 60 days.
+const daysFrom = (from: string, to: string): string[] => {
+  if (!from && !to) return [];
+  const [a, b] = [from || to, to || from].map((d) => (/^\d{4}-\d{2}-\d{2}$/.test(d) && new Date(d).getUTCDate() === Number(d.slice(8)) ? Date.parse(d) : NaN)) as [number, number];
+  // Not a date (Date.parse reads February 30 as March 2), or the wrong way round: "" is a day nobody can read, and dmAiTurn holds the reply back for it.
+  if (!(a <= b)) return [""];
+  return Array.from({ length: Math.min(60, Math.round((b - a) / 86_400_000) + 1) }, (_, i) => new Date(a + i * 86_400_000).toISOString().slice(0, 10));
+};
 const decisionShape = z.object({
   label: z.enum(DM_AI_MODEL_LABELS),
   action: z.enum(DM_AI_ACTIONS),
   handoff: z.enum(MODEL_HANDOFFS).catch("none"),
-  dates: z.array(z.object({ slug: z.string(), days: z.array(z.string()), open: z.boolean() })).catch([]),
+  dates: z
+    .array(z.object({ slugs: z.array(z.string()), from: z.string(), to: z.string(), open: z.boolean() }))
+    .catch([])
+    .transform((all) => all.flatMap(({ slugs, from, to, open }) => slugs.map((slug) => ({ slug, days: daysFrom(from, to), open })))),
   book: z.boolean().catch(false),
   bubbles: z.array(z.string()).catch([]),
   asked: z.boolean().catch(false),
@@ -1158,8 +1171,10 @@ export interface DmAiPrompt {
 
 /**
  * The body both callers pass to messages.create of @anthropic-ai/sdk, so they
- * cannot drift apart. Adaptive thinking at low effort (this model refuses
- * "disabled", and at low it skips thinking on most short replies), no
+ * cannot drift apart. No thinking ("between_tools" is how this model turns it
+ * off): on some first messages it thought for seconds while the customer
+ * waited. Another model does not take that setting, so it thinks as it likes.
+ * Low effort, no
  * sampling settings and no forced tool: one call returns the whole decision
  * through the JSON schema. The stable and the live block are cached for an
  * hour, because DM traffic has gaps longer than 5 minutes. The cache matches
@@ -1168,11 +1183,13 @@ export interface DmAiPrompt {
  */
 export function dmAiRequest(model: string | null | undefined, prompt: DmAiPrompt) {
   const cache_control = { type: "ephemeral" as const, ttl: "1h" as const };
+  const name = model || DM_AI_MODEL;
   return {
-    model: model || DM_AI_MODEL,
-    // Thinking counts toward it. A decision is a few hundred tokens.
+    model: name,
+    // A decision is a few hundred tokens. Thinking counts toward it too, on a model that thinks.
     max_tokens: 4096,
-    thinking: { type: "adaptive" as const },
+    // The API takes "between_tools", the types of the installed SDK do not know it yet.
+    thinking: { type: name.startsWith("claude-sonnet-5-5") ? ("between_tools" as "adaptive") : ("adaptive" as const) },
     output_config: { effort: "low" as const, format: { type: "json_schema" as const, schema: DM_AI_DECISION_SCHEMA as Record<string, unknown> } },
     system: [
       { type: "text" as const, text: prompt.stable, cache_control },
@@ -1182,6 +1199,13 @@ export function dmAiRequest(model: string | null | undefined, prompt: DmAiPrompt
     messages: [{ role: "user" as const, content: prompt.user }],
   };
 }
+
+/**
+ * The same request with nothing to answer and one token to write: it only
+ * keeps the two cached parts ready. After an hour without use Claude reads
+ * them anew, and the lead who writes first then waited 10 seconds more.
+ */
+export const dmAiWarmRequest = (model: string | null | undefined, prompt: DmAiPrompt) => ({ ...dmAiRequest(model, { ...prompt, volatile: ".", user: "." }), max_tokens: 1 });
 
 export interface DmAiWritten {
   /** The decision JSON. Empty when the model refused or the answer was cut off: readDmAiDecision then hands off. */
@@ -1369,13 +1393,13 @@ function stablePrompt(i: DmAiPromptInput): string {
     "- When there is too little to tell (only an emoji or a reaction, a story mention with no words), keep the label the chat has, or pick business when it has none.",
     "",
     "FIELDS",
-    "- dates: each car your messages call open or out. slug: its slug from the Live fleet. days: every single day they want it as YYYY-MM-DD, from the list of coming days (2 days from tomorrow is tomorrow and the day after). open: true when all of those days are inside its open dates, false when one is not. Your messages say the same. Empty when they gave no dates.",
+    "- dates: the cars your messages call open or out, and no other car. One entry for all the cars with the same days and the same answer. slugs: their slugs from the Live fleet. from and to: the first and the last day they want it as YYYY-MM-DD, from the list of coming days (2 days from tomorrow is tomorrow to the day after). open: true when every day from the first to the last is inside the open dates of each of them, false when one is not. Your messages say the same. Empty when they gave no dates.",
     "- book: true when what they ask now is about starting, running or growing a business, investing to build one, or anything else the ebook teaches. False for renting a car, for putting money or a car into this business, and when they only ask for the ebook or its link.",
     "- bubbles: your messages, in order. Empty for ignore.",
     "- asked: true only when your last message asks them a question.",
     "- react: the emoji you tap on their newest message, as a person does: heart (a thanks, a kind word, only an emoji), thumbs_up (ok, got it, a plan that is set), laugh (they joke), fire (they are hyped), else none. Most messages get none. Never on a question, a price, a complaint or bad news. It never takes the place of an answer they need.",
     '- handoff: the code when the action is "handoff", else "none".',
-    "- facts: what this chat has told you so far, a few words each: car (the car or their daily budget), dates (the start and the number of days), area (pick up or the delivery area, never a street address), age, insurance (yes or no, never a policy). Only for an investor, in their own words: car (the one they want to put to work), profit (what they want a month), ready (when they want to start), journey (owns a car, wants to buy one, or new to this), credit (their range), down (what they can put down), heard (where they heard about the business). An empty string when unknown. Keep what is already known. No names, handles, phone numbers, emails, street addresses or document numbers in them.",
+    "- facts: what this chat has told you so far, a few words each: car (the car or their daily budget), dates (the start and the number of days), area (pick up or the delivery area, never a street address), age, insurance (yes or no, never a policy). Only for an investor, in their own words: car (the one they want to put to work), profit (what they want a month), ready (when they want to start), journey (owns a car, wants to buy one, or new to this), credit (their range), down (what they can put down), heard (where they heard about the business). Leave out the ones you do not know. Keep what is already known. No names, handles, phone numbers, emails, street addresses or document numbers in them.",
     `- stage: where they are now, one of ${DM_STAGES.map((k) => `${k} (${DM_STAGE_LABEL[k]})`).join(", ")}.`,
     "- note: what they asked, in a few plain words, for the team. No names, handles, numbers or addresses.",
     "- reason: why you chose this action, in a few words. No names, handles, numbers or addresses.",

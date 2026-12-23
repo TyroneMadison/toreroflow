@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import Anthropic from "@anthropic-ai/sdk";
@@ -104,7 +104,7 @@ const isUniqueViolation = (e: unknown) => e instanceof Prisma.PrismaClientKnownR
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** apiKey: the brand's own Claude key; without one the agency's ANTHROPIC_API_KEY. */
-export type AiWriter = (prompt: DmAiPrompt, apiKey?: string) => Promise<DmAiWritten>;
+export type AiWriter = (prompt: DmAiPrompt, apiKey?: string, warm?: boolean) => Promise<DmAiWritten>;
 
 /** The same Claude call as Try a test message (db dmAiWriter), on DM_AI_MODEL. */
 let writer: AiWriter = dmAiWriter(Anthropic, env);
@@ -651,6 +651,16 @@ const usageOf = (w: DmAiWritten) => ({
   costCents: dmAiCostCents({ input: w.inputTokens, cacheWrite: w.cacheWriteTokens, cacheRead: w.cacheReadTokens, output: w.outputTokens }),
 });
 
+const secs = (ms: number): string => `${(ms / 1000).toFixed(1)} s`;
+
+/** What Claude keeps ready: the cached part of a prompt, for the key it was read with (another Claude account does not have it). A hash, so no key stays in here. */
+const cachedPart = (p: DmAiPrompt, apiKey = ""): string => createHash("sha256").update(`${apiKey}\n${p.stable}\n${p.live}`).digest("hex");
+/** Each brand's last one, and when Claude read it. */
+const warmed = new Map<string, { part: string; at: number }>();
+/** Claude keeps it for an hour after its last use, and keepWarm looks every 10 minutes. */
+const WARM_MS = 45 * 60_000;
+const NOTHING: DmAiWritten = { text: "", model: "", inputTokens: 0, cacheWriteTokens: 0, cacheReadTokens: 0, outputTokens: 0, refused: true };
+
 const KEY_LOST = "The brand's saved Claude key could not be read. Save it again in AI Replies.";
 
 /** What a reply and a follow-up give core dmAiTurn alike: the brand, the chat, what is known, the stored knowledge and the writer. */
@@ -682,7 +692,14 @@ async function turnOf(t: ThreadRow, settings: DmAiSettings, lines: DmAiLine[], n
     bookAnswers: await prisma.dmAiDraft.count({ where: { threadId: t.id, status: "sent", reason: { startsWith: DM_AI_BOOK_WHY } } }),
     // The knowledge base comes in here (setAiKnowledge): website pages, files and corrections of this brand.
     knowledge: await knowledgeFor(t.dmAccount.clientId),
-    write: (prompt, apiKey) => (keyLost ? Promise.reject(new Error(KEY_LOST)) : writer(prompt, apiKey)),
+    write: async (prompt, apiKey) => {
+      if (keyLost) throw new Error(KEY_LOST);
+      const from = Date.now();
+      const w = await writer(prompt, apiKey);
+      warmed.set(clientId, { part: cachedPart(prompt, apiKey), at: Date.now() });
+      console.log(`[ai] written in ${secs(Date.now() - from)}: ${w.outputTokens} tokens, ${w.cacheWriteTokens} new to the cache`);
+      return w;
+    },
     // Once a day for the brand and the reason: every reply tries the first key again, and an alert a person read must
     // not come back with each of them. The reply is written by now, so an alert that cannot be saved never loses it.
     onBackup: async (kind) => {
@@ -1259,9 +1276,9 @@ export async function sendDueDrafts(now = new Date()): Promise<number> {
     try {
       for (const [k, text] of bubbles.entries()) {
         if (settings.typing) {
-          await igTyping(token, recipientId).catch(() => undefined);
-          // A reply that is late already does not wait for its dots.
-          await pause(k || follow ? typingMs(text) : Math.min(typingMs(text), Math.max(0, (d.sendAt?.getTime() ?? 0) - clock().getTime())));
+          // A reply that is late already shows no dots: asking Instagram for them takes half a second too.
+          const dots = k || follow ? typingMs(text) : Math.min(typingMs(text), (d.sendAt?.getTime() ?? 0) - clock().getTime());
+          if (dots > 0) await Promise.all([igTyping(token, recipientId).catch(() => undefined), pause(dots)]);
         } else if (k) await pause(800);
         // They wrote once more during the dots: one answer to both, not two in a row.
         if (!k && !holding && (await newestIn(t.id))?.externalId !== newest?.externalId) {
@@ -1297,6 +1314,9 @@ export async function sendDueDrafts(now = new Date()): Promise<number> {
     const sentAt = clock();
     await finish({ status: "sent", sentHow: "auto", sentAt, messageExternalId: mids[0] ?? null, reason: keptWhy(d) });
     sent++;
+    // How long they waited, in the log: no names, no words.
+    const asked = follow ? null : (await prisma.dmMessage.findUnique({ where: { threadId_externalId: { threadId: t.id, externalId: base } }, select: { sentAt: true } }))?.sentAt;
+    if (asked) console.log(`[ai] ${d.kind} out ${secs(sentAt.getTime() - asked.getTime())} after their message (picked up at ${secs(d.createdAt.getTime() - asked.getTime())})`);
     // What it arms comes after the send is on its row: a failure here never turns a sent message into a failed one.
     await armFollow(t, d, sentAt);
   };
@@ -1478,6 +1498,47 @@ export async function draftQuietThreads(now = new Date(), withTiktok = true): Pr
     }
   };
   await Promise.all(Array.from({ length: WRITE_AT_ONCE }, next));
+  return n;
+}
+
+/**
+ * Keeps the long part of the prompt ready at Claude for every brand that
+ * answers on its own, so the first lead after a quiet hour waits no longer
+ * than the next one. It goes out when that part was not used for 45 minutes or
+ * is not the same any more (a car was booked, a new day, another Claude key, a
+ * new version of the worker). The prompt is the one of a real turn, built on the brand's newest
+ * chat with none of it in the request. Nothing is written or sent.
+ */
+// ponytail: what it costs (a fifth of a cent when nothing changed, up to 8 cents when all of it did) is on no row, so the month's total does not count it.
+export async function keepWarm(now = new Date()): Promise<number> {
+  const accounts = await prisma.dmAccount.findMany({
+    where: { platform: "instagram", transport: "native", status: "active", aiSettings: { is: { enabled: true, mode: "autopilot" } } },
+    select: { clientId: true, threads: { orderBy: { lastMessageAt: "desc" }, take: 1, select: { id: true } } },
+  });
+  let n = 0;
+  for (const [clientId, id] of new Map(accounts.flatMap((a) => a.threads.map((x) => [a.clientId, x.id] as const)))) {
+    try {
+      const t = await loadThread(id);
+      if (!t || (await killedAt(t.dmAccount.client.agencyId))) continue;
+      const lines: DmAiLine[] = [{ direction: "in", text: "hi" }];
+      const { keyLost, input } = await turnOf(t, dmAiSettingsOf(t.dmAccount.aiSettings as unknown as Record<string, unknown> | null), lines, now);
+      if (keyLost) continue;
+      const write = async (prompt: DmAiPrompt, apiKey?: string): Promise<DmAiWritten> => {
+        const part = cachedPart(prompt, apiKey);
+        const last = warmed.get(clientId);
+        if (last?.part === part && Date.now() - last.at < WARM_MS) return NOTHING;
+        const w = await writer(prompt, apiKey, true);
+        warmed.set(clientId, { part, at: Date.now() });
+        console.log(`[ai] kept ready: ${w.cacheReadTokens} tokens were, ${w.cacheWriteTokens} are new`);
+        n++;
+        return NOTHING;
+      };
+      await dmAiTurn({ ...input, label: null, facts: {}, onBackup: undefined, write, text: "hi", rules: false, event: "message", needsDisclosure: () => false });
+    } catch (e) {
+      // A key that is refused or out of credit is told by the reply that needs it.
+      console.error("[ai] keep ready", clientId, msg(e));
+    }
+  }
   return n;
 }
 

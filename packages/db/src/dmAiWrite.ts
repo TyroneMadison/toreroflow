@@ -1,5 +1,5 @@
 import type { DmAiBrand, PrismaClient } from "@prisma/client";
-import { dmAiRequest, readDmAiResponse, type DmAiPrompt, type DmAiWritten } from "@toreroflow/core";
+import { dmAiRequest, dmAiWarmRequest, readDmAiResponse, type DmAiPrompt, type DmAiWritten } from "@toreroflow/core";
 
 /** The brand's backup Claude key, an AppSetting: value { enc }, encrypted like DmAiBrand.anthropicKeyEnc. */
 export const backupKeyName = (clientId: string): string => `dm_ai_backup_key:${clientId}`;
@@ -26,11 +26,11 @@ type ClaudeClient = new (o: { apiKey: string; timeout: number; maxRetries: numbe
  */
 export const dmAiWriter =
   (Client: ClaudeClient, env: { ANTHROPIC_API_KEY: string; DM_AI_MODEL: string }) =>
-  async (prompt: DmAiPrompt, apiKey?: string): Promise<DmAiWritten> => {
+  async (prompt: DmAiPrompt, apiKey?: string, warm = false): Promise<DmAiWritten> => {
     const key = apiKey || env.ANTHROPIC_API_KEY;
     // Read like a refused key (core dmAiErrorKind), so the brand's backup key takes over from a server that has none.
     if (!key) throw Object.assign(new Error("ANTHROPIC_API_KEY is not set, so the AI cannot write replies."), { status: 401 });
     // One stuck call must not hold every send behind it: the SDK's own defaults are 10 minutes and 2 retries.
     const client = new Client({ apiKey: key, timeout: 20_000, maxRetries: 1 });
-    return readDmAiResponse(await client.messages.create(dmAiRequest(env.DM_AI_MODEL, prompt)));
+    return readDmAiResponse(await client.messages.create((warm ? dmAiWarmRequest : dmAiRequest)(env.DM_AI_MODEL, prompt)));
   };

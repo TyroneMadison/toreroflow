@@ -968,7 +968,7 @@ export async function dmAiTurn<W extends { text: string; refused: boolean }>(i: 
   // What the AI read about a car's days must be what the website shows, open or out. The model reads the dates and can still get one wrong.
   // ponytail: this holds the days the model lists. A car it calls open in words with an empty list is not seen here: read the words too if one ever gets out.
   const openOn = new Map(sources.flatMap((r) => (r.ok && r.kind === "fleet" && Array.isArray(obj(r.data).cars) ? (obj(r.data).cars as unknown[]).map(obj) : [])).map((c) => [String(c.slug), new Set(Array.isArray(c.openDates) ? c.openDates : [])]));
-  if (decision.action === "reply" && decision.dates?.some((x) => openOn.has(x.slug) && x.days.length > 0 && x.open !== x.days.every((d) => openOn.get(x.slug)!.has(d)))) stop("The reply read a car's open dates differently from the website");
+  if (decision.action === "reply" && decision.dates?.some((x) => openOn.has(x.slug) && x.days.length > 0 && (x.days.includes("") || x.open !== x.days.every((d) => openOn.get(x.slug)!.has(d))))) stop("The reply read a car's open dates differently from the website");
   // A promo code goes out only when they asked about deals, or when we gave it to them before: its message is dropped.
   const codes = promoCodes(sources).filter((c) => !i.lines.some((l) => l.direction === "out" && l.text?.includes(c)));
   const said = decision.bubbles;
