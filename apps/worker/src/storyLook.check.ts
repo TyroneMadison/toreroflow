@@ -23,7 +23,7 @@ const { clearDmKnowledgeCache } = await import("@toreroflow/core");
 const { probe } = await import("@toreroflow/media");
 const { env } = await import("./env");
 const { setHostLookup } = await import("./publicHost");
-const { knownStories, lookAtStories, setStoryClaude, storyReplyOf } = await import("./storyLook");
+const { knownStories, lookAhead, lookAtStories, setStoryClaude, storyReplyOf } = await import("./storyLook");
 setHostLookup(async () => [{ address: "93.184.216.34", family: 4 }]);
 
 type Row = Record<string, any>;
@@ -279,7 +279,29 @@ for (const [answer, want] of [
   assert.deepEqual(is, want);
 }
 
-// ---- 8. the parts of a message, and the log ----
+// ---- 8. ahead of any reply: once per story, two at a time, and the reply finds it ----
+reset();
+for (const i of [1, 2, 3]) cdn.set(`${LINK}${i}`, file(SMALL_PHOTO, "image/jpeg"));
+const ig = { dmAccountId: "ig", dmAccount: account() } as unknown as Parameters<typeof lookAhead>[0];
+const up = [1, 2, 3].map((i) => ({ id: `up${i}`, url: `${LINK}${i}` }));
+const upNow = [{ id: "nofile", url: null }, ...up];
+assert.equal(await lookAhead(ig, upNow, NOW), true);
+assert.deepEqual([asked.length, Object.keys(await kept()).sort()], [2, ["up1", "up2"]]);
+assert.equal(await lookAhead(ig, upNow, NOW), true);
+assert.equal(await lookAhead(ig, upNow, NOW), false, "all are known, and one with no file is no work");
+messages = [reply("t1", "how much", up[2]!)];
+assert.equal(await lookAtStories(thread("t1"), NOW), false, "the reply does not look again");
+assert.equal(asked.length, 3);
+// One that cannot be read is paid for 3 times at most, and the reply still tries.
+says = "not json";
+for (let i = 0; i < 5; i++) assert.equal(await lookAhead(ig, [{ id: "bad", url: `${LINK}1` }], NOW), false);
+assert.equal(asked.length, 6);
+says = CAR;
+messages = [reply("t1", "how much", { id: "bad", url: `${LINK}1` })];
+assert.equal(await lookAtStories(thread("t1"), NOW), true);
+assert.equal(await lookAhead({ ...ig, dmAccount: account({ transport: "zernio" }) } as never, [{ id: "z", url: `${LINK}1` }], NOW), false);
+
+// ---- 9. the parts of a message, and the log ----
 assert.deepEqual(storyReplyOf([{ type: "image", url: "x", id: "1" }, { type: "story_reply", url: "u", id: "2" }]), { id: "2", url: "u" });
 for (const none of [null, "x", {}, [], [null], [{ type: "story_mention", url: "u", id: "3" }]] as never[]) assert.equal(storyReplyOf(none), null);
 assert.ok(logged.some((l) => l.includes("could not read (link)")), "a failure is logged");

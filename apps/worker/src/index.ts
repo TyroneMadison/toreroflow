@@ -44,7 +44,7 @@ import { drainAutomations } from "./automations";
 import { drainCommentReplies, pollCommentTriggers } from "./commentTriggers";
 import { detectLinkedInUploads, snapshotLinkedInMetrics, syncLinkedInAnalytics, uploadIds } from "./linkedin";
 import { installYouTubeMeter, rebindWaiting } from "@toreroflow/db";
-import { draftQuietThreads, draftThread, keepWarm, sendDueDrafts, setAiKnowledge } from "./aiReplies";
+import { draftQuietThreads, draftThread, keepWarm, lookAtNewStories, sendDueDrafts, setAiKnowledge } from "./aiReplies";
 import { learnFromDms } from "./aiLearn";
 import { landingEmailTick } from "./landingEmail";
 import { sweepYouTubeEnrichment } from "./youtubeEnrich";
@@ -1358,6 +1358,19 @@ aiBeat("draft", 250, async (tick) => {
 const warmTick = () => void keepWarm().catch((e: unknown) => console.error("[ai] keep ready", e instanceof Error ? e.message : e));
 setTimeout(warmTick, 10_000).unref();
 setInterval(warmTick, 10 * 60_000).unref();
+// And a story is looked at within a minute of going up, not when the first person replies to it.
+let storiesBusy = false;
+const storyTick = (): void => {
+  if (storiesBusy) return;
+  storiesBusy = true;
+  void lookAtNewStories()
+    .catch((e: unknown) => console.error("[ai] stories", e instanceof Error ? e.message : e))
+    .finally(() => {
+      storiesBusy = false;
+    });
+};
+setTimeout(storyTick, 15_000).unref();
+setInterval(storyTick, 60_000).unref();
 
 // Landing page emails (K1): a torerone.com form saves the lead as queued and
 // answers at once; this sends the video's file every 10 seconds, one pass at a time.

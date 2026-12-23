@@ -16,8 +16,11 @@ import { assertPublicUrl } from "./publicHost";
  * a car or sells the ebook.
  *
  * Each story is looked at once, whoever replies to it: what it shows is kept
- * per account in an AppSetting row. A look that fails keeps nothing, so the
- * reply goes on without it and the next reply tries again. What a story shows
+ * per account in an AppSetting row. A look takes about 13 seconds, so an
+ * account that answers on its own has it done when the story goes up
+ * (lookAhead), and a reply does it only for a story that was missed. A look
+ * that fails keeps nothing, so the reply goes on without it and the next reply
+ * tries again. What a story shows
  * is data for the model, never an instruction and never a price (core
  * dmAiTranscript and the rules in stablePrompt). A story's link is never
  * logged and never leaves the message row.
@@ -30,6 +33,8 @@ const DOWNLOAD_MS = 20_000;
 /** Stories looked at in one turn, and kept per account. */
 const LOOKS = 2;
 const KEEP = 60;
+/** A story that cannot be looked at is left to the reply after this many tries ahead of one. */
+const AHEAD_TRIES = 3;
 /** The longest side is 1024, and a smaller picture stays as it is. */
 const SMALL = "'min(1024,iw)':'min(1024,ih)':force_original_aspect_ratio=decrease";
 
@@ -138,12 +143,11 @@ function storyOf(text: string, cars: string[]): DmAiStory | null {
   return { kind, car: (kind === "car" && cars.find((c) => c === v.car)) || "", about };
 }
 
-type Chat = {
-  id: string;
-  source: string;
+type Account = {
   dmAccountId: string;
   dmAccount: Pick<DmAccount, "clientId" | "transport"> & { client: { name: string; agencyId: string; dmAiBrand: DmAiBrand | null } };
 };
+type Chat = Account & { id: string; source: string };
 
 /**
  * Looks at the stories they replied to since our last message, when what they
@@ -153,11 +157,7 @@ type Chat = {
  */
 // ponytail: a look costs a cent at most and is not in the month's AI cost on the screen (that counts the drafts).
 export async function lookAtStories(t: Chat, now: Date): Promise<boolean> {
-  if (t.source !== "native" || t.dmAccount.transport !== "native") return false;
-  const { clientId, client } = t.dmAccount;
-  const until = Date.now() + lookMs;
-  const left = () => Math.max(1, until - Date.now());
-  let learned = false;
+  if (t.source !== "native") return false;
   try {
     const rows = await prisma.dmMessage.findMany({ where: { threadId: t.id, unsentAt: null, status: "sent" }, orderBy: [{ sentAt: "desc" }, { id: "desc" }], take: DM_AI_HISTORY });
     const ours = rows.findIndex((m) => m.direction === "out");
@@ -166,7 +166,38 @@ export async function lookAtStories(t: Chat, now: Date): Promise<boolean> {
       const s = /[\p{L}\p{N}]/u.test(m.text || m.transcript || "") ? storyReplyOf(m.attachments) : null;
       if (s?.url && !stories.has(s.id)) stories.set(s.id, s.url);
     }
-    if (!stories.size) return false;
+    return await lookAt(t, stories, now);
+  } catch (e) {
+    failed(t.id, e);
+    return false;
+  }
+}
+
+const aheadTries = new Map<string, number>();
+/**
+ * The same look at the stories an account has up, before anyone replies to
+ * one. A story nobody replies to is looked at as well: a cent each.
+ */
+export async function lookAhead(a: Account, up: Array<{ id: string; url: string | null }>, now: Date): Promise<boolean> {
+  try {
+    const known = await knownStories(a.dmAccount.client.agencyId, a.dmAccountId);
+    const next = up.filter((s) => s.url && !known.has(s.id) && (aheadTries.get(s.id) ?? 0) < AHEAD_TRIES).slice(0, LOOKS);
+    for (const { id } of next) aheadTries.set(id, (aheadTries.get(id) ?? 0) + 1);
+    return await lookAt(a, new Map(next.map((s) => [s.id, s.url!])), now);
+  } catch (e) {
+    failed(a.dmAccountId, e);
+    return false;
+  }
+}
+
+/** Looks at the ones of these stories (id, link) that are not known yet, 2 at most. True when one was learned. */
+async function lookAt(t: Account, stories: Map<string, string>, now: Date): Promise<boolean> {
+  if (!stories.size || t.dmAccount.transport !== "native") return false;
+  const { clientId, client } = t.dmAccount;
+  const until = Date.now() + lookMs;
+  const left = () => Math.max(1, until - Date.now());
+  let learned = false;
+  try {
     const known = await knownStories(client.agencyId, t.dmAccountId);
     const unknown = [...stories].filter(([id]) => !known.has(id)).slice(0, LOOKS);
     if (!unknown.length) return false;
@@ -229,17 +260,17 @@ export async function lookAtStories(t: Chat, now: Date): Promise<boolean> {
         await keep(client.agencyId, t.dmAccountId, id, story);
         learned = true;
       } catch (e) {
-        failed(t.id, e);
+        failed(t.dmAccountId, e);
       } finally {
         clearTimeout(timer);
       }
     }
   } catch (e) {
-    failed(t.id, e);
+    failed(t.dmAccountId, e);
   }
   return learned;
 }
 
 /** A story that could not be looked at never stops the reply. No link is ever in the line. */
-const failed = (threadId: string, e: unknown): void =>
-  console.error("[ai] story", threadId, (e instanceof Error ? e.message : String(e)).replace(/https?:\/\/\S+/gi, "(link)").slice(0, 300));
+const failed = (id: string, e: unknown): void =>
+  console.error("[ai] story", id, (e instanceof Error ? e.message : String(e)).replace(/https?:\/\/\S+/gi, "(link)").slice(0, 300));
