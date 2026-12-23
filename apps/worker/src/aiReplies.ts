@@ -47,7 +47,7 @@ import {
   type DmStage,
 } from "@toreroflow/core";
 import { igLastMessage, igMessage, igProfile, igReact, igSend, igTyping, InstagramError, partsFromApi, previewOf, pullMedia, ZernioError, ZernioProvider } from "@toreroflow/publishers";
-import { ingest, markRevoked, sentByAi, WROTE_AGAIN } from "./dm";
+import { ingest, markRevoked, otherBot, sentByAi, WROTE_AGAIN } from "./dm";
 import { env } from "./env";
 import { assertPublicUrl } from "./publicHost";
 import { knownStories, lookAtStories, storyReplyOf } from "./storyLook";
@@ -306,15 +306,18 @@ async function chatOf(
       take: DM_AI_HISTORY,
     });
     rows.reverse();
+    // An old keyword bot's lines are nobody's answer: what it said right after their newest message is left out, so that message still gets one.
+    const bot = otherBot(rows).map((b, n) => b && !ours.has(rows[n]!.text ?? ""));
+    while (bot.at(-1)) (bot.pop(), rows.pop());
     const last = [...rows].reverse().find((m) => m.direction === "in");
     const stories = rows.some((m) => storyReplyOf(m.attachments)) ? await knownStories(t.dmAccount.client.agencyId, t.dmAccountId) : null;
     return {
       // A voice note is read as its words, once they are stored, and a story reply with what the story shows.
-      lines: rows.map((m) => ({
+      lines: rows.map((m, n) => ({
         direction: m.direction === "out" ? "out" : "in",
         text: m.text || m.transcript,
         kinds: kindsOf(m.attachments),
-        owner: m.direction === "out" && !ours.has(m.text ?? ""),
+        owner: m.direction === "out" && !ours.has(m.text ?? "") && !bot[n],
         voice: !m.text && !!m.transcript,
         story: m.direction === "in" ? stories?.get(storyReplyOf(m.attachments)?.id ?? "") : undefined,
       })),
@@ -669,8 +672,8 @@ async function turnOf(t: ThreadRow, settings: DmAiSettings, lines: DmAiLine[], n
   return { keyLost, known, input };
 }
 
-/** So many replies written in one chat in 24 hours is a loop (two bots, a prank): a person takes over, and no more is spent (C27). */
-const TURNS_A_DAY = 12;
+/** So many replies written in one chat in 24 hours is a loop (two bots, a prank): a person takes over, and no more is spent (C27). An investor is asked seven questions, so that chat gets more. */
+const turnsADay = (t: ThreadRow): number => (t.aiLabel === "investor" ? 20 : 12);
 
 /**
  * A turn Claude was too busy for, or that a restart cut off, does not burn
@@ -801,8 +804,8 @@ export async function draftThread(threadId: string, origin: "auto" | "request", 
   // C27: a chat that had 12 replies written in a day is not written for again. An opt-out is still read: it costs no call.
   if (origin === "auto" && !optOut) {
     const written = await prisma.dmAiDraft.count({ where: { threadId: t.id, model: { not: null }, createdAt: { gt: new Date(now.getTime() - DAY) } } });
-    if (written >= TURNS_A_DAY) {
-      const why = `${TURNS_A_DAY} replies were written in this chat in 24 hours`;
+    if (written >= turnsADay(t)) {
+      const why = `${turnsADay(t)} replies were written in this chat in 24 hours`;
       await handOff(t, "other", why, now);
       return finish({ status: "handoff", kind: "handoff", reason: why });
     }
@@ -902,6 +905,9 @@ export async function draftThread(threadId: string, origin: "auto" | "request", 
   const code = d.handoff === "none" ? "other" : d.handoff;
   if (handed && (await textsOwner(t, code, now, turn.urgent))) await alertOwner(t, code, labeled ? label : t.aiLabel, now, true, native && autopilot && d.bubbles.some((b) => PHONE_RE.test(b)));
 
+  // Speed to lead: the owner hears of an investor the moment the AI sees one, once, not only when the chat is handed over.
+  else if (origin === "auto" && d.action === "reply" && labeled && label === "investor" && t.aiLabel !== "investor" && !t.aiAlertAt) await alertOwner(t, "investor", label, now);
+
   if (origin === "auto" && d.react && d.action !== "handoff" && !(await likedToday(t.id, now))) await queueLike(t, chat.lastIn, d.react, settings);
 
   // A thanks line and the holding line of a handoff are for native Instagram chats only. Everywhere else
@@ -945,8 +951,9 @@ const STUCK_MS = 2 * 60_000;
 /** About as long as a person takes to type it, at most 4 seconds a bubble. */
 const typingMs = (text: string) => Math.min(4000, 600 + text.length * 35);
 
-/** Their silence outlasted the follow-ups: the chat is labeled "Went quiet", unless a person set its label. */
+/** Their silence outlasted the follow-ups: the chat is labeled "Went quiet", unless a person set its label. An investor stays one: the investor steps go by the label when they come back. */
 async function wentQuiet(t: ThreadRow): Promise<void> {
+  if (t.aiLabel === "investor") return;
   // The lock is in the where: a label a person set since the chat was loaded stays.
   const set = await prisma.dmThread.updateMany({ where: { id: t.id, aiLabelLocked: false }, data: { aiLabel: "quiet" } });
   if (set.count) await publishDmEvent({ clientId: t.dmAccount.clientId, threadId: t.id, kind: "thread" });

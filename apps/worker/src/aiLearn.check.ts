@@ -40,6 +40,8 @@ const messages = [
   ...["t3", "t4", "t5"].flatMap((t) => [m(t, "in", "yo", 70), m(t, "out", "whats good", 69)]),
   // Only the AI and an automation answered here.
   m("t6", "in", "is it open friday", 60), m("t6", "out", "yea its open friday", 59), m("t6", "in", "BOOK", 50), m("t6", "out", "here is the link", 49),
+  // An old keyword bot answered 3 seconds after them.
+  m("t6", "in", "Invest", 45), m("t6", "out", "Hey, wussup! What are you looking to do?", 45 - 3 / 60),
   // Still going on: read in the next pass.
   m("t7", "in", "can I smoke in it", 20), m("t7", "out", "nah no smoking", 10),
 ];

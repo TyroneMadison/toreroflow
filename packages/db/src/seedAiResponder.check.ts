@@ -25,8 +25,8 @@ const style = read("style.md");
 /** The public line of dudrents.com (business.phone in its lib/config.ts). */
 const BUSINESS_PHONE = "(561) 517-3771";
 const HANDLES = ["@dud.rents_", "@dudthecarguy"];
-/** The two study rows are pinned together inside 24 000 characters (core pinKnowledge), their two titles included. */
-const MAX_CHARS = 23_960;
+/** The two study rows are pinned together inside 28 000 characters (core pinKnowledge), their two titles included. */
+const MAX_CHARS = 27_960;
 
 const BANNED: [RegExp, string][] = [
   [/[\u2014\u2013]/, "an em or en dash"],
@@ -141,12 +141,14 @@ assert.equal(row("style.md").extractedText, style);
 assert.deepEqual(main.brands, [{ clientId: "dud", disclose: false, anthropicKeyEnc: "enc", updatedById: "u1" }], "the assistant line is off after the first run");
 assert.equal(main.log[0], "brand dud", "the line goes off before any row is made, so a run that stops halfway cannot leave rows behind with the line still on");
 
-// Decision Q5, the two links: saved on both Instagram accounts, in the shape the How it answers sheet saves and core reads.
-assert.deepEqual(SEED_LINKS.map((l) => l.url), ["https://dudrents.com/invest", "https://stan.store/dudthecarguy"], "the investor page and the ebook page");
+// Decision Q5, the links, the 1 on 1 first: saved on both Instagram accounts, in the shape the How it answers sheet saves and core reads.
+assert.deepEqual(SEED_LINKS.map((l) => l.url), ["https://dudrents.com/book/book-a-1-on-1", "https://dudrents.com/invest", "https://stan.store/dudthecarguy"], "the 1 on 1, the investor page and the ebook page");
+assert.match(SEED_LINKS[0].label, /\bcall\b/i, "core knows the link to book a call by that word");
+for (const l of SEED_LINKS) assert.ok(answers.includes(l.url.replace("https://", "")), `answers.md sends ${l.label}`);
 assert.deepEqual(dmAiSettingsPatchSchema.parse({ links: SEED_LINKS }).links, SEED_LINKS, "the links pass the schema of the settings route");
 for (const id of ["a-rents", "a-guy"]) {
-  assert.deepEqual(settingsOf(id).links, SEED_LINKS, `${id} has the two links`);
-  assert.deepEqual(dmAiSettingsOf(settingsOf(id)).links.map((l) => dmAiLinkKey(l.url)), ["dudrents.com/invest", "stan.store/dudthecarguy"], "core reads both back as links a reply may keep");
+  assert.deepEqual(settingsOf(id).links, SEED_LINKS, `${id} has the links`);
+  assert.deepEqual(dmAiSettingsOf(settingsOf(id)).links.map((l) => dmAiLinkKey(l.url)), ["dudrents.com/book/book-a-1-on-1", "dudrents.com/invest", "stan.store/dudthecarguy"], "core reads them back as links a reply may keep");
   assert.equal(dmAiSettingsOf(settingsOf(id)).enabled, false, "it turns nothing on");
   assert.equal(dmAiSettingsOf(settingsOf(id)).mode, "drafts", "and never sets autopilot");
 }
@@ -169,6 +171,14 @@ const newer = (file: string) => (file === "answers.md" ? `${answers}\n- One more
 assert.deepEqual((await seedAiResponder(main.db, "dud", newer)).files, { "answers.md": "updated", "style.md": "same" });
 assert.ok(row("answers.md").extractedText.endsWith("- One more answer."));
 assert.deepEqual(main.log, ["file seed:dud-rents/answers.md"]);
+
+// An account from before the 1 on 1 holds the first two: it gets the third in front, once, and keeps what a person added.
+const mine = { label: "Fleet", url: "https://dudrents.com/fleet" };
+settingsOf("a-guy").links = [...SEED_LINKS.slice(1), mine];
+assert.deepEqual((await seedAiResponder(main.db, "dud", newer)).links, { "dud.rents_": "kept", dudthecarguy: "added" });
+assert.deepEqual(settingsOf("a-guy").links, [...SEED_LINKS, mine]);
+assert.equal((await seedAiResponder(main.db, "dud", newer)).links.dudthecarguy, "kept");
+settingsOf("a-guy").links = SEED_LINKS.map((l) => ({ ...l }));
 
 // What a person changed stays, whatever the files say now: the text of a study row, the assistant line turned
 // back on, and an account's own links.

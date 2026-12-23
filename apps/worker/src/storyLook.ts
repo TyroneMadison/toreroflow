@@ -213,14 +213,16 @@ export async function lookAtStories(t: Chat, now: Date): Promise<boolean> {
         await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
       }
     };
+    // The timer says when the time is over: it can end a millisecond before the clock does.
+    let over = false;
     for (const [id, url] of unknown) {
-      if (Date.now() >= until) break;
+      if (over || Date.now() >= until) break;
       let timer: NodeJS.Timeout | undefined;
       try {
         const job = lookOne(url);
         void job.catch(() => null);
         const late = new Promise<null>((done) => {
-          timer = setTimeout(() => done(null), left());
+          timer = setTimeout(() => ((over = true), done(null)), left());
         });
         const story = await Promise.race([job, late]);
         if (!story) continue;

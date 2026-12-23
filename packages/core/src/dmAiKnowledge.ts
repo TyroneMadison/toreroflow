@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { DmStage } from "./dm";
 import {
   DM_AI_FACTS,
+  dmAiLinkKey,
   DM_AI_TOPIC_INFO,
   DM_AI_UNREADABLE,
   dmAiDeniesBot,
@@ -488,18 +489,42 @@ export const DM_AI_BOOK_FREE = 3;
 export const DM_AI_BOOK_WHY = "Answered from the ebook";
 /** What the ebook teaches, in English and Spanish: only then does its text reach the prompt. */
 const BOOK_TOPIC =
-  /\be-?books?\b|\b(?:llc|invest\w*|passive income|entrepreneur\w*|mentor\w*|coaching|inver(?:tir|si[o\u00F3]n|siones)|emprend\w*)\b|\b(?:start\w*|build\w*|grow\w*|scal(?:e|ing)|run(?:ning)?|begin\w*|get(?:ting)? into|open(?:ing)?|empezar|empiezo|comenzar|iniciar|abrir)\b[^.?!\n]{0,40}\b(?:business(?:es)?|company|fleets?|renting out|negocios?|empresas?|flota|rentar (?:carros|autos|coches))\b/i;
+  /\be-?books?\b|\b(?:llc|invest\w*|passive income|entrepreneur\w*|mentor\w*|coaching|inver(?:tir|si[o\u00F3]n|siones)|emprend\w*)\b|\b(?:start\w*|build\w*|grow\w*|scal(?:e|ing)|run(?:ning)?|begin\w*|get(?:ting)? into|open(?:ing)?|empezar|empiezo|comenzar|iniciar|abrir)\b[^.?!\n]{0,40}\b(?:business(?:es)?|company|fleets?|renting out|negocios?|empresas?|flota|rentar (?:carros|autos|coches))\b|\b(?:buy|purchase|financ\w*) (?:\w+ ){0,6}rent(?:ing)? (?:it |them )?out\b/i;
 /** The same, said in words someone who rents uses too: only when the message is not about renting a car. */
 const BOOK_MAYBE =
   /\b(?:business(?:es)?(?! (?:trip|hours?|days?|meeting|card))|course|turo|negocios?)\b|\b(?:start\w*|build\w*|grow\w*|begin\w*|get(?:ting)? into|empezar|comenzar)\b[^.?!\n]{0,40}\b(?:rentals?|renting|renta)\b/i;
+/** How the owner runs it, asked by someone who wants to do the same: his renters and clients, renting cars out, the first car, getting started. */
+const BOOK_HOW =
+  /\b(?:a renter|renters|(?:find|get\w*|attract\w*|vet\w*|screen\w*) (?:\w+ ){0,3}(?:renters?|clients?|customers?)|(?:first|next) (?:car|client|customer|renter)|rent(?:ing)? out (?:my|your|our|his|a|cars?)|rent(?:ing)? (?:my|your) (?:own )?cars? out|rent to (?:people|them|someone|others))\b|\b(?:how|where|tips?|advice|want to|wanna|help)\b[^.?!\n]{0,60}\b(?:get|got|getting) (?:started|into (?:this|it|the (?:game|industry|exotic\w*)))\b|\b(?:did|do|should|can) (?:you|u|i|ya'?ll) (?:first )?(?:start|scale|grow|expand)\b|\b(?:need|takes?|cost) to (?:get )?start(?:ed)?\b|\b(?:teach me|tips|advice|motivat\w*|mindset|background checks?|track (?:your|ur|the) cars|(?:your|ur) (?:renters?|clients?|customers?))\b|\bhow many cars (?:did|do) (?:you|u) (?:start|own|have now)\b|\bneed (?:a|an) (?:car )?(?:lot|office|warehouse|dealer\w*)\b/i;
 /** Words of someone who rents: a car, its price or deposit, and when. */
 const RENT_ASK =
   /\b(?:deposits?|availab\w*|weekends?|tonight|today|tomorrow|(?:mon|tues|wednes|thurs|fri|satur|sun)day|(?:a|per) day|how much (?:is|are|for|to)|cheaper|hours|golf|(?:what|which|any) (?:cars?|other cars?)|cars? (?:do|you|yall|y'all)|is (?:the|it) \S+ (?:open|free|available)|rent (?:a|an|the|it|one|your|from)|i rent|pick(?:ing)? ?up|deliver\w*|hoy|ma\u00F1ana|fin de semana|disponib\w*|dep[o\u00F3]sito|rentar|alquilar|cu[a\u00E1]nto|viaje)\b/i;
 /** Whether a message asks what the ebook teaches. In a chat that is already about the ebook a message with no topic of its own counts too. */
 // ponytail: words, and they only decide whether the book's text is in the prompt. The limit goes by what the model says the question is.
-const asksBook = (text: string, label: DmAiLabel | null | undefined): boolean => BOOK_TOPIC.test(text) || (!RENT_ASK.test(text) && (label === "ebook" || BOOK_MAYBE.test(text)));
+const asksBook = (text: string, label: DmAiLabel | null | undefined): boolean => BOOK_TOPIC.test(text) || (!RENT_ASK.test(text) && (label === "ebook" || BOOK_MAYBE.test(text) || BOOK_HOW.test(text)));
+/** What people call a thing, and the words a book about it uses: the pick goes by words, so it gets both. */
+const BOOK_WORDS: [RegExp, string][] = [
+  [/\b(?:customers?|clients?|bookings?|market(?:ing)?|advertis\w*|promot\w*)\b/i, "client clients customer content instagram google ads leads"],
+  [/\b(?:vet\w*|screen\w*|trust\w*|renters?|licen[sc]e|background|scam\w*)\b/i, "background check license insurance verification renter"],
+  [/\b(?:crash\w*|wreck\w*|accidents?|damag\w*|total(?:ed|led))\b/i, "damage accident deposit insurance claim condition"],
+  [/\b(?:financ\w*|loans?|credit|how much|money|capital|afford|save)\b/i, "financing credit down payment lender purchase"],
+  [/\b(?:(?:first|what|which) cars?|buy\w*)\b/i, "purchase carfax cargurus mileage market vehicle"],
+  [/\b(?:start\w*|begin\w*|get into|empez\w*|comenzar)\b/i, "llc foundation bank accounts insurance first"],
+  [/\b(?:track\w*|gps|stolen|steal\w*)\b/i, "tracker tracking airtag gps"],
+  [/\b(?:tolls?|tickets?|contracts?|agreements?|software)\b/i, "toll tolls agreement signed software"],
+  [/\b(?:scal(?:e|ing)|grow\w*|expand\w*|more cars|hire|hiring)\b/i, "expanding scaling team hire fleet systems"],
+  [/\b(?:lots?|office|warehouse|park(?:ing)?|store|storage)\b/i, "lot lots storage parking neighbor space"],
+  [/\b(?:motivat\w*|mindset|give up|quit|disciplin\w*)\b/i, "mindset discipline goal success"],
+  [/\b(?:invest\w*|partners?)\b/i, "investor investors pitch split agreement"],
+];
+/** A question with the book's own words next to it. */
+const bookQuery = (text: string): string => [text, ...BOOK_WORDS.filter(([re]) => re.test(text)).map(([, words]) => words)].join(" ");
+
 /** Someone who also asks about a car for a day: that answer is never replaced by the ebook line. */
 const RENT_WHEN = /\b(?:(?:this|next) weekend|tonight|tomorrow|(?:this |next |on )(?:mon|tues|wednes|thurs|fri|satur|sun)day|ma\u00F1ana|(?:este|el) fin de semana)\b/i;
+/** Someone who names investing, or a car of theirs for the fleet: a chat with no label yet. A renter who asks what is "in your fleet" is not one. */
+const INVESTS =
+  /\b(?:invest\w*|inver(?:tir|si[o\u00F3]n|siones))\b|\b(?:put|add|list|plac|bring)\w*\b[^.?!\n]{0,40}\b(?:on|in|to|into|with) (?:your|the|ur|y'?all'?s?) fleet\b|\bmanag\w* (?:mine\b|my (?!booking|reservation|rental|trip))|\byou (?:guys |all )?to manage\b/i;
 /** Someone who bought the ebook, or paid for something, and does not have it: a person's job. */
 const BUYER =
   /\b(?:bought|purchased|paid|payed|ordered|compr[e\u00E9]|pagu[e\u00E9])(?![\p{L}])[\s\S]{0,60}(?:\be-?book|\blibro|\blink|download|descarg)|(?:\be-?book|download|\blink|\blibro)[\s\S]{0,60}\b(?:never (?:came|got|worked|sent)|didn'?t (?:come|get|work|open)|not working|wont open|won'?t open|no me lleg|no lleg|no abre|refund|reembolso)/iu;
@@ -528,7 +553,7 @@ const fit = (texts: string[], max: number): string[] => {
 
 /**
  * The pinned text of the cached prompt: the team's corrections first (pass
- * them newest first, 12 000 characters), then the study documents (24 000
+ * them newest first, 12 000 characters), then the study documents (28 000
  * together). A correction is always in front of the model, so it wins. When
  * they do not all fit, the ones a person typed get the room before the
  * learned ones, which can go live on their own. The study documents are
@@ -544,7 +569,7 @@ export function pinKnowledge(docs: DmAiDoc[]): string {
     .map((d) => `[${d.title}]\n${d.text.trim()}`)
     .sort()
     .join("\n\n")
-    .slice(0, 24000);
+    .slice(0, 28000);
   return [corrections && `Corrections from the team, newest first. If one covers the question, answer that way:\n${corrections}`, study && `Study documents:\n${study}`].filter(Boolean).join("\n\n");
 }
 
@@ -568,6 +593,9 @@ function chunksOf(text: string, size = 1200): string[] {
   return cur ? [...out, cur] : out;
 }
 
+/** A table of contents: it names every topic of a book and answers none, so it would win every pick. */
+const isContents = (text: string): boolean => (text.match(/^\W*(?:chapter )?\d{1,2}\b[:.]?\s+\p{L}/gimu)?.length ?? 0) >= 4;
+
 /**
  * The stored chunks that best match a chat, best first, until the budget is
  * used. Each returned row is one chunk under its document's title. Website
@@ -578,7 +606,7 @@ function chunksOf(text: string, size = 1200): string[] {
 export function pickKnowledge(query: string, docs: DmAiDoc[], budget = 6000, book = false): DmAiDoc[] {
   const chunks = docs
     .filter((d) => (PICKED_KINDS.includes(d.kind) || (book && d.kind === "book")) && usable(d))
-    .flatMap((d) => chunksOf(d.text).map((text) => ({ kind: d.kind, title: d.title, text, words: new Set(wordsOf(text)) })));
+    .flatMap((d) => chunksOf(d.text).filter((text) => d.kind !== "book" || !isContents(text)).map((text) => ({ kind: d.kind, title: d.title, text, words: new Set(wordsOf(text)) })));
   // Rare words weigh more: the inverse document frequency of each query word, summed over the words a chunk holds.
   const asked = [...new Set(wordsOf(query))].filter((w) => !STOP.has(w));
   const idf = new Map(asked.map((w) => [w, Math.log(1 + chunks.length / (1 + chunks.filter((c) => c.words.has(w)).length))]));
@@ -663,14 +691,15 @@ const DOC_NUMBER_RE = /\b[A-Z]{0,2}\d[\d-]{6,}\d\b/gi;
  * A line the model wrote about the person, as it is stored: no email, phone
  * number, handle, street address, document number or display name in it. The
  * note, the reason and the facts are kept for the team, and the facts go back
- * into the chat's later prompts (C14).
+ * into the chat's later prompts (C14). money: a range of two round amounts
+ * ("5000-10000") is their answer, not a document number.
  */
 // ponytail: patterns, so a name the person typed inside a message can stay. The prompt rule on these fields is the other half.
-export function tidyStored(s: string, name: string | null): string {
+export function tidyStored(s: string, name: string | null, money = false): string {
   let t = String(scrubKnowledge(s))
     .replace(/@[\w.]+/g, "")
     .replace(STREET_RE, (m) => (/^\d+\s\p{Lu}/u.test(m) ? "[removed]" : m))
-    .replace(DOC_NUMBER_RE, (m) => (/^\d{4}-\d{2}-\d{2}$/.test(m) ? m : "[removed]"));
+    .replace(DOC_NUMBER_RE, (m) => (/^\d{4}-\d{2}-\d{2}$/.test(m) || (money && /^\d{2,5}0-\d{2,5}0$/.test(m)) ? m : "[removed]"));
   const who = name?.trim() ?? "";
   if (who.length >= 3) t = t.replace(new RegExp(`(?<![\\p{L}\\d])${who.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\d])`, "giu"), "");
   return t.replace(/\s+/g, " ").trim();
@@ -693,6 +722,9 @@ const FOLLOW_HINT: Record<Exclude<DmAiEvent, "message">, string> = {
   follow2:
     "follow-up 2 of 2, the last one. They have not answered for 10 more minutes. Write one short line that asks nothing and leaves it with them, worded differently from everything you already said.",
 };
+/** An investor who got the link to book a call and went quiet, or left one of its questions open: the next question, never the link again. */
+const FOLLOW_INVESTOR =
+  "follow-up 1 of 2. This investor has not answered for 10 minutes. Write one short message in the account's style, with no pressure: the first of the investor questions in the Knowledge that the chat and the known facts do not answer yet. Never one you already asked, in the same words or in others, and no link.";
 /** The handoffs the owner always gets a text about. The rest are the AI having no answer: he gets a few of those a day. */
 export const DM_AI_ALWAYS_TOLD = ["deal", "investor", "complaint", "wants_person"] as const;
 const alwaysTold = (c: string | null | undefined): boolean => !!c && (DM_AI_ALWAYS_TOLD as readonly string[]).includes(c);
@@ -776,8 +808,11 @@ export async function dmAiTurn<W extends { text: string; refused: boolean }>(i: 
   // One slow answer never hands a chat off: readSource already read it once more.
   const sources = (await fetchDmKnowledge(i.clientId, i.brand, { now: i.now, fetchImpl: i.fetchImpl })).results;
   const gap = knowledgeGap(text, sources);
+  // The link to book a call, when the account has one: an investor who wants to talk books it, so that is no handoff.
+  const callLink = i.settings.links.find((l) => /\bcall\b/i.test(l.label))?.url;
+  const books = !!callLink && (i.label === "investor" || INVESTS.test(text ?? ""));
   // With live sources, listed prices are answered from them: the price topic stays out, custom deals still hand off.
-  const ruleSettings = sources.length ? { ...i.settings, handoffTopics: i.settings.handoffTopics.filter((t) => t !== "price") } : i.settings;
+  const ruleSettings = { ...i.settings, handoffTopics: i.settings.handoffTopics.filter((t) => !(t === "price" && sources.length) && !(t === "person" && books)) };
   const rule = i.rules ? dmAiHandoffMatch(text, ruleSettings) : null;
   // Their messages since our last one. A photo, video or file is never read; a voice note counts only when the caller could not turn it into text.
   const fresh = i.lines.slice(i.lines.map((l) => l.direction).lastIndexOf("out") + 1);
@@ -801,8 +836,8 @@ export async function dmAiTurn<W extends { text: string; refused: boolean }>(i: 
   // A book the brand sells. Its text reaches the prompt only for what it teaches, and only while the chat has free answers left.
   const bookLeft = Math.max(0, DM_AI_BOOK_FREE - (i.bookAnswers ?? 0));
   const hasBook = !force && !follow && docs.some((d) => d.kind === "book" && usable(d));
-  const onBook = hasBook && asksBook([text, ...freshIn].join(" "), i.label);
-  const hint = force ? `${force.why}. A person takes over this chat: choose "handoff".` : i.event && i.event !== "message" ? FOLLOW_HINT[i.event] : onBook ? bookHint(bookLeft) : "";
+  const onBook = hasBook && i.label !== "investor" && asksBook([text, ...freshIn].join(" "), i.label);
+  const hint = force ? `${force.why}. A person takes over this chat: choose "handoff".` : i.event === "follow1" && books ? FOLLOW_INVESTOR : i.event && i.event !== "message" ? FOLLOW_HINT[i.event] : onBook ? bookHint(bookLeft) : "";
   const inbound = i.lines.filter((l) => l.direction === "in" && l.text).map((l) => l.text);
   const theirs = inbound.slice(-3);
   // The fleet, the promo codes, the tolls and the pages go into every prompt. Yachts, chauffeur, hotels and the
@@ -817,7 +852,7 @@ export async function dmAiTurn<W extends { text: string; refused: boolean }>(i: 
   const aged = /\b(?:1[6-9]|2[0-4])\b|\b(?:age|old)\b/i.test(theirs.join(" "));
   const picked = pickKnowledge([...theirs, ...Object.values(i.facts ?? {}), priced ? "discount days deposit miles delivery fee" : "", aged ? "age underage" : ""].join(" "), docs);
   // The book has its own room, so it never takes the place of a page or a file, and is searched with their words only.
-  if (onBook && bookLeft > 0) picked.push(...pickKnowledge(theirs.join(" "), docs.filter((d) => d.kind === "book"), 3000, true));
+  if (onBook && bookLeft > 0) picked.push(...pickKnowledge(bookQuery(theirs.join(" ")), docs.filter((d) => d.kind === "book"), 6000, true));
   const pinned = pinKnowledge(docs);
   const block = knowledgeBlock(shared);
   const topicBlock = knowledgeBlock(onTopic);
@@ -920,6 +955,8 @@ export async function dmAiTurn<W extends { text: string; refused: boolean }>(i: 
   // Whether the owner is always told: a deal, an investor, a complaint or someone who wants a person, by the model's own
   // read or by the code, also when another reason (a photo, a source that is down, a reply held back) names the handoff.
   const urgent = mustTell || [wrote.handoff, decision.handoff, force?.code].some(alwaysTold) || decision.label === "investor";
+  // A link to book a call waits for them as a question does: the follow-ups start from it too.
+  if (callLink && decision.action === "reply" && decision.stage !== "won" && decision.bubbles.some((b) => b.toLowerCase().includes(dmAiLinkKey(callLink)))) decision = { ...decision, asked: true };
   // Whatever the model was told, these never go out: the whole reply is held back and a person takes the chat.
   const stop = (why: string): void => {
     decision = { ...dmAiNoAnswer(why, decision.stage), label: decision.label, facts: decision.facts, note: decision.note };
@@ -956,7 +993,7 @@ export async function dmAiTurn<W extends { text: string; refused: boolean }>(i: 
     ...decision,
     note: tidyStored(decision.note, i.name),
     reason: tidyStored(decision.reason, i.name),
-    facts: Object.fromEntries(DM_AI_FACTS.map((f) => [f, tidyStored(decision.facts[f], null) || i.facts?.[f] || ""])) as DmAiFacts,
+    facts: Object.fromEntries(DM_AI_FACTS.map((f) => [f, tidyStored(decision.facts[f], null, f === "profit" || f === "down") || i.facts?.[f] || ""])) as DmAiFacts,
   };
   if (decision.action === "reply" && i.brand.disclose && (await i.needsDisclosure())) {
     decision = { ...decision, bubbles: [dmAiDisclosureText(i.brandName, i.brand.discloseText), ...decision.bubbles] };

@@ -1711,6 +1711,9 @@ function Composer({
 
 const STAGE_TONE: Record<DmStage, string> = { new: "new", engaged: "engaged", qualify: "qualify", offer: "offer", link: "link", won: "won" };
 
+/** The names of what the AI learned, where the word itself does not say it. */
+const FACT_NAME: Partial<Record<(typeof DM_AI_FACTS)[number], string>> = { profit: "Monthly goal", ready: "Wants to start", down: "Can put down", heard: "Heard about you" };
+
 function Details({
   phone = false,
   thread,
@@ -1832,7 +1835,7 @@ function Details({
           <div className={phone ? "mb-card list ibx-act" : "ibx-act"} data-testid="dm-learned">
             {facts.map(([k, v]) => (
               <div key={k} className={phone ? "mb-lrow" : "kv"}>
-                <span>{k.charAt(0).toUpperCase() + k.slice(1)}</span>
+                <span>{FACT_NAME[k] ?? k.charAt(0).toUpperCase() + k.slice(1)}</span>
                 <b>{v}</b>
               </div>
             ))}

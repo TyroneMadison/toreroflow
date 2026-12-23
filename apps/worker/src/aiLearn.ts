@@ -2,6 +2,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { DM_AI_MODEL, DM_AI_NAMES_RE, dmAiBrandOf, dmAiErrorKind, dmAiNumbers, dmAiOnKeys, moneyGuard, pinKnowledge, readDmAiResponse, tidyStored } from "@toreroflow/core";
 import { decryptSecret, getPrisma, KB_SCOPE, LEARN_HELD, learnAuto, learnKey, learnMark, Prisma, responderDocs, withBackupKey } from "@toreroflow/db";
 import { killedAt } from "./aiReplies";
+import { otherBot } from "./dm";
 import { env } from "./env";
 
 /**
@@ -172,9 +173,12 @@ async function chatsOf(clientId: string, since: Date, until: Date): Promise<Chat
     const who = nameWords(t.contact.displayName);
     const lines: Array<{ by: string; at: Date; id: string; text: string }> = [];
     let cutAt = 0;
-    for (const m of rows.reverse()) {
+    rows.reverse();
+    // What an old keyword bot wrote is nobody's own words.
+    const bot = otherBot(rows);
+    for (const [n, m] of rows.entries()) {
       const text = clean(m.text || m.transcript, 500, t.contact.displayName, who);
-      const own = m.direction === "out" && !ai.has(same(m.text ?? "")) && !auto(m);
+      const own = m.direction === "out" && !ai.has(same(m.text ?? "")) && !auto(m) && !bot[n];
       const by = m.direction !== "out" ? "THEM" : !own ? "AI" : m.sentAt > since ? "OWNER" : "EARLIER";
       if ((by === "THEM" || by === "OWNER") && same(text) !== same(clean(m.text || m.transcript, 500))) cutAt = +m.sentAt;
       if (!text) continue;
