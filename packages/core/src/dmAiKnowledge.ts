@@ -488,16 +488,37 @@ export const DM_AI_BOOK_FREE = 3;
 export const DM_AI_BOOK_WHY = "Answered from the ebook";
 /** What the ebook teaches, in English and Spanish: only then does its text reach the prompt. */
 const BOOK_TOPIC =
-  /\be-?books?\b|\b(?:llc|invest\w*|passive income|entrepreneur\w*|mentor\w*|coaching|inver(?:tir|si[o\u00F3]n|siones)|emprend\w*)\b|\b(?:start\w*|build\w*|grow\w*|scal(?:e|ing)|run(?:ning)?|begin\w*|get(?:ting)? into|open(?:ing)?|empezar|empiezo|comenzar|iniciar|abrir)\b[^.?!\n]{0,40}\b(?:business(?:es)?|company|fleets?|renting out|negocios?|empresas?|flota|rentar (?:carros|autos|coches))\b/i;
+  /\be-?books?\b|\b(?:llc|invest\w*|passive income|entrepreneur\w*|mentor\w*|coaching|inver(?:tir|si[o\u00F3]n|siones)|emprend\w*)\b|\b(?:start\w*|build\w*|grow\w*|scal(?:e|ing)|run(?:ning)?|begin\w*|get(?:ting)? into|open(?:ing)?|empezar|empiezo|comenzar|iniciar|abrir)\b[^.?!\n]{0,40}\b(?:business(?:es)?|company|fleets?|renting out|negocios?|empresas?|flota|rentar (?:carros|autos|coches))\b|\b(?:buy|purchase|financ\w*) (?:\w+ ){0,6}rent(?:ing)? (?:it |them )?out\b/i;
 /** The same, said in words someone who rents uses too: only when the message is not about renting a car. */
 const BOOK_MAYBE =
   /\b(?:business(?:es)?(?! (?:trip|hours?|days?|meeting|card))|course|turo|negocios?)\b|\b(?:start\w*|build\w*|grow\w*|begin\w*|get(?:ting)? into|empezar|comenzar)\b[^.?!\n]{0,40}\b(?:rentals?|renting|renta)\b/i;
+/** How the owner runs it, asked by someone who wants to do the same: his renters and clients, renting cars out, the first car, getting started. */
+const BOOK_HOW =
+  /\b(?:a renter|renters|(?:find|get\w*|attract\w*|vet\w*|screen\w*) (?:\w+ ){0,3}(?:renters?|clients?|customers?)|(?:first|next) (?:car|client|customer|renter)|rent(?:ing)? out (?:my|your|our|his|a|cars?)|rent(?:ing)? (?:my|your) (?:own )?cars? out|rent to (?:people|them|someone|others))\b|\b(?:how|where|tips?|advice|want to|wanna|help)\b[^.?!\n]{0,60}\b(?:get|got|getting) (?:started|into (?:this|it|the (?:game|industry|exotic\w*)))\b|\b(?:did|do|should|can) (?:you|u|i|ya'?ll) (?:first )?(?:start|scale|grow|expand)\b|\b(?:need|takes?|cost) to (?:get )?start(?:ed)?\b|\b(?:teach me|tips|advice|motivat\w*|mindset|background checks?|track (?:your|ur|the) cars|(?:your|ur) (?:renters?|clients?|customers?))\b|\bhow many cars (?:did|do) (?:you|u) (?:start|own|have now)\b|\bneed (?:a|an) (?:car )?(?:lot|office|warehouse|dealer\w*)\b/i;
 /** Words of someone who rents: a car, its price or deposit, and when. */
 const RENT_ASK =
   /\b(?:deposits?|availab\w*|weekends?|tonight|today|tomorrow|(?:mon|tues|wednes|thurs|fri|satur|sun)day|(?:a|per) day|how much (?:is|are|for|to)|cheaper|hours|golf|(?:what|which|any) (?:cars?|other cars?)|cars? (?:do|you|yall|y'all)|is (?:the|it) \S+ (?:open|free|available)|rent (?:a|an|the|it|one|your|from)|i rent|pick(?:ing)? ?up|deliver\w*|hoy|ma\u00F1ana|fin de semana|disponib\w*|dep[o\u00F3]sito|rentar|alquilar|cu[a\u00E1]nto|viaje)\b/i;
 /** Whether a message asks what the ebook teaches. In a chat that is already about the ebook a message with no topic of its own counts too. */
 // ponytail: words, and they only decide whether the book's text is in the prompt. The limit goes by what the model says the question is.
-const asksBook = (text: string, label: DmAiLabel | null | undefined): boolean => BOOK_TOPIC.test(text) || (!RENT_ASK.test(text) && (label === "ebook" || BOOK_MAYBE.test(text)));
+const asksBook = (text: string, label: DmAiLabel | null | undefined): boolean => BOOK_TOPIC.test(text) || (!RENT_ASK.test(text) && (label === "ebook" || BOOK_MAYBE.test(text) || BOOK_HOW.test(text)));
+/** What people call a thing, and the words a book about it uses: the pick goes by words, so it gets both. */
+const BOOK_WORDS: [RegExp, string][] = [
+  [/\b(?:customers?|clients?|bookings?|market(?:ing)?|advertis\w*|promot\w*)\b/i, "client clients customer content instagram google ads leads"],
+  [/\b(?:vet\w*|screen\w*|trust\w*|renters?|licen[sc]e|background|scam\w*)\b/i, "background check license insurance verification renter"],
+  [/\b(?:crash\w*|wreck\w*|accidents?|damag\w*|total(?:ed|led))\b/i, "damage accident deposit insurance claim condition"],
+  [/\b(?:financ\w*|loans?|credit|how much|money|capital|afford|save)\b/i, "financing credit down payment lender purchase"],
+  [/\b(?:(?:first|what|which) cars?|buy\w*)\b/i, "purchase carfax cargurus mileage market vehicle"],
+  [/\b(?:start\w*|begin\w*|get into|empez\w*|comenzar)\b/i, "llc foundation bank accounts insurance first"],
+  [/\b(?:track\w*|gps|stolen|steal\w*)\b/i, "tracker tracking airtag gps"],
+  [/\b(?:tolls?|tickets?|contracts?|agreements?|software)\b/i, "toll tolls agreement signed software"],
+  [/\b(?:scal(?:e|ing)|grow\w*|expand\w*|more cars|hire|hiring)\b/i, "expanding scaling team hire fleet systems"],
+  [/\b(?:lots?|office|warehouse|park(?:ing)?|store|storage)\b/i, "lot lots storage parking neighbor space"],
+  [/\b(?:motivat\w*|mindset|give up|quit|disciplin\w*)\b/i, "mindset discipline goal success"],
+  [/\b(?:invest\w*|partners?)\b/i, "investor investors pitch split agreement"],
+];
+/** A question with the book's own words next to it. */
+const bookQuery = (text: string): string => [text, ...BOOK_WORDS.filter(([re]) => re.test(text)).map(([, words]) => words)].join(" ");
+
 /** Someone who also asks about a car for a day: that answer is never replaced by the ebook line. */
 const RENT_WHEN = /\b(?:(?:this|next) weekend|tonight|tomorrow|(?:this |next |on )(?:mon|tues|wednes|thurs|fri|satur|sun)day|ma\u00F1ana|(?:este|el) fin de semana)\b/i;
 /** Someone who bought the ebook, or paid for something, and does not have it: a person's job. */
@@ -568,6 +589,9 @@ function chunksOf(text: string, size = 1200): string[] {
   return cur ? [...out, cur] : out;
 }
 
+/** A table of contents: it names every topic of a book and answers none, so it would win every pick. */
+const isContents = (text: string): boolean => (text.match(/^\W*(?:chapter )?\d{1,2}\b[:.]?\s+\p{L}/gimu)?.length ?? 0) >= 4;
+
 /**
  * The stored chunks that best match a chat, best first, until the budget is
  * used. Each returned row is one chunk under its document's title. Website
@@ -578,7 +602,7 @@ function chunksOf(text: string, size = 1200): string[] {
 export function pickKnowledge(query: string, docs: DmAiDoc[], budget = 6000, book = false): DmAiDoc[] {
   const chunks = docs
     .filter((d) => (PICKED_KINDS.includes(d.kind) || (book && d.kind === "book")) && usable(d))
-    .flatMap((d) => chunksOf(d.text).map((text) => ({ kind: d.kind, title: d.title, text, words: new Set(wordsOf(text)) })));
+    .flatMap((d) => chunksOf(d.text).filter((text) => d.kind !== "book" || !isContents(text)).map((text) => ({ kind: d.kind, title: d.title, text, words: new Set(wordsOf(text)) })));
   // Rare words weigh more: the inverse document frequency of each query word, summed over the words a chunk holds.
   const asked = [...new Set(wordsOf(query))].filter((w) => !STOP.has(w));
   const idf = new Map(asked.map((w) => [w, Math.log(1 + chunks.length / (1 + chunks.filter((c) => c.words.has(w)).length))]));
@@ -817,7 +841,7 @@ export async function dmAiTurn<W extends { text: string; refused: boolean }>(i: 
   const aged = /\b(?:1[6-9]|2[0-4])\b|\b(?:age|old)\b/i.test(theirs.join(" "));
   const picked = pickKnowledge([...theirs, ...Object.values(i.facts ?? {}), priced ? "discount days deposit miles delivery fee" : "", aged ? "age underage" : ""].join(" "), docs);
   // The book has its own room, so it never takes the place of a page or a file, and is searched with their words only.
-  if (onBook && bookLeft > 0) picked.push(...pickKnowledge(theirs.join(" "), docs.filter((d) => d.kind === "book"), 3000, true));
+  if (onBook && bookLeft > 0) picked.push(...pickKnowledge(bookQuery(theirs.join(" ")), docs.filter((d) => d.kind === "book"), 6000, true));
   const pinned = pinKnowledge(docs);
   const block = knowledgeBlock(shared);
   const topicBlock = knowledgeBlock(onTopic);

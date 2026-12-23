@@ -655,6 +655,16 @@ for (const ask of ["how do i start renting out cars", "and then what", "should i
   assert.match((await turn(ask, {}, { label: "ebook", bubbles: ["ok"] }, { ...sells, label: "ebook" })).prompt.volatile, /free answer 1 of 3/, ask);
 for (const ask of ["i need a car for a business trip this weekend, do i need my own insurance", "is it cheaper than turo", "what are your business hours", "can you deliver to the golf course saturday", "what cars do you have", "quiero rentar un carro, cuanto cuesta"])
   assert.doesNotMatch(JSON.stringify((await turn(ask, {}, { bubbles: ["Yea"] }, { ...sells, label: "ebook" })).prompt), /Ebook\.pdf|free answer/, ask);
+// How the business is run, asked the way people ask it, opens the book in a new chat; the same words about renting do not.
+for (const ask of ["how do you find customers", "how do you vet renters", "how do I scale to 10 cars", "what car should I buy first to rent out", "how do you stay motivated", "how did you get into this", "do you need a lot or office", "any tips for someone new in the exotic rental game"])
+  assert.match((await turn(ask, {}, { label: "ebook", bubbles: ["ok"] }, sells)).prompt.volatile, /free answer 1 of 3/, ask);
+for (const ask of ["what do I need to rent a car", "do I need insurance to rent", "what happens if I crash the car", "do you check my background", "can I get a car for prom", "No worries! Just upload the video so I can get started."])
+  assert.doesNotMatch(JSON.stringify((await turn(ask, {}, { bubbles: ["Yea"] }, sells)).prompt), /Ebook\.pdf|free answer/, ask);
+// Their word is not always the book's word, and a table of contents answers nothing.
+const pages = { ...sells, knowledge: [{ kind: "book", title: "Ebook.pdf", text: `Chapter 1: Renters\nChapter 2: Customers\nChapter 3: Money\nChapter 4: Mindset ${"and so on ".repeat(100)}\n\nRun a background check on every one of them. ${"Do it each time. ".repeat(70)}` }] };
+const vet = (await turn("how do you vet renters", {}, { label: "ebook", bubbles: ["ok"] }, pages)).prompt.volatile;
+assert.match(vet, /Run a background check/);
+assert.doesNotMatch(vet, /Chapter 2: Customers/);
 // The limit goes by what the model says the question is, not by the words that open the book.
 for (const ask of ["how much is insurance for the first car", "do you take a deposit from customers", "cuanto deposito le pido a los clientes"]) {
   assert.equal((await turn(ask, withSources, { label: "ebook", bubbles: ["yea take one"], book: true }, sells)).d.book, true, ask);
