@@ -929,8 +929,10 @@ const MONEY_RE = /[$%\d]|\b(?:split|percent|por ciento|dollars?|bucks|grand)\b/i
 const PCT_OK = String.raw`(?!\s*(?:off|(?:card |tarjeta )?fee|discount|de descuento|descuento)\b)`;
 const PCT_RE = new RegExp(String.raw`(?:%|\bpercent\b|\bpor ciento\b)${PCT_OK}`, "i");
 const PHONE_SHAPE = /\(?\b\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}\b/g;
-/** The name of the call, "1 on 1": not a figure. */
-const ONE_ON_ONE = /\b1(?:[ -]on[ -]|:)1s?\b/gi;
+/** The name of the call, "1 on 1", "1on1" or "1 a 1": not a figure. */
+const ONE_ON_ONE = /\b1\s?(?:-?on-?|:|-?a-?|to)\s?1s?\b/gi;
+/** A car's name, "C8" or "SF90": letters, then digits. An amount (10k) starts with its digit. */
+const CAR_NAME = /\b[a-z]{1,3}\d{1,3}\b/gi;
 /** Two small numbers close together that add up to 100, however they are joined: "keep 70 and we keep 30", "50 to 50". With `uneven`, 50 and 50 do not count. */
 const splitPair = (bubble: string, uneven = false): boolean =>
   [...bubble.matchAll(/(?<![\d.])(\d{1,2})(?=(?!\d)[^\d$.]{1,15}(\d{1,2})(?![\d.]))/g)].some((m) => Number(m[1]) + Number(m[2]) === 100 && !(uneven && m[1] === m[2]));
@@ -992,14 +994,14 @@ const payTalk = (b: string): boolean =>
   /\b(?:two|2|both|another|other|different|separate|each|dos|otra)\s(?:(?:credit|debit)\s)?(?:cards?|tarjetas?)\b/i.test(b) &&
   !/\b(?:keeps?|owners?|investors?|partners?|profits?|revenue|earn\w*|income|payouts?|paid out)\b/i.test(b);
 const earnings = (bubble: string): boolean => {
-  const b = cardFee(bubble).replace(LINK_RE, "").replace(PHONE_SHAPE, "");
+  const b = cardFee(bubble).replace(LINK_RE, "").replace(PHONE_SHAPE, "").replace(ONE_ON_ONE, "");
   return EARNINGS.some((re) => re.test(b)) || (!payTalk(b) && (SPLIT_EVEN.test(b) || sharesOf100(b)));
 };
 /**
  * A bubble this chat must not get. Every chat, whatever its label (a locked
  * one too): what a car or an owner makes, the split, a share of the money, in
  * digits or in words. Investor and ebook chats: also any digit (their own
- * links, a phone number and "1 on 1" aside: numbersGuard checks the number), any $ or %,
+ * links, a phone number, "1 on 1" and a car's name aside: numbersGuard checks the number), any $ or %,
  * and the words split, percent, dollars, bucks and grand. Business chats:
  * also a percent that is not the website's own (a promo code's, the card fee)
  * and two uneven numbers that add up to 100 ("you get 70 we get 30").
@@ -1009,7 +1011,7 @@ const earnings = (bubble: string): boolean => {
 export const moneyGuard = (label: DmAiLabel | null, bubble: string): boolean =>
   earnings(bubble) ||
   (label === "investor" || label === "ebook"
-    ? MONEY_RE.test(bubble.replace(LINK_RE, "").replace(PHONE_SHAPE, "").replace(ONE_ON_ONE, ""))
+    ? MONEY_RE.test(bubble.replace(LINK_RE, "").replace(PHONE_SHAPE, "").replace(ONE_ON_ONE, "").replace(CAR_NAME, ""))
     : label === "business" && (PCT_RE.test(cardFee(bubble)) || splitPair(cardFee(bubble), true)));
 
 // "Are you a bot?" gets an honest answer. These are the words of a reply that says otherwise.

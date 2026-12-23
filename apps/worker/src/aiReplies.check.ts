@@ -1548,6 +1548,15 @@ db.drafts.length = 0;
 says(tlead, "ok whats next", -40);
 await draftQuietThreads(T0);
 assert.deepEqual([writes.length, alertCalls.length], [2, 1], "the next reply in that chat texts nobody");
+// Nor does it when another label came in between, and an old keyword bot's line right after theirs is no answer: the AI
+// still writes, and does not read that line as the owner's.
+tlead.aiLabel = "business";
+db.drafts.length = 0;
+says(tlead, "Invest", -36);
+db.messages.push({ id: id("m"), threadId: tlead.id, externalId: id("mid.out"), direction: "out", text: "Hey, wussup! What are you looking to do?", transcript: null, status: "sent", sentAt: at(-33), unsentAt: null, attachments: null });
+await draftQuietThreads(T0);
+assert.deepEqual([writes.length, alertCalls.length, tlead.aiLabel, tlead.lastDirection], [3, 1, "investor", "in"]);
+assert.doesNotMatch(writes.at(-1)!.user, /wussup/);
 // Who asked and what: a chat with no username yet asks Instagram for it and keeps it, everything they wrote since our
 // last line is the question, a photo has none, and a name stands in when Instagram does not say.
 for (const [handle, says2, name, want] of [
@@ -1811,6 +1820,12 @@ const declined = await asked();
 answer = decision({ label: "booking", action: "ignore", bubbles: [] });
 await sendDueDrafts(at(601));
 assert.deepEqual([sends().length, declined.f1!.status, declined.f1!.reason, declined.t.aiLabel, db.drafts.length], [1, "discarded", "The AI wrote no follow-up", "quiet", 2]);
+// An investor who goes quiet stays an investor: the investor steps go by that label when they come back.
+const gone = await asked();
+gone.t.aiLabel = "investor";
+answer = decision({ label: "investor", action: "ignore", bubbles: [] });
+await sendDueDrafts(at(601));
+assert.deepEqual([gone.f1!.status, gone.t.aiLabel], ["discarded", "investor"]);
 const broke = await asked();
 answer = new Error("overloaded");
 await sendDueDrafts(at(601));

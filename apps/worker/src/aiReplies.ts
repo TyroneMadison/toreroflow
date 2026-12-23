@@ -47,7 +47,7 @@ import {
   type DmStage,
 } from "@toreroflow/core";
 import { igLastMessage, igMessage, igProfile, igReact, igSend, igTyping, InstagramError, partsFromApi, previewOf, pullMedia, ZernioError, ZernioProvider } from "@toreroflow/publishers";
-import { ingest, markRevoked, sentByAi, WROTE_AGAIN } from "./dm";
+import { ingest, markRevoked, otherBot, sentByAi, WROTE_AGAIN } from "./dm";
 import { env } from "./env";
 import { assertPublicUrl } from "./publicHost";
 import { knownStories, lookAtStories, storyReplyOf } from "./storyLook";
@@ -306,15 +306,18 @@ async function chatOf(
       take: DM_AI_HISTORY,
     });
     rows.reverse();
+    // An old keyword bot's lines are nobody's answer: what it said right after their newest message is left out, so that message still gets one.
+    const bot = otherBot(rows).map((b, n) => b && !ours.has(rows[n]!.text ?? ""));
+    while (bot.at(-1)) (bot.pop(), rows.pop());
     const last = [...rows].reverse().find((m) => m.direction === "in");
     const stories = rows.some((m) => storyReplyOf(m.attachments)) ? await knownStories(t.dmAccount.client.agencyId, t.dmAccountId) : null;
     return {
       // A voice note is read as its words, once they are stored, and a story reply with what the story shows.
-      lines: rows.map((m) => ({
+      lines: rows.map((m, n) => ({
         direction: m.direction === "out" ? "out" : "in",
         text: m.text || m.transcript,
         kinds: kindsOf(m.attachments),
-        owner: m.direction === "out" && !ours.has(m.text ?? ""),
+        owner: m.direction === "out" && !ours.has(m.text ?? "") && !bot[n],
         voice: !m.text && !!m.transcript,
         story: m.direction === "in" ? stories?.get(storyReplyOf(m.attachments)?.id ?? "") : undefined,
       })),
@@ -902,8 +905,8 @@ export async function draftThread(threadId: string, origin: "auto" | "request", 
   const code = d.handoff === "none" ? "other" : d.handoff;
   if (handed && (await textsOwner(t, code, now, turn.urgent))) await alertOwner(t, code, labeled ? label : t.aiLabel, now, true, native && autopilot && d.bubbles.some((b) => PHONE_RE.test(b)));
 
-  // Speed to lead: the owner hears of an investor the moment the AI sees one, not only when the chat is handed over.
-  else if (origin === "auto" && d.action === "reply" && labeled && label === "investor" && t.aiLabel !== "investor") await alertOwner(t, "investor", label, now);
+  // Speed to lead: the owner hears of an investor the moment the AI sees one, once, not only when the chat is handed over.
+  else if (origin === "auto" && d.action === "reply" && labeled && label === "investor" && t.aiLabel !== "investor" && !t.aiAlertAt) await alertOwner(t, "investor", label, now);
 
   if (origin === "auto" && d.react && d.action !== "handoff" && !(await likedToday(t.id, now))) await queueLike(t, chat.lastIn, d.react, settings);
 
@@ -948,8 +951,9 @@ const STUCK_MS = 2 * 60_000;
 /** About as long as a person takes to type it, at most 4 seconds a bubble. */
 const typingMs = (text: string) => Math.min(4000, 600 + text.length * 35);
 
-/** Their silence outlasted the follow-ups: the chat is labeled "Went quiet", unless a person set its label. */
+/** Their silence outlasted the follow-ups: the chat is labeled "Went quiet", unless a person set its label. An investor stays one: the investor steps go by the label when they come back. */
 async function wentQuiet(t: ThreadRow): Promise<void> {
+  if (t.aiLabel === "investor") return;
   // The lock is in the where: a label a person set since the chat was loaded stays.
   const set = await prisma.dmThread.updateMany({ where: { id: t.id, aiLabelLocked: false }, data: { aiLabel: "quiet" } });
   if (set.count) await publishDmEvent({ clientId: t.dmAccount.clientId, threadId: t.id, kind: "thread" });

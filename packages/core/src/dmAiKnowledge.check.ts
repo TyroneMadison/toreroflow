@@ -743,6 +743,14 @@ assert.deepEqual(sent(await turn(talk, {}, { label: "investor", bubbles: [both1]
 assert.equal((await turn("can I talk to someone", {}, { label: "investor", bubbles: [both1] }, { ...investing, label: "investor" })).d.action, "reply");
 assert.equal((await turn("can I talk to someone", {}, { bubbles: ["sure"] }, investing)).d.action, "handoff");
 assert.equal((await turn(talk, {}, { label: "investor", bubbles: ["sure"] })).d.action, "handoff");
+// A car of theirs for the fleet is the same lead. A renter who asks what is in the fleet, or manages a booking, still gets a person.
+for (const ask of ["can i talk to someone about putting my lambo on the fleet", "i got a urus i want you to manage, can i speak with the owner"])
+  assert.equal((await turn(ask, {}, { label: "investor", bubbles: [both1] }, investing)).d.action, "reply", ask);
+for (const ask of ["do you have a g63 in your fleet? can i talk to someone", "can i talk to someone, i need to manage my booking"])
+  assert.equal((await turn(ask, {}, { bubbles: ["sure"] }, investing)).d.action, "handoff", ask);
+// A range of money is their answer. The same digits anywhere else can be a licence.
+const range = (await turn("5000-10000 a month", {}, { label: "investor", bubbles: ["gotcha"], note: "said 5000-10000", facts: { ...none, profit: "5000-10000 a month", down: "20000-30000", car: "F255-921-50", credit: "4521-88-1234" } }, { ...investing, label: "investor" })).d;
+assert.deepEqual([range.facts.profit, range.facts.down, range.facts.car, range.facts.credit, range.note], ["5000-10000 a month", "20000-30000", "[removed]", "[removed]", "said [removed]"]);
 const told7 = await turn("680, and I can do 20k down", {}, { label: "investor", bubbles: ["gotcha. how'd you hear about us?"], asked: true, facts: { car: "", dates: "", area: "", age: "", insurance: "", profit: "", ready: "", journey: "", credit: "around 680", down: "20k", heard: "" } }, { ...investing, label: "investor", facts: { car: "Huracan", journey: "owns it" } });
 assert.deepEqual(told7.d.facts, { ...none, car: "Huracan", journey: "owns it", credit: "around 680", down: "20k" });
 // The automated-assistant line, for a brand that keeps it on.

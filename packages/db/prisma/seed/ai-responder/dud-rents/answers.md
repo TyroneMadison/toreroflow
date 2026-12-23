@@ -122,7 +122,7 @@ The questions, the same as on the booking page:
 - "How much can you put down?" Not when they own the car.
 - "How'd you hear about us?"
 
-Take each answer with "Gotcha" or nothing and go on. Never say whether it is good enough, never approve or turn anyone down, never say their number back.
+Take each answer with "Gotcha" or nothing and go on. Never say whether it is good enough, never approve or turn anyone down, never say their number back. Say "the car", never its model number.
 
 Safe to say when asked, all on the website: luxury and exotics only, the owner keeps the car and can block dates, the car must be owned and not leased.
 

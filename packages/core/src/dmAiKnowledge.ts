@@ -522,8 +522,9 @@ const bookQuery = (text: string): string => [text, ...BOOK_WORDS.filter(([re]) =
 
 /** Someone who also asks about a car for a day: that answer is never replaced by the ebook line. */
 const RENT_WHEN = /\b(?:(?:this|next) weekend|tonight|tomorrow|(?:this |next |on )(?:mon|tues|wednes|thurs|fri|satur|sun)day|ma\u00F1ana|(?:este|el) fin de semana)\b/i;
-/** Someone who names investing: a chat with no label yet. */
-const INVESTS = /\b(?:invest\w*|inver(?:tir|si[o\u00F3]n|siones))\b/i;
+/** Someone who names investing, or a car of theirs for the fleet: a chat with no label yet. A renter who asks what is "in your fleet" is not one. */
+const INVESTS =
+  /\b(?:invest\w*|inver(?:tir|si[o\u00F3]n|siones))\b|\b(?:put|add|list|plac|bring)\w*\b[^.?!\n]{0,40}\b(?:on|in|to|into|with) (?:your|the|ur|y'?all'?s?) fleet\b|\bmanag\w* (?:mine\b|my (?!booking|reservation|rental|trip))|\byou (?:guys |all )?to manage\b/i;
 /** Someone who bought the ebook, or paid for something, and does not have it: a person's job. */
 const BUYER =
   /\b(?:bought|purchased|paid|payed|ordered|compr[e\u00E9]|pagu[e\u00E9])(?![\p{L}])[\s\S]{0,60}(?:\be-?book|\blibro|\blink|download|descarg)|(?:\be-?book|download|\blink|\blibro)[\s\S]{0,60}\b(?:never (?:came|got|worked|sent)|didn'?t (?:come|get|work|open)|not working|wont open|won'?t open|no me lleg|no lleg|no abre|refund|reembolso)/iu;
@@ -690,14 +691,15 @@ const DOC_NUMBER_RE = /\b[A-Z]{0,2}\d[\d-]{6,}\d\b/gi;
  * A line the model wrote about the person, as it is stored: no email, phone
  * number, handle, street address, document number or display name in it. The
  * note, the reason and the facts are kept for the team, and the facts go back
- * into the chat's later prompts (C14).
+ * into the chat's later prompts (C14). money: a range of two round amounts
+ * ("5000-10000") is their answer, not a document number.
  */
 // ponytail: patterns, so a name the person typed inside a message can stay. The prompt rule on these fields is the other half.
-export function tidyStored(s: string, name: string | null): string {
+export function tidyStored(s: string, name: string | null, money = false): string {
   let t = String(scrubKnowledge(s))
     .replace(/@[\w.]+/g, "")
     .replace(STREET_RE, (m) => (/^\d+\s\p{Lu}/u.test(m) ? "[removed]" : m))
-    .replace(DOC_NUMBER_RE, (m) => (/^\d{4}-\d{2}-\d{2}$/.test(m) ? m : "[removed]"));
+    .replace(DOC_NUMBER_RE, (m) => (/^\d{4}-\d{2}-\d{2}$/.test(m) || (money && /^\d{2,5}0-\d{2,5}0$/.test(m)) ? m : "[removed]"));
   const who = name?.trim() ?? "";
   if (who.length >= 3) t = t.replace(new RegExp(`(?<![\\p{L}\\d])${who.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\d])`, "giu"), "");
   return t.replace(/\s+/g, " ").trim();
@@ -991,7 +993,7 @@ export async function dmAiTurn<W extends { text: string; refused: boolean }>(i: 
     ...decision,
     note: tidyStored(decision.note, i.name),
     reason: tidyStored(decision.reason, i.name),
-    facts: Object.fromEntries(DM_AI_FACTS.map((f) => [f, tidyStored(decision.facts[f], null) || i.facts?.[f] || ""])) as DmAiFacts,
+    facts: Object.fromEntries(DM_AI_FACTS.map((f) => [f, tidyStored(decision.facts[f], null, f === "profit" || f === "down") || i.facts?.[f] || ""])) as DmAiFacts,
   };
   if (decision.action === "reply" && i.brand.disclose && (await i.needsDisclosure())) {
     decision = { ...decision, bubbles: [dmAiDisclosureText(i.brandName, i.brand.discloseText), ...decision.bubbles] };

@@ -615,7 +615,12 @@ for (const b of [
   "thats what the 1-on-1 is for", "which car you want to put on the fleet?", "What you trying to make a month?", "when you trying to start?",
   "You got the car already, buying one, or new to this?", "hows your credit, around what score?", "How much can you put down?", "how'd you hear about us?",
 ]) assert.equal(moneyGuard("investor", b), false, b);
-for (const b of ["book a 1 on 1, you make 2000", "gotcha, 680 works", "the 1 on 1 is 30 min"]) assert.equal(moneyGuard("investor", b), true, b);
+for (const b of [
+  "puedes reservar un 1 a 1 conmigo aqui dudrents.com/book/book-a-1-on-1 y para mas info dudrents.com/invest", "book a 1on1 with me here dudrents.com/book/book-a-1-on-1",
+  "Payouts get covered on the 1 on 1 dudrents.com/book/book-a-1-on-1", "We go over the profit side on the 1 on 1",
+  "gotcha, c8 works. what you trying to make a month?", "we take the SF90",
+]) assert.equal(moneyGuard("investor", b), false, b);
+for (const b of ["book a 1 on 1, you make 2000", "gotcha, 680 works", "the 1 on 1 is 30 min", "the c8 makes 10k", "like 1 a 10", "the profit on a c8 is 2000"]) assert.equal(moneyGuard("investor", b), true, b);
 assert.equal(moneyGuard("ebook", "stan.store/dudthecarguy"), false);
 assert.equal(moneyGuard("business", "Owners keep 70%"), true, "the split check runs for business chats too");
 assert.equal(moneyGuard("business", "Its a 50/50 deal"), true);
