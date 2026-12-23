@@ -348,6 +348,7 @@ let alertCalls: Array<{ url: string; headers: Headers; body: Row; redirect: unkn
 const codesOf = ({ customer: _customer, question: _question, ...codes }: Row): Row => codes;
 let alertAnswer: number | "down" = 201;
 let alertHold: Promise<void> | null = null;
+let onSend: (() => Promise<void>) | null = null;
 // What Instagram says of a person whose chat has no username yet (null: it does not say).
 let profile: Row | null = null;
 let alertBody: Row | null = null;
@@ -422,6 +423,7 @@ globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
   if (body?.message) leaving.push(...db.drafts.filter((d) => d.status === "sending").map((d) => ({ kind: d.kind, bubbles: [...d.bubbles], stamped: !!d.sentAt })));
   if (!url.startsWith("https://graph.instagram.com/")) throw new Error(`unexpected fetch ${url}`);
   if (body?.sender_action === "react" && (reactDown === "all" || (reactDown === "emoji" && body.payload.reaction !== "love"))) return new Response(JSON.stringify({ error: { message: "Invalid parameter", code: 100 } }), { status: 400 });
+  if (body?.message) await onSend?.();
   if (url.endsWith("/me/messages")) return ok(body?.sender_action ? { recipient_id: "IGSID" } : { message_id: `mid.ai${calls.length}`, recipient_id: "IGSID" });
   throw new Error(`unexpected Graph call ${url}`);
 }) as typeof fetch;
@@ -1902,16 +1904,62 @@ assert.deepEqual(db.drafts.map((d) => [d.kind, d.status, d.reason, d.sendAt]), [
   ["reply", "draft", "Could not read the chat on Instagram before sending: left as a draft", null],
   ["thanks", "discarded", "Could not read the chat on Instagram before sending", null],
 ]);
-// They write while the reply is being typed: "we spoke last" is not written over their message, and it gets its own answer.
+// They write while the reply is being typed: one answer to both, not two in a row.
 reset();
 settings({ enabled: true, mode: "autopilot" });
 const trace = chat("What time do you open?");
 await draftQuietThreads(T0);
 onPause = () => says(trace, "and on Sundays?", 61);
 await sendDueDrafts(at(60));
-assert.deepEqual([sends().length, db.drafts[0]!.status, trace.lastDirection], [1, "sent", "in"], "their newer message keeps the chat on their side");
+onPause = null;
+assert.deepEqual([sends().length, db.drafts[0]!.status, db.drafts[0]!.reason, db.drafts[0]!.sentAt, trace.lastDirection], [0, "discarded", "They wrote again before it went out", null, "in"]);
 await draftQuietThreads(at(120));
-assert.equal(db.drafts.length, 2, "and the next beat writes for it");
+assert.equal(db.drafts.length, 2, "and the next beat writes for both");
+// They write while it leaves: no turn starts before the reply is stored (it would say the same again), "we spoke last"
+// is not written over their message, and the next turn reads it after our reply, even when they wrote it a second before.
+reset();
+settings({ enabled: true, mode: "autopilot" });
+const cross = chat("What time do you open?");
+await draftQuietThreads(T0);
+onSend = async () => {
+  says(cross, "and on Sundays?", 58);
+  await draftQuietThreads(at(60));
+  assert.deepEqual([writes.length, db.drafts.length], [1, 1], "nothing is written while a reply leaves");
+};
+await sendDueDrafts(at(60));
+onSend = null;
+assert.deepEqual([sends().length, db.drafts[0]!.status, cross.lastDirection], [1, "sent", "in"], "their newer message keeps the chat on their side");
+await draftQuietThreads(at(62));
+assert.equal(db.drafts.length, 2, "and it gets its own answer");
+const crossed = JSON.stringify(writes.at(-1));
+assert.ok(crossed.lastIndexOf("and on Sundays?") > crossed.lastIndexOf(String(sends()[0]!.body!.message.text)), "read after the reply that never saw it");
+// Chats that need nothing in this pass do not take the places of a new lead.
+reset();
+settings({ enabled: true, mode: "autopilot" });
+for (let k = 0; k < 12; k++) {
+  const old = chat("still there?", { lastInboundAt: at(-900 + k) });
+  db.drafts.push({ id: id("d"), threadId: old.id, dmAccountId: "ig", forExternalId: `mid.before${k}`, kind: "reply", status: "sending", origin: "auto", bubbles: ["x"], createdAt: T0, updatedAt: T0 });
+}
+const fresh = chat("Invest", { lastInboundAt: at(-2) });
+await draftQuietThreads(T0);
+assert.deepEqual([writes.length, db.drafts.at(-1)!.threadId], [1, fresh.id], "twelve older chats wait, the lead is answered");
+// An automation that is still sending: nothing is decided yet. It fails, and the AI answers.
+reset();
+settings({ enabled: true, mode: "autopilot" });
+chat("HOURS");
+const running = { id: id("run"), dmAccountId: "ig", eventKey: `message:${db.messages[0]!.externalId}`, status: "queued", updatedAt: at(-1) };
+db.runs.push(running);
+await draftQuietThreads(T0);
+assert.equal(db.drafts.length, 0, "no row, so the next beat looks again");
+running.status = "failed";
+await draftQuietThreads(at(1));
+assert.equal(db.drafts[0]!.status, "queued");
+Object.assign(running, { status: "queued", updatedAt: at(59) });
+await sendDueDrafts(at(60));
+assert.deepEqual([sends().length, db.drafts[0]!.status], [0, "queued"], "at the send too");
+running.status = "sent";
+await sendDueDrafts(at(62));
+assert.deepEqual([sends().length, db.drafts[0]!.status, db.drafts[0]!.reason], [0, "skipped", "An automation answered this message"]);
 // They took their message back while the reply waited: nothing is said to a message that is gone.
 reset();
 settings({ enabled: true, mode: "autopilot" });

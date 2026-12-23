@@ -463,6 +463,10 @@ assert.match(owner.volatile, /^The Live section was read [^\n]*\.\n\nPICKED KNOW
 assert.doesNotMatch(owner.volatile, /could not be read just now|About this turn/, "no failed line and no hint when there is none");
 // An investor's answered questions are spelled out: the model asked "when you trying to start?" of one who had told it.
 const asksOf = (label: "investor" | "booking", facts: Record<string, string>) => dmAiPrompt(promptOf({ ...dud, label, facts })).volatile;
+assert.doesNotMatch(asksOf("investor", { journey: "owns a Huracan" }), /put down/, "an owner puts nothing down");
+for (const journey of ["wants to buy one", "new to this", "has no car yet"]) assert.match(asksOf("investor", { journey }), /put down/);
+for (const b of ["in your range id go c8 or a gle 53", "amg gt 63 or an m4", "720s or an m440i", "2 sets of keys, service history", "porsche 911"]) assert.equal(moneyGuard("investor", b), false, b);
+for (const b of ["you get 63", "gle 53 makes 3000", "720 a day", "we do 65 you do 35", "ferrari 500 a day", "2 grand"]) assert.equal(moneyGuard("investor", b), true, b);
 assert.match(asksOf("investor", { ready: "30 to 60 days", credit: "700+", age: "30" }), /^Investor questions they answered, never ask one again: when they want to start; their credit\. Still open, in this order: which car; what they want to make a month; own a car, buying one or new to this; how much they can put down; how they heard about us\.$/m);
 assert.doesNotMatch(asksOf("investor", {}) + asksOf("booking", { car: "Urus" }), /Investor questions/);
 assert.equal(moneyGuard("investor", "Repairs are on the owner. We can put part of each rental in a reserve to cover it, anything over that is on you"), false, "who pays for repairs is told");

@@ -213,17 +213,21 @@ async function firstToday(agencyId: string, key: string, now: Date, first?: () =
 /** TikTok live state for the gates: the window from Zernio's newest messages, not the stored row. */
 type TikTokLive = { lastInboundAt: Date | null; lastDirection: "in" | "out" | null; repliesLeft: number };
 
-async function contextOf(t: ThreadRow, settings: DmAiSettings, now: Date, forExternalId: string | null, live?: TikTokLive): Promise<DmAiContext> {
+/** An automation that is sending right now may still fail. This long after its claim, a run that waits counts as the answer. */
+const AUTOMATION_SENDS_MS = 30_000;
+
+async function contextOf(t: ThreadRow, settings: DmAiSettings, now: Date, forExternalId: string | null, live?: TikTokLive): Promise<DmAiContext & { automationSending: boolean }> {
   const a = t.dmAccount;
   const platform = dmPlatformOf(a.platform);
   const lastInboundAt = live ? (live.lastInboundAt ?? t.lastInboundAt) : t.lastInboundAt;
   const answered = forExternalId
     ? await prisma.dmAutomationRun.findFirst({
         where: { dmAccountId: a.id, eventKey: `message:${forExternalId}`, status: { in: ["sent", "queued", "gated", "dry_run"] } },
-        select: { id: true },
+        select: { status: true, updatedAt: true },
       })
     : null;
   return {
+    automationSending: answered?.status === "queued" && !!answered.updatedAt && now.getTime() - answered.updatedAt.getTime() < AUTOMATION_SENDS_MS,
     now,
     settings,
     killed: !!(await killedAt(a.client.agencyId)),
@@ -297,7 +301,7 @@ async function chatOf(
   // ponytail: told apart by the words, because a draft row holds only the id of its first message. A line the owner
   // typed in the very words of an AI reply reads as the AI's here (the pause and the send gates go by the message
   // id, dm.ts isOwnSend, so they are not fooled). Keep every sent id on the row if the model must know that too.
-  const aiSent = await prisma.dmAiDraft.findMany({ where: { threadId: t.id, status: "sent", sentHow: "auto", kind: { not: "like" } }, orderBy: { sentAt: "desc" }, take: DM_AI_HISTORY, select: { bubbles: true } });
+  const aiSent = await prisma.dmAiDraft.findMany({ where: { threadId: t.id, status: "sent", sentHow: "auto", kind: { not: "like" } }, orderBy: { sentAt: "desc" }, take: DM_AI_HISTORY, select: { bubbles: true, forExternalId: true } });
   const ours = new Set(aiSent.flatMap((d) => d.bubbles));
   if (t.source === "native") {
     const rows = await prisma.dmMessage.findMany({
@@ -309,6 +313,11 @@ async function chatOf(
     // An old keyword bot's lines are nobody's answer: what it said right after their newest message is left out, so that message still gets one.
     const bot = otherBot(rows, (m) => ours.has(m.text ?? ""));
     while (bot.at(-1)) (bot.pop(), rows.pop());
+    // What they wrote while our last reply was on its way stands after it: that reply never saw it.
+    let k = rows.length;
+    while (k && rows[k - 1]!.direction === "out" && !bot[k - 1] && ours.has(rows[k - 1]!.text ?? "")) k--;
+    const answered = rows.findIndex((m) => m.externalId === aiSent[0]?.forExternalId.split("#")[0]);
+    if (answered >= 0 && k < rows.length && rows.slice(answered + 1, k).every((m) => m.direction === "in")) rows.push(...rows.splice(answered + 1, k - answered - 1));
     const last = [...rows].reverse().find((m) => m.direction === "in");
     const stories = rows.some((m) => storyReplyOf(m.attachments)) ? await knownStories(t.dmAccount.client.agencyId, t.dmAccountId) : null;
     return {
@@ -517,10 +526,11 @@ async function textsOwner(t: ThreadRow, code: string, now: Date, urgent = false)
 }
 
 /** One text decision at a time: chats are handled side by side, and two that count at the same moment would both read "one left today". */
-let texting: Promise<unknown> = Promise.resolve();
-const inTurn = <T>(run: () => Promise<T>): Promise<T> => {
-  const mine = texting.then(run);
-  texting = mine.catch(() => undefined);
+// ponytail: the daily cap is not decided this way, so a rush can pass it by the few replies that go out at the same moment.
+const turns = new Map<string, Promise<unknown>>();
+const inTurn = <T>(line: string, run: () => Promise<T>): Promise<T> => {
+  const mine = (turns.get(line) ?? Promise.resolve()).then(run);
+  turns.set(line, mine.catch(() => undefined));
   return mine;
 };
 
@@ -529,7 +539,7 @@ async function handOff(t: ThreadRow, code: string, why: string, now: Date, urgen
   await prisma.dmThread.update({ where: { id: t.id }, data: { aiHandoffAt: now, aiHandoffReason: `${code}: ${why}`.slice(0, 120), aiAlertAt: null } });
   await publishDmEvent({ clientId: t.dmAccount.clientId, threadId: t.id, kind: "thread" });
   // Someone who may put money in is never one of the few a day, also when no answer could be written.
-  await inTurn(async () => {
+  await inTurn(t.dmAccount.clientId, async () => {
     if (await textsOwner(t, code, now, urgent || t.aiLabel === "investor")) await alertOwner(t, code, t.aiLabel, now);
   });
 }
@@ -670,7 +680,7 @@ async function turnOf(t: ThreadRow, settings: DmAiSettings, lines: DmAiLine[], n
     // not come back with each of them. The reply is written by now, so an alert that cannot be saved never loses it.
     onBackup: async (kind) => {
       try {
-        await inTurn(() => firstToday(client.agencyId, `dm_ai_backup_told:${clientId}:${kind}`, now, () => keyAlert(t, DM_AI_ERROR_TEXT[kind], true)));
+        await inTurn(`${clientId}:key`, () => firstToday(client.agencyId, `dm_ai_backup_told:${clientId}:${kind}`, now, () => keyAlert(t, DM_AI_ERROR_TEXT[kind], true)));
       } catch (e) {
         console.error("[ai] backup key alert", t.id, msg(e));
       }
@@ -737,6 +747,8 @@ const likedToday = async (threadId: string, now: Date): Promise<boolean> =>
  * written.
  */
 export async function draftThread(threadId: string, origin: "auto" | "request", now = new Date(), by: string | null = null): Promise<DmAiDraft | null> {
+  // A reply that is on its way is not stored yet, and a turn that cannot see it would say the same again: the next tick looks again.
+  if (origin === "auto" && (await prisma.dmAiDraft.findFirst({ where: { threadId, status: "sending", kind: { not: "like" } }, select: { id: true } }))) return null;
   let t = await loadThread(threadId);
   if (!t) return null;
   const settings = dmAiSettingsOf(t.dmAccount.aiSettings as unknown as Record<string, unknown> | null);
@@ -772,6 +784,8 @@ export async function draftThread(threadId: string, origin: "auto" | "request", 
     }
     const ctx = await contextOf(t, settings, now, lastId, "error" in chat ? undefined : chat.live);
     if (dmAiNoDraft({ ...ctx, friend: false, automationAnswered: false })) return null;
+    // Whether the automation answers is known in a moment: the next tick looks again, and writes if it failed.
+    if (ctx.automationSending) return null;
     // A friend, an automation's answer and the brand's own other account will not change for this message
     // (C25): each gets a row, so the chat is not picked again on every tick.
     skip = dmAiNoDraft(ctx) ?? ((await isOwnAccount(t)) ? "One of the brand's own accounts: the two never answer each other" : null);
@@ -854,7 +868,7 @@ export async function draftThread(threadId: string, origin: "auto" | "request", 
       // The key cannot be read or was refused, it reached its spend limit, or its billing has a problem: a person has to fix it.
       await keyAlert(t, reason);
       // The AI stopped answering on its own: the owner is told, once a day for the brand.
-      if (origin === "auto" && (await inTurn(() => firstToday(t.dmAccount.client.agencyId, `dm_ai_text:ai_stopped:${t.dmAccount.clientId}`, now)))) await alertOwner(t, "ai_stopped", t.aiLabel, now, false);
+      if (origin === "auto" && (await inTurn(t.dmAccount.clientId, () => firstToday(t.dmAccount.client.agencyId, `dm_ai_text:ai_stopped:${t.dmAccount.clientId}`, now)))) await alertOwner(t, "ai_stopped", t.aiLabel, now, false);
     }
     // A person who asked for the draft reads why there is none. A chat with a no-reply label gets nothing.
     if (origin !== "auto" || noReply) return finish({ status: "failed", reason });
@@ -919,7 +933,7 @@ export async function draftThread(threadId: string, origin: "auto" | "request", 
       origin === "auto" && d.action === "reply" && labeled && label === "investor" && t.aiLabel !== "investor" && !t.aiAlertAt
       ? alertOwner(t, "investor", label, now)
       : null
-    : inTurn(async () => {
+    : inTurn(t.dmAccount.clientId, async () => {
         if (await textsOwner(t, code, now, turn.urgent)) await alertOwner(t, code, labeled ? label : t.aiLabel, now, true, native && autopilot && d.bubbles.some((b) => PHONE_RE.test(b)));
       }).catch((e: unknown) => console.error("[ai] owner alert", t.id, msg(e)));
   const done = async (data: Parameters<typeof finish>[0]) => {
@@ -1176,6 +1190,10 @@ export async function sendDueDrafts(now = new Date()): Promise<number> {
       return;
     }
     const ctx = await contextOf(t, settings, at, follow || holding || like ? null : base);
+    if (ctx.automationSending) {
+      await finish({ status: "queued", sendAt: new Date(at.getTime() + 1000) });
+      return;
+    }
     if (follow) {
       // A follow-up that may not go out is dropped, whatever the reason: paused, handed off, AI off, the kill switch, a no-reply label.
       const why = (await followsSent(t)) >= DM_AI_FOLLOW_MS.length ? "Two follow-ups went out since they last wrote" : dmAiNoFollow(ctx, t.aiLabel);
@@ -1192,7 +1210,7 @@ export async function sendDueDrafts(now = new Date()): Promise<number> {
         await finish({ status: d.kind === "thanks" || like ? "discarded" : block.keep === "draft" ? "draft" : "skipped", reason: keptWhy(d, block.reason), sendAt: null });
         // Only the daily cap stands in the way: the owner is told, the first time in a day for the account.
         const { client, id: account } = t.dmAccount;
-        if (!dmAiNoSend({ ...gate, sentToday: 0 }) && (await inTurn(() => firstToday(client.agencyId, `dm_ai_text:daily_cap:${account}`, at)))) await alertOwner(t, "daily_cap", t.aiLabel, at, false);
+        if (!dmAiNoSend({ ...gate, sentToday: 0 }) && (await inTurn(t.dmAccount.clientId, () => firstToday(client.agencyId, `dm_ai_text:daily_cap:${account}`, at)))) await alertOwner(t, "daily_cap", t.aiLabel, at, false);
         return;
       }
     }
@@ -1234,6 +1252,11 @@ export async function sendDueDrafts(now = new Date()): Promise<number> {
           // A reply that is late already does not wait for its dots.
           await pause(k || follow ? typingMs(text) : Math.min(typingMs(text), Math.max(0, (d.sendAt?.getTime() ?? 0) - clock().getTime())));
         } else if (k) await pause(800);
+        // They wrote once more during the dots: one answer to both, not two in a row.
+        if (!k && !holding && (await newestIn(t.id))?.externalId !== newest?.externalId) {
+          await finish({ status: "discarded", reason: follow ? "They wrote back" : WROTE_AGAIN, sentAt: null });
+          return;
+        }
         const mid = await igSend(token, { recipientId, text });
         // Named at once, before anything is awaited: its echo is the AI's own whenever it comes (dm.ts isOwnSend).
         sentByAi(mid);
@@ -1406,7 +1429,7 @@ export async function draftQuietThreads(now = new Date(), withTiktok = true): Pr
           )
       )
     ORDER BY t."lastInboundAt" ASC
-    LIMIT 25`;
+    LIMIT 100`;
   // TikTok through Zernio (TT1): the same quiet chats inside its 48 hour window, and only
   // messages after AI replies were turned on (draftThread checks enabledAt; this narrows the read).
   const tiktok = !withTiktok ? [] : await prisma.dmThread.findMany({
@@ -1432,10 +1455,12 @@ export async function draftQuietThreads(now = new Date(), withTiktok = true): Pr
     if (on && t.lastInboundAt && t.lastInboundAt > on) threads.push({ id: t.id });
   }
   let n = 0;
-  const mine = threads.filter((t) => !writing.has(t.id)).slice(0, Math.max(0, WRITE_AT_ONCE - writing.size));
-  for (const t of mine) writing.add(t.id);
-  await Promise.all(
-    mine.map(async (t) => {
+  // A chat that turns out to need nothing frees its place at once, so old ones never keep a new lead waiting.
+  const next = async (): Promise<void> => {
+    for (let t = threads.shift(); t; t = threads.shift()) {
+      if (writing.has(t.id)) continue;
+      if (writing.size >= WRITE_AT_ONCE) return;
+      writing.add(t.id);
       try {
         if (await draftThread(t.id, "auto", now)) n++;
       } catch (e) {
@@ -1443,8 +1468,9 @@ export async function draftQuietThreads(now = new Date(), withTiktok = true): Pr
       } finally {
         writing.delete(t.id);
       }
-    }),
-  );
+    }
+  };
+  await Promise.all(Array.from({ length: WRITE_AT_ONCE }, next));
   return n;
 }
 
