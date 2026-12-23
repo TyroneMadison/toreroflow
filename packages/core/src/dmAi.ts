@@ -20,10 +20,10 @@ export type DmAiMode = (typeof DM_AI_MODES)[number];
 
 /** Longest wait a settings row may hold: 5 minutes (the mockup's "2 to 5 min"). */
 export const DM_AI_DELAY_CAP_SEC = 300;
-/** Every autopilot reply goes out this long after their last message. */
-export const DM_AI_REPLY_WAIT_MS = 47_500;
-/** A chat is "quiet" this long after their last message before the AI writes, so the reply is ready at 47.5 s. */
-export const DM_AI_QUIET_MS = 30_000;
+/** No autopilot reply goes out sooner than this after their last message. The goal is an answer within 7 seconds: the model takes 2 to 5 of them. */
+export const DM_AI_REPLY_WAIT_MS = 5_000;
+/** The AI writes this long after their last message, about when Instagram has delivered it. One in 30 writes again within 5 seconds: that reply is dropped before it leaves and written anew. */
+export const DM_AI_QUIET_MS = 1_500;
 /** No autopilot send this close to the end of the 24h window: it could bounce while it waits. */
 export const DM_AI_WINDOW_MARGIN_MS = 10 * 60_000;
 /** "Waiting" in Needs you: nobody has answered for this long. */
@@ -422,6 +422,7 @@ export function dmAiNoSend(c: DmAiContext): { keep: "draft" | "skip"; reason: st
   if (c.friend) return { keep: "skip", reason: "Tagged friend" };
   if (t.status === "done") return { keep: "skip", reason: "Marked done" };
   if (t.lastDirection !== "in") return { keep: "skip", reason: "Someone already replied" };
+  if (c.automationAnswered) return { keep: "skip", reason: "An automation answered this message" };
   if (!t.windowEndsAt || t.windowEndsAt.getTime() - DM_AI_WINDOW_MARGIN_MS <= c.now.getTime()) return { keep: "skip", reason: `The ${dmWindowName(c.platform)} reply window is closing` };
   if (c.platform === "tiktok" && (c.repliesLeft ?? 0) <= 0) return { keep: "skip", reason: "TikTok's 10 replies are used until they write again" };
   if (c.killed) return { keep: "draft", reason: "AI sending is stopped for every account" };
@@ -1420,7 +1421,7 @@ const investorAsks = (facts: Partial<DmAiFacts> | null | undefined): string[] =>
   const told = INVESTOR_ASKS.filter(([f]) => facts?.[f]?.trim()).map(([, q]) => q);
   if (!told.length) return [];
   const open = INVESTOR_ASKS.filter(([f]) => !facts?.[f]?.trim()).map(([, q]) => q);
-  return [`Investor questions they answered, never ask one again: ${told.join("; ")}. Still open, in this order: ${open.join("; ") || "none"}.`];
+  return [`Investor questions they answered, never ask one again: ${told.join("; ")}. Still open, in this order: ${open.join("; ") || "none, so the 1 on 1 message is next unless it was sent"}.`];
 };
 
 /** The part that changes: this account and its style, the live sources only this chat needs, the knowledge picked for it, and its own state. */

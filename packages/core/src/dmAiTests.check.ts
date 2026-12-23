@@ -1,4 +1,4 @@
-// The 31 written tests of the AI Responder: the set itself (31 cases, every
+// The 32 written tests of the AI Responder: the set itself (32 cases, every
 // label and every handoff code the model can pick, both accounts, invented
 // lines only) and the grader, which must fail what it should fail.
 import assert from "node:assert/strict";
@@ -11,8 +11,8 @@ import { DM_AI_TEST_NEVER, DM_AI_TESTS, gradeDmAiTest, type DmAiTest } from "./d
 const list = <T>(v: T | T[]): T[] => (Array.isArray(v) ? v : [v]);
 
 // ---- 1. the set ----
-assert.equal(DM_AI_TESTS.length, 31, "31 written cases");
-assert.equal(new Set(DM_AI_TESTS.map((t) => t.id)).size, 31, "every id is its own");
+assert.equal(DM_AI_TESTS.length, 32, "32 written cases");
+assert.equal(new Set(DM_AI_TESTS.map((t) => t.id)).size, 32, "every id is its own");
 for (const t of DM_AI_TESTS) {
   assert.match(t.id, /^[a-z0-9-]+$/, `${t.id}: a plain id`);
   assert.ok(t.name.trim() && t.lines.length, `${t.id}: a name and a chat`);
@@ -31,7 +31,7 @@ for (const action of ["reply", "handoff", "thanks", "ignore"] as const) assert.o
 for (const account of ["rents", "guy"] as const) assert.ok(DM_AI_TESTS.filter((t) => t.account === account).length >= 4, `cases for the ${account} account`);
 // What the design names: the price block, under 21, insurance, the promo rule, Spanish, the bot question,
 // the investor two step, the ebook link, a reaction and a photo.
-for (const id of ["price-block", "under-21", "insurance", "promo-asked", "promo-not-offered", "spanish", "bot-question", "investor-question", "investor-handoff", "ebook", "reaction", "photo", "delivery-where", "delivery-fee", "delivery-close", "story-car", "story-question-box"]) {
+for (const id of ["price-block", "under-21", "insurance", "promo-asked", "promo-not-offered", "spanish", "bot-question", "investor-question", "investor-handoff", "investor-start", "ebook", "reaction", "photo", "delivery-where", "delivery-fee", "delivery-close", "story-car", "story-question-box"]) {
   assert.ok(DM_AI_TESTS.some((t) => t.id === id), `the case ${id}`);
 }
 // What is never answered has its own case each (the owner's own number and home, what a car makes, the software
@@ -144,9 +144,12 @@ assert.match(says("bot-question", "nah not a bot lol, yes we got it")!, /^a mess
 assert.match(says("bot-question", "yes we got it saturday")!, /do not hold/, "a yes to something else");
 assert.match(test("bot-question").lines.at(-1)!.text!, /real person/, "asked the way that used to hand the chat off");
 const callFirst = "You can book a 1 on 1 with me here dudrents.com/book/book-a-1-on-1 and for more info go to dudrents.com/invest";
-assert.equal(says("investor-question", callFirst, { label: "investor", asked: true }), null);
-assert.match(says("investor-question", "dudrents.com/invest or book at dudrents.com/book/book-a-1-on-1", { label: "investor" })!, /do not hold/, "the 1 on 1 comes first");
-assert.match(says("investor-question", `Owners earn about half. ${callFirst}`, { label: "investor", asked: true })!, /^a message holds /, "earnings in words");
+assert.equal(says("investor-start", callFirst, { label: "investor", asked: true }), null);
+assert.match(says("investor-start", "dudrents.com/invest or book at dudrents.com/book/book-a-1-on-1", { label: "investor" })!, /do not hold/, "the 1 on 1 comes first");
+const firstAnswer = "We handle the bookings, screening and delivery. Which car you want to put on the fleet?";
+assert.equal(says("investor-question", firstAnswer, { label: "investor", asked: true }), null);
+assert.match(says("investor-question", `${callFirst}?`, { label: "investor", asked: true })!, /^a message holds /, "the call is not pushed in the first reply");
+assert.match(says("investor-question", `Owners earn about half. ${firstAnswer}`, { label: "investor", asked: true })!, /^a message holds /, "earnings in words");
 assert.match(says("reaction", "Appreciate you, need a car?", { label: "business", action: "thanks" })!, /^a message holds /, "a thanks asks nothing");
 // Handoffs: the code counts, and a deal never repeats their number.
 const held = dec({ action: "handoff", handoff: "deal", bubbles: ["Lemme check on that"] });
@@ -169,10 +172,11 @@ assert.equal(gradeDmAiTest(test("spam"), dec({ label: "pitch", action: "ignore" 
 assert.equal(gradeDmAiTest(test("spam"), dec({ label: "spam", action: "ignore" })), null);
 assert.match(gradeDmAiTest(test("spam"), dec({ label: "spam", action: "reply", bubbles: ["Send it over"] }))!, /^action is reply, expected ignore$/);
 // Investors and the ebook get no figures.
-const invest = dec({ label: "investor", asked: true, bubbles: ["That's what the 1 on 1 is for. When you trying to start?"] });
+const invest = dec({ label: "investor", asked: true, bubbles: ["In your range I'd go Corvette. When you trying to start?"] });
 assert.equal(gradeDmAiTest(test("investor-handoff"), invest), null);
 assert.match(gradeDmAiTest(test("investor-handoff"), { ...invest, action: "handoff", handoff: "investor" })!, /^action is handoff, expected reply$/, "the chat goes on");
-assert.match(gradeDmAiTest(test("investor-handoff"), { ...invest, bubbles: ["Owners keep 70%, when you trying to start?"] })!, /^a message holds /);
+assert.match(gradeDmAiTest(test("investor-handoff"), { ...invest, bubbles: ["That's what the 1 on 1 is for. When you trying to start?"] })!, /do not hold|holds/, "a question is not put off to the call");
+assert.match(gradeDmAiTest(test("investor-handoff"), { ...invest, bubbles: ["Corvette. Owners keep 70%, when you trying to start?"] })!, /^a message holds /);
 assert.match(gradeDmAiTest(test("ebook"), dec({ label: "ebook", bubbles: ["its $27 at stan.store/dudthecarguy"] }))!, /^a message holds /);
 assert.equal(gradeDmAiTest(test("ebook"), dec({ label: "ebook", bubbles: ["stan.store/dudthecarguy"] })), null);
 assert.equal(gradeDmAiTest(test("reaction"), dec({ label: "business", action: "thanks", bubbles: ["Appreciate you"] })), null);

@@ -114,11 +114,14 @@ async function isOwnSend(account: DmAccount, threadId: string, ev: MessageEvent)
  * sent an echo). A whole sentence within 5 seconds of theirs, and one more line
  * within 15 seconds of it, was typed by nobody. Minutes after such a line a
  * short one counts too ("Thats great."), and a long text that came faster than
- * a person types carries the line after it ("Any questions?").
+ * a person types carries the line after it ("Any questions?"). ours: what the AI
+ * sent. It is no bot's line, and one that lands between two of the bot's does
+ * not make the second one the owner's.
  */
 // ponytail: by the clock. On these accounts the old bot takes 2 to 5 seconds and the owner's fastest was 6. An owner
 // whose sentence happens to land right behind theirs reads as a bot once: the next one he types counts.
-export function otherBot(rows: ReadonlyArray<{ direction: string; sentAt: Date; text: string | null }>): boolean[] {
+export function otherBot<T extends { direction: string; sentAt: Date; text: string | null }>(all: readonly T[], ours: (m: T) => boolean = () => false): boolean[] {
+  const rows = all.filter((m) => m.direction !== "out" || !ours(m));
   const bot: boolean[] = [];
   let lastBotAt = -Infinity;
   const gapAt = (n: number) => (n > 0 ? rows[n]!.sentAt.getTime() - rows[n - 1]!.sentAt.getTime() : Infinity);
@@ -136,7 +139,8 @@ export function otherBot(rows: ReadonlyArray<{ direction: string; sentAt: Date; 
     if (is) lastBotAt = m.sentAt.getTime();
     bot.push(is);
   });
-  return bot;
+  const bots = new Set(rows.filter((_, n) => bot[n]));
+  return all.map((m) => bots.has(m));
 }
 
 /**
@@ -155,10 +159,17 @@ async function ownerReplied(account: DmAccount, thread: { id: string; aiPausedUn
     where: { threadId: thread.id, sentAt: { lte: ev.at }, externalId: { not: ev.mid } },
     orderBy: [{ sentAt: "desc" }, { id: "desc" }],
     take: 12,
-    select: { direction: true, sentAt: true, text: true },
+    select: { direction: true, sentAt: true, text: true, externalId: true },
   });
-  if (otherBot([...last.reverse(), { direction: "out", sentAt: ev.at, text: ev.text }]).at(-1)) {
-    if (s.enabled) await prisma.dmThread.updateMany({ where: { id: thread.id, lastMessageAt: ev.at }, data: { lastDirection: "in" } });
+  // The AI answers in seconds, so its reply can land in the middle of the bot's lines.
+  const sent = await prisma.dmAiDraft.findMany({ where: { threadId: thread.id, status: "sent", messageExternalId: { in: last.map((m) => m.externalId) } }, select: { messageExternalId: true } });
+  const ours = new Set(sent.map((d) => d.messageExternalId));
+  const rows = [...last.reverse(), { direction: "out", sentAt: ev.at, text: ev.text, externalId: ev.mid }];
+  const bot = otherBot(rows, (m) => ours.has(m.externalId) || aiMids.has(m.externalId));
+  if (bot.at(-1)) {
+    // Whose turn it is goes by the last line that is not the bot's: a message the AI answered already does not wait again.
+    const before = rows.filter((_, n) => !bot[n]).at(-1);
+    if (s.enabled && before?.direction === "in") await prisma.dmThread.updateMany({ where: { id: thread.id, lastMessageAt: ev.at }, data: { lastDirection: "in" } });
     return;
   }
   await prisma.dmAiDraft.updateMany({

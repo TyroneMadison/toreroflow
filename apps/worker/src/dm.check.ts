@@ -113,6 +113,7 @@ Object.assign((prisma as Row).dmThread, {
 fake("systemAlert", { upsert: async ({ create }: Row) => (db.alerts.push(create), create) });
 fake("dmAiSettings", { findUnique: async ({ where }: Row) => db.settings.find((s) => s.dmAccountId === where.dmAccountId) ?? null });
 fake("dmAiDraft", {
+  findMany: async ({ where }: Row) => db.drafts.filter((d) => match(d, where)),
   findFirst: async ({ where }: Row) => db.drafts.find((d) => match(d, where)) ?? null,
   updateMany: async ({ where, data }: Row) => {
     const hit = db.drafts.filter((d) => match(d, where));
@@ -387,6 +388,19 @@ assert.deepEqual(otherBot([["in", 0, "Invest"], ["out", 5, BOT], ["out", 20, "An
 const LONG = "Here is a quick breakdown of how it works. ".repeat(12);
 const told = (rows: Array<[string, number, string]>) => otherBot(rows.map(([direction, s, text]) => ({ direction, sentAt: new Date(s * 1000), text })));
 assert.deepEqual(told([["in", 0, "30 days"], ["out", 4, "Got you. Based on that range, here is what we look for."], ["out", 11, "What is your credit range?"], ["in", 14, "700+"], ["out", 18, "Thats great."], ["out", 23, LONG], ["out", 34, "Any questions?"], ["out", 44, "Call me when you can"]]), [false, true, true, false, true, true, true, false]);
+// The AI answers in seconds, so its line lands between two of the bot's. The bot's next line is still the bot's, the AI's is not, and the owner's still counts.
+assert.deepEqual(
+  otherBot([["in", 0, "700+"], ["out", 4, "Got you. Based on that range, here is what we look for."], ["out", 6, "ours"], ["out", 11, "What is your credit range?"], ["out", 40, "Call me when you can"]].map(([direction, s, text]) => ({ direction: direction as string, sentAt: new Date(+s! * 1000), text: text as string })), (m) => m.text === "ours"),
+  [false, true, false, true, false],
+);
+lead.aiPausedUntil = null;
+await deliver([theirs("mid.c0", "invest", NOW - 900, "55501")], ME2);
+await deliver([echo("mid.c1", BOT, NOW - 800, "55501")], ME2);
+sentByAi("mid.c2");
+await deliver([echo("mid.c2", "bet. which car you want to put on the fleet?", NOW - 700, "55501")], ME2);
+assert.equal(lead.lastDirection, "out", "the AI answered them");
+assert.equal(await pausedBy("mid.c3", "What is your credit range?", NOW - 600), null, "the bot's next line pauses nothing");
+assert.equal(lead.lastDirection, "out", "and a message the AI answered does not wait again");
 // With no bot line near it, a quick short answer is the owner's, and so is one an hour after the bot's last.
 assert.deepEqual(told([["in", 0, "yo"], ["out", 4, "Wsp"], ["out", 9, "What you need"]]), [false, false, false]);
 assert.deepEqual(told([["in", 0, "Invest"], ["out", 4, "Hey, wussup! What are you looking to do?"], ["in", 3600, "you there"], ["out", 3604, "Yea"]]), [false, true, false, false]);

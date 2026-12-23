@@ -111,11 +111,11 @@ assert.equal(dmAiSettingsPatchSchema.safeParse({ quietStartHour: 24 }).success, 
 // A stored row past the cap is clamped, and min never exceeds max.
 const clamped = dmAiSettingsOf({ replyDelayMinSec: 900, replyDelayMaxSec: 10 });
 assert.ok(clamped.replyDelayMaxSec <= DM_AI_DELAY_CAP_SEC && clamped.replyDelayMinSec <= clamped.replyDelayMaxSec);
-// Every reply waits the same 47.5 s, whatever the row holds.
-assert.equal(DM_AI_REPLY_WAIT_MS, 47_500);
-assert.equal(dmAiDelayMs({ replyDelayMinSec: 20, replyDelayMaxSec: 90 }), 47_500);
-assert.equal(dmAiDelayMs({ replyDelayMinSec: 0, replyDelayMaxSec: 0 }), 47_500);
-assert.equal(dmAiDelayMs(), 47_500);
+// Every reply waits the same 5 s, whatever the row holds.
+assert.equal(DM_AI_REPLY_WAIT_MS, 5_000);
+assert.equal(dmAiDelayMs({ replyDelayMinSec: 20, replyDelayMaxSec: 90 }), 5_000);
+assert.equal(dmAiDelayMs({ replyDelayMinSec: 0, replyDelayMaxSec: 0 }), 5_000);
+assert.equal(dmAiDelayMs(), 5_000);
 
 // ---- 3. handoff rules and quiet hours ----
 const topics = { handoffTopics: [...DM_AI_DEFAULTS.handoffTopics], handoffWords: [] as string[] };
@@ -194,7 +194,7 @@ assert.equal(dmAiNoDraft(ctx({}, { aiPausedUntil: new Date(now.getTime() - 1) })
 assert.ok(dmAiNoDraft(ctx({ friend: true })), "friends are never answered");
 assert.ok(dmAiNoDraft(ctx({}, { lastDirection: "out" })), "only when they spoke last (one reply per message)");
 assert.equal(dmAiNoSend(ctx({}, { lastDirection: "out" }))?.keep, "skip", "someone replied in the meantime");
-assert.equal(DM_AI_QUIET_MS, 30_000, "the AI starts writing 30 s after their last message, so the reply is ready at 47.5 s");
+assert.equal(DM_AI_QUIET_MS, 1_500, "the AI starts writing as their message comes in, so the answer is there within 7 s");
 assert.ok(DM_AI_QUIET_MS < DM_AI_REPLY_WAIT_MS);
 assert.ok(dmAiNoDraft(ctx({}, { lastInboundAt: new Date(now.getTime() - DM_AI_QUIET_MS + 1000) })), "waits until the chat goes quiet");
 assert.equal(dmAiNoDraft(ctx({}, { lastInboundAt: new Date(now.getTime() - DM_AI_QUIET_MS) })), null, "and writes once it is");
@@ -467,6 +467,14 @@ assert.match(asksOf("investor", { ready: "30 to 60 days", credit: "700+", age: "
 assert.doesNotMatch(asksOf("investor", {}) + asksOf("booking", { car: "Urus" }), /Investor questions/);
 assert.equal(moneyGuard("investor", "Repairs are on the owner. We can put part of each rental in a reserve to cover it, anything over that is on you"), false, "who pays for repairs is told");
 assert.equal(moneyGuard("investor", "We put $50 from each rental in a maintenance reserve"), true, "the amount is not");
+// What the answers tell an investor passes the guard, so no answer turns into a handoff.
+for (const b of [
+  "In your range I'd go Corvette. Newest body style, low miles, clean title, loud color", "in your range i'd go c8. AMGs and M BMWs rent good out here too",
+  "We handle the marketing, bookings, screening, delivery and cleaning. You cover the car payment, insurance and repairs",
+  "Regular personal insurance is fine, and we check the renter's before every rental",
+  "Depends on the car and how often it goes out. We go over the numbers on the 1 on 1",
+  "The car in your name, not leased, two sets of keys, service history and a tracker with a kill switch, we help with that",
+]) assert.equal(moneyGuard("investor", b), false, b);
 for (const [part, heads] of [
   [other.live, ["Today is", "Coming days:", "LIVE\n", "LIVE SOURCE:", "You may send these links"]],
   [other.volatile, ["THIS ACCOUNT", "The Live section was read", "LIVE, more", "PICKED KNOWLEDGE", "THIS CHAT"]],

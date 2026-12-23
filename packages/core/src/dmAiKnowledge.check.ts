@@ -734,6 +734,10 @@ assert.equal((await turn("booked it", {}, { label: "investor", bubbles: [`bet, i
 const asks = { ...investing, label: "investor" as const, lines: [{ direction: "in" as const, text: "Invest" }, { direction: "out" as const, text: both1 }] };
 const next = await turn(null, {}, { label: "investor", bubbles: ["which car you want to put on the fleet?"], asked: true }, { ...asks, event: "follow1" });
 assert.match(next.prompt.volatile, /^About this turn: follow-up 1 of 2\. This investor has not answered for 10 minutes\./m);
+// The last follow-up brings the link to an investor who never got it, and only to that one.
+const last2 = async (out: string) => (await turn(null, {}, { label: "investor", bubbles: ["lmk"] }, { ...asks, event: "follow2", lines: [asks.lines[0]!, { direction: "out", text: out }] })).prompt.volatile;
+assert.match(await last2("which car you want to put on the fleet?"), /^About this turn: follow-up 2 of 2.*does not have the 1 on 1 link yet/m);
+assert.doesNotMatch(await last2(both1), /does not have the 1 on 1 link yet/);
 assert.match((await turn(null, {}, {}, { ...asks, event: "follow2" })).prompt.volatile, /^About this turn: follow-up 2 of 2, the last one\./m);
 assert.match((await turn(null, {}, {}, { ...asks, label: "booking", event: "follow1" })).prompt.volatile, /They have not answered for 10 minutes\. Write one short message in the account's style, with no pressure\. Never ask your last question again/, "a renter's follow-up is as it was");
 assert.doesNotMatch(JSON.stringify((await turn("ok but how do i start investing", {}, { label: "investor", bubbles: ["when you trying to start?"], asked: true }, { ...investing, label: "investor" })).prompt), /Ebook\.pdf|free answer/);

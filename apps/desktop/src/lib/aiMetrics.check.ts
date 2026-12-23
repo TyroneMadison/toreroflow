@@ -126,7 +126,7 @@ eq(queueNote(row({}), [acct({ accountId: "fb", platform: "facebook" })]), '"Hi! 
 eq(queueNote(row({ why: "handoff", preview: null, reason: "Asked about price" }), []), "Asked about price", "handoff line");
 
 // ---- AI Responder: the Home band, the setup checklist, a refused deploy (mockups Home, Main, PhoneSetup) ----
-eq([REPLY_WAIT_TEXT, FOLLOW_TEXT], ["47.5 seconds", "10 and 20 minutes"], "the wait and the follow-ups the screens name");
+eq([REPLY_WAIT_TEXT, FOLLOW_TEXT], ["5 seconds", "10 and 20 minutes"], "the wait and the follow-ups the screens name");
 // Off by default, in red, for accounts nobody deployed. On is green with the word written out.
 const two = [acct({ handle: "one" }), acct({ accountId: "b", handle: "two" })];
 eq(responderBand(two, null), { state: "off", pill: { cls: "bad", label: "Off" }, line: "Off on both accounts. No replies or follow-ups go out.", short: "Off on both. Chats wait for a person" }, "nothing deployed: Off");
