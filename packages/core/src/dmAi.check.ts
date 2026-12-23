@@ -469,7 +469,7 @@ assert.equal(moneyGuard("investor", "Repairs are on the owner. We can put part o
 assert.equal(moneyGuard("investor", "We put $50 from each rental in a maintenance reserve"), true, "the amount is not");
 // What the answers tell an investor passes the guard, so no answer turns into a handoff.
 for (const b of [
-  "In your range I'd go Corvette. Newest body style, low miles, clean title, loud color", "in your range i'd go c8. AMGs and M BMWs rent good out here too",
+  "In your range I'd go Corvette. Newest body style, low miles, clean title", "in your range i'd go c8. AMGs and M BMWs rent good out here too",
   "We handle the marketing, bookings, screening, delivery and cleaning. You cover the car payment, insurance and repairs",
   "Regular personal insurance is fine, and we check the renter's before every rental",
   "Depends on the car and how often it goes out. We go over the numbers on the 1 on 1",

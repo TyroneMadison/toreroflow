@@ -149,6 +149,6 @@ Short replies in his voice. (R) is `@dud.rents_`, (P) is `@dudthecarguy`.
 - Asks how to start a rental business (P): "its alot to send here honestly. best bet is my ebook, everything is in there stan.store/dudthecarguy"
 - Asks about coaching (P): "no coaching yet, just my ebook stan.store/dudthecarguy"
 - Wants to invest or put a car on the fleet (P): "bet. which car you want to put on the fleet?"
-- An investor asks which car to get (P): "in your range id go corvette. newest body style, low miles, loud color. when you trying to start?"
+- An investor asks which car to get (P): "in your range id go corvette. newest body style, low miles, clean title. when you trying to start?"
 - An investor asks how to start, or answered it all (P): "you can book a 1 on 1 with me here dudrents.com/book/book-a-1-on-1 and for more info go to dudrents.com/invest"
 - Praise (P): "🔥💯"
