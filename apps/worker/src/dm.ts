@@ -146,43 +146,39 @@ export function otherBot<T extends { direction: string; sentAt: Date; text: stri
 
 /**
  * Who wrote an outgoing message, and whose turn it is after it. An old keyword bot is not the owner: its lines must
- * not keep the AI out of the chat, and their message still waits for an answer. turn null: left as it is, because
- * the AI's own send says whose turn it is once it is done (aiReplies.ts), and a message of theirs may have come in between.
+ * not keep the AI out of the chat, and their message still waits for an answer. turn null: left as it is. The AI's
+ * own send says whose turn it is once it is done (aiReplies.ts), and a bot's line changes nothing about that.
  */
 async function writerOf(account: DmAccount, threadId: string, ev: MessageEvent): Promise<{ owner: boolean; turn: "in" | "out" | null }> {
   const own = await isOwnSend(account, threadId, ev);
   if (own) return { owner: false, turn: own === "ai" ? null : "out" };
-  const last = await prisma.dmMessage.findMany({
-    where: { threadId, sentAt: { lte: ev.at }, externalId: { not: ev.mid } },
-    orderBy: [{ sentAt: "desc" }, { id: "desc" }],
-    take: 12,
-    select: { direction: true, sentAt: true, text: true, externalId: true },
-  });
-  // The AI answers in seconds, so its reply can land in the middle of the bot's lines.
-  const ours = await aiLines(threadId, last);
-  const rows = [...last.reverse(), { direction: "out", sentAt: ev.at, text: ev.text, externalId: ev.mid }];
-  const bot = otherBot(rows, (m) => ours.has(m.externalId));
-  if (!bot.at(-1)) return { owner: true, turn: "out" };
-  // Whose turn it is goes by the last line that is not the bot's: a message the AI answered already does not wait again.
-  const waits = rows.filter((_, n) => !bot[n]).at(-1)?.direction === "in" && !!(await prisma.dmAiSettings.findUnique({ where: { dmAccountId: account.id } }))?.enabled;
-  return { owner: false, turn: waits ? "in" : "out" };
+  const rows = await writers(threadId, { sentAt: { lte: ev.at } });
+  if (rows.find((m) => m.externalId === ev.mid)?.by !== "bot") return { owner: true, turn: "out" };
+  return { owner: false, turn: (await prisma.dmAiSettings.findUnique({ where: { dmAccountId: account.id } }))?.enabled ? null : "out" };
 }
 
-/** Which of these messages the AI sent. */
-async function aiLines(threadId: string, rows: ReadonlyArray<{ externalId: string }>): Promise<Set<string>> {
+/** The newest messages of a chat, oldest first, with who wrote each one: them, the AI, an old keyword bot, or a person on our side. */
+async function writers(threadId: string, where: Prisma.DmMessageWhereInput = {}): Promise<Array<{ externalId: string; sentAt: Date; by: "them" | "ai" | "bot" | "us" }>> {
+  const rows = await prisma.dmMessage.findMany({
+    where: { threadId, ...where },
+    orderBy: [{ sentAt: "desc" }, { id: "desc" }],
+    take: 13,
+    select: { direction: true, sentAt: true, text: true, externalId: true },
+  });
+  rows.reverse();
   const sent = await prisma.dmAiDraft.findMany({ where: { threadId, status: "sent", messageExternalId: { in: rows.map((m) => m.externalId) } }, select: { messageExternalId: true } });
-  return new Set([...sent.map((d) => d.messageExternalId!), ...rows.map((m) => m.externalId).filter((id) => aiMids.has(id))]);
+  // The AI answers in seconds, so its reply can land in the middle of the bot's lines.
+  const ours = new Set(sent.map((d) => d.messageExternalId));
+  const ai = (m: { externalId: string }) => ours.has(m.externalId) || aiMids.has(m.externalId);
+  const bot = otherBot(rows, ai);
+  return rows.map((m, n) => ({ externalId: m.externalId, sentAt: m.sentAt, by: m.direction === "in" ? "them" : ai(m) ? "ai" : bot[n] ? "bot" : "us" }));
 }
 
 /**
- * A message of theirs that reached us after a newer one of ours: it still waits when all that came after it are
- * replies of the AI, which were written without it. A person who wrote after it has seen it.
+ * A message of theirs that reached us after a newer one of ours: it still waits, because the AI's replies after it
+ * were written without it and an old bot answers nobody. A person who wrote after it has seen it.
  */
-async function missedByAi(threadId: string, at: Date): Promise<boolean> {
-  const after = await prisma.dmMessage.findMany({ where: { threadId, direction: "out", sentAt: { gte: at } }, select: { externalId: true }, take: 12 });
-  const ours = after.length ? await aiLines(threadId, after) : null;
-  return !!ours && after.every((m) => ours.has(m.externalId));
-}
+const missedByAi = async (threadId: string, at: Date): Promise<boolean> => (await writers(threadId)).every((m) => m.by !== "us" || m.sentAt < at);
 
 /**
  * The owner answered a chat himself (A1). What the AI had waiting from before

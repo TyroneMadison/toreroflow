@@ -1933,6 +1933,10 @@ await draftQuietThreads(at(62));
 assert.equal(db.drafts.length, 2, "and it gets its own answer");
 const crossed = JSON.stringify(writes.at(-1));
 assert.ok(crossed.lastIndexOf("and on Sundays?") > crossed.lastIndexOf(String(sends()[0]!.body!.message.text)), "read after the reply that never saw it");
+says(cross, "for this weekend", 64);
+await draftQuietThreads(at(66));
+const onceMore = JSON.stringify(writes.at(-1));
+assert.ok(onceMore.lastIndexOf("for this weekend") > onceMore.lastIndexOf("and on Sundays?") && onceMore.lastIndexOf("and on Sundays?") > onceMore.lastIndexOf(String(sends()[0]!.body!.message.text)), "also once they wrote one more");
 // Chats that need nothing in this pass do not take the places of a new lead.
 reset();
 settings({ enabled: true, mode: "autopilot" });

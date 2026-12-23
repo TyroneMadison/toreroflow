@@ -89,7 +89,7 @@ fake("dmMessage", {
     return row;
   },
   findMany: async ({ where, take }: Row) =>
-    db.messages.filter((m) => m.threadId === where.threadId && m.externalId !== where.externalId?.not && (!where.direction || m.direction === where.direction) && +m.sentAt <= +(where.sentAt.lte ?? Infinity) && +m.sentAt >= +(where.sentAt.gte ?? 0)).sort((a, b) => +b.sentAt - +a.sentAt).slice(0, take),
+    db.messages.filter((m) => m.threadId === where.threadId && +m.sentAt <= +(where.sentAt?.lte ?? Infinity)).sort((a, b) => +b.sentAt - +a.sentAt).slice(0, take),
   // Any message of theirs in a chat (their first ever), or with an order their newest one that is still there.
   findFirst: async ({ where, orderBy }: Row) =>
     where.threadId
@@ -411,6 +411,20 @@ assert.equal(lead.lastDirection, "in", "the send itself writes that, once it is 
 lead.lastDirection = "out";
 await deliver([theirs("mid.e2", "or an amg", NOW + 3_000, "55501")], ME2);
 assert.deepEqual([lead.lastDirection, +lead.lastInboundAt], ["in", NOW + 3_000]);
+// An old bot's line after it answered nobody either.
+await deliver([theirs("mid.e5", "yo", NOW + 10_000, "55501")], ME2);
+await deliver([echo("mid.e6", BOT, NOW + 13_000, "55501")], ME2);
+sentByAi("mid.e7");
+await deliver([echo("mid.e7", "wsp. which car", NOW + 16_000, "55501")], ME2);
+lead.lastDirection = "out";
+await deliver([theirs("mid.e8", "how much do I need to start", NOW + 12_000, "55501")], ME2);
+assert.equal(lead.lastDirection, "in");
+// Nor does the bot's next line take it off the list: they wrote right before the AI's reply left.
+await deliver([theirs("mid.e9", "and where are you at", NOW + 18_000, "55501")], ME2);
+sentByAi("mid.e10");
+await deliver([echo("mid.e10", "bet", NOW + 19_000, "55501")], ME2);
+await deliver([echo("mid.e11", "What is your credit range? We look at 700 and up", NOW + 21_000, "55501")], ME2);
+assert.deepEqual([lead.lastDirection, lead.aiPausedUntil], ["in", null]);
 // A person who wrote after it has seen it.
 lead.aiPausedUntil = null;
 await deliver([echo("mid.e4", "call me tomorrow and we go over it", NOW + 40_000, "55501")], ME2);

@@ -301,32 +301,39 @@ async function chatOf(
   // ponytail: told apart by the words, because a draft row holds only the id of its first message. A line the owner
   // typed in the very words of an AI reply reads as the AI's here (the pause and the send gates go by the message
   // id, dm.ts isOwnSend, so they are not fooled). Keep every sent id on the row if the model must know that too.
-  const aiSent = await prisma.dmAiDraft.findMany({ where: { threadId: t.id, status: "sent", sentHow: "auto", kind: { not: "like" } }, orderBy: { sentAt: "desc" }, take: DM_AI_HISTORY, select: { bubbles: true, forExternalId: true } });
+  const aiSent = await prisma.dmAiDraft.findMany({ where: { threadId: t.id, status: "sent", sentHow: "auto", kind: { not: "like" } }, orderBy: { sentAt: "desc" }, take: DM_AI_HISTORY, select: { bubbles: true, forExternalId: true, messageExternalId: true } });
   const ours = new Set(aiSent.flatMap((d) => d.bubbles));
   if (t.source === "native") {
-    const rows = await prisma.dmMessage.findMany({
+    const stored = await prisma.dmMessage.findMany({
       where: { threadId: t.id, unsentAt: null, status: "sent" },
       orderBy: [{ sentAt: "desc" }, { id: "desc" }],
       take: DM_AI_HISTORY,
     });
-    rows.reverse();
+    stored.reverse();
     // An old keyword bot's lines are nobody's answer: what it said right after their newest message is left out, so that message still gets one.
-    const bot = otherBot(rows, (m) => ours.has(m.text ?? ""));
-    while (bot.at(-1)) (bot.pop(), rows.pop());
-    // What they wrote while our last reply was on its way stands after it: that reply never saw it.
-    let k = rows.length;
-    while (k && rows[k - 1]!.direction === "out" && !bot[k - 1] && ours.has(rows[k - 1]!.text ?? "")) k--;
-    const answered = rows.findIndex((m) => m.externalId === aiSent[0]?.forExternalId.split("#")[0]);
-    if (answered >= 0 && k < rows.length && rows.slice(answered + 1, k).every((m) => m.direction === "in")) rows.push(...rows.splice(answered + 1, k - answered - 1));
+    const flags = otherBot(stored, (m) => ours.has(m.text ?? ""));
+    const bot = new Set(stored.filter((_, n) => flags[n]));
+    while (bot.has(stored.at(-1)!)) stored.pop();
+    // What they wrote while a reply of ours was on its way stands after it: that reply never saw it.
+    const rows: typeof stored = [];
+    for (const m of stored) {
+      const text = m.text ?? "";
+      const reply = m.direction === "out" && !bot.has(m) ? (aiSent.find((d) => d.messageExternalId === m.externalId) ?? aiSent.find((d) => d.bubbles.includes(text))) : undefined;
+      const base = reply?.forExternalId.split("#")[0];
+      const unseen: typeof stored = [];
+      if (rows.some((x) => x.externalId === base))
+        for (let n = rows.length - 1; rows[n]!.externalId !== base && (rows[n]!.direction === "in" || bot.has(rows[n]!)); n--) if (rows[n]!.direction === "in") unseen.unshift(...rows.splice(n, 1));
+      rows.push(m, ...unseen);
+    }
     const last = [...rows].reverse().find((m) => m.direction === "in");
     const stories = rows.some((m) => storyReplyOf(m.attachments)) ? await knownStories(t.dmAccount.client.agencyId, t.dmAccountId) : null;
     return {
       // A voice note is read as its words, once they are stored, and a story reply with what the story shows.
-      lines: rows.map((m, n) => ({
+      lines: rows.map((m) => ({
         direction: m.direction === "out" ? "out" : "in",
         text: m.text || m.transcript,
         kinds: kindsOf(m.attachments),
-        owner: m.direction === "out" && !ours.has(m.text ?? "") && !bot[n],
+        owner: m.direction === "out" && !ours.has(m.text ?? "") && !bot.has(m),
         voice: !m.text && !!m.transcript,
         story: m.direction === "in" ? stories?.get(storyReplyOf(m.attachments)?.id ?? "") : undefined,
       })),
@@ -1245,6 +1252,10 @@ export async function sendDueDrafts(now = new Date()): Promise<number> {
     const token = tokenOf(t.dmAccount)!;
     const recipientId = t.contact.externalId;
     const mids: string[] = [];
+    // C20: "we spoke last" only if they have not written since the check. A message of theirs that came in
+    // while this one went out keeps the chat on their side, and the next tick answers it.
+    const { id: threadId, lastInboundAt } = t;
+    const spoke = (text: string) => prisma.dmThread.updateMany({ where: { id: threadId, lastInboundAt }, data: { lastMessageAt: clock(), lastPreview: previewOf(text, []), lastDirection: "out" } });
     try {
       for (const [k, text] of bubbles.entries()) {
         if (settings.typing) {
@@ -1270,6 +1281,7 @@ export async function sendDueDrafts(now = new Date()): Promise<number> {
     } catch (e) {
       if (e instanceof InstagramError && e.tokenInvalid) await markRevoked(t.dmAccount, e.message);
       const windowClosed = e instanceof InstagramError && e.windowClosed;
+      if (mids.length) await spoke(bubbles[mids.length - 1]!);
       await finish({
         status: mids.length ? "sent" : windowClosed ? "skipped" : "failed",
         sentHow: mids.length ? "auto" : null,
@@ -1279,12 +1291,7 @@ export async function sendDueDrafts(now = new Date()): Promise<number> {
       });
       return;
     }
-    // C20: "we spoke last" only if they have not written since the check. A message of theirs that came in
-    // while this one went out keeps the chat on their side, and the next tick answers it.
-    await prisma.dmThread.updateMany({
-      where: { id: t.id, lastInboundAt: t.lastInboundAt },
-      data: { lastMessageAt: clock(), lastPreview: previewOf(bubbles[bubbles.length - 1] ?? "", []), lastDirection: "out" },
-    });
+    await spoke(bubbles[bubbles.length - 1] ?? "");
     await publishDmEvent({ clientId: t.dmAccount.clientId, threadId: t.id, kind: "out" });
     if (d.stage && d.stage !== t.contact.stage) await prisma.dmContact.update({ where: { id: t.contactId }, data: { stage: d.stage } });
     const sentAt = clock();

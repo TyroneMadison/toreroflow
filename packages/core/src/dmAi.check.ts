@@ -464,9 +464,9 @@ assert.doesNotMatch(owner.volatile, /could not be read just now|About this turn/
 // An investor's answered questions are spelled out: the model asked "when you trying to start?" of one who had told it.
 const asksOf = (label: "investor" | "booking", facts: Record<string, string>) => dmAiPrompt(promptOf({ ...dud, label, facts })).volatile;
 assert.doesNotMatch(asksOf("investor", { journey: "owns a Huracan" }), /put down/, "an owner puts nothing down");
-for (const journey of ["wants to buy one", "new to this", "has no car yet"]) assert.match(asksOf("investor", { journey }), /put down/);
-for (const b of ["in your range id go c8 or a gle 53", "amg gt 63 or an m4", "720s or an m440i", "2 sets of keys, service history", "porsche 911"]) assert.equal(moneyGuard("investor", b), false, b);
-for (const b of ["you get 63", "gle 53 makes 3000", "720 a day", "we do 65 you do 35", "ferrari 500 a day", "2 grand"]) assert.equal(moneyGuard("investor", b), true, b);
+for (const journey of ["wants to buy one", "new to this", "has no car yet", "has never done this before", "has 20k saved, new to this", "got a friend doing it"]) assert.match(asksOf("investor", { journey }), /put down/);
+for (const b of ["in your range id go c8 or a gle 53", "amg gt 63 or an m4", "720s or an m440i", "2 sets of keys, service history", "porsche 911", "gle 53/gt 63, both rent good", "a gle 53 is a good one to start"]) assert.equal(moneyGuard("investor", b), false, b);
+for (const b of ["you get 63", "gle 53 makes 3000", "720 a day", "we do 65 you do 35", "ferrari 500 a day", "2 grand", "on the gle 65 goes to you, the rest to us", "sl 65 to the owner", "we keep gt 35 you keep the rest", "huracans rent in the 750s", "amg 45,000", "gle 63k"]) assert.equal(moneyGuard("investor", b), true, b);
 assert.match(asksOf("investor", { ready: "30 to 60 days", credit: "700+", age: "30" }), /^Investor questions they answered, never ask one again: when they want to start; their credit\. Still open, in this order: which car; what they want to make a month; own a car, buying one or new to this; how much they can put down; how they heard about us\.$/m);
 assert.doesNotMatch(asksOf("investor", {}) + asksOf("booking", { car: "Urus" }), /Investor questions/);
 assert.equal(moneyGuard("investor", "Repairs are on the owner. We can put part of each rental in a reserve to cover it, anything over that is on you"), false, "who pays for repairs is told");
@@ -656,6 +656,8 @@ for (const b of ["Owners keep 70 and we take 30", "Its a 70/30 split", "50/50", 
 for (const b of ["1797/3 days with pick up", "+ 1000 refundable deposit", "Comes with 100 miles a day", "Its 899 a day", "Code NEWYEAR gets you 15% off", "Bring it back with a quarter tank", "You get 100 miles a day", "That makes it 899 a day", "24/7 pick up"]) {
   for (const label of ["booking", "business", null] as const) assert.equal(moneyGuard(label, b), false, `a rental line is not earnings, label ${label}: ${b}`);
 }
+for (const [b, to] of [["Yea a porsche 911 works. When you trying to start?", "reply"], ["In your range a 720s or an m440i. When you trying to start?", "reply"], ["A 911 makes 9110 a month", "handoff"], ["We pay 720 a day for a 720s", "handoff"]] as const)
+  assert.equal(dmAiGuard(read({ label: "investor", bubbles: [b] }), { allowed: ["C8, Urus, 2026"] }).action, to, b);
 const splitOut = dmAiGuard(read({ label: "booking", bubbles: ["Owners keep 70 and we take 30"] }), { locked: "booking" });
 assert.deepEqual([splitOut.action, splitOut.handoff], ["handoff", "other"], "a booking label, locked or picked, does not let a split out");
 // The card fee is the website's own percent, not a split, however the line is worded.

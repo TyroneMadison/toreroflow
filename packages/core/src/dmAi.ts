@@ -933,8 +933,10 @@ const PHONE_SHAPE = /\(?\b\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}\b/g;
 /** The name of the call, "1 on 1", "1on1" or "1 a 1": not a figure. */
 const ONE_ON_ONE = /\b1\s?(?:-?on-?|:|-?a-?|to)\s?1s?\b/gi;
 /** A car's name, "C8" or "SF90": letters, then digits. An amount (10k) starts with its digit. */
-const CAR_NAME =
-  /\b(?:[a-z]{1,3}\d{1,3}|[mx]?[1-8]\d{2}[ie]|(?:570|620|650|675|720|750|765)(?:s|r|lt)|(?:amg|gl[abces]|gt[cs]?|cl[as]|sl)\s(?:amg\s)?(?:35|43|45|53|55|63|65)(?:\s?s)?|porsche\s9(?:11|18|92)|ferrari\s(?:296|458|488|812)|2\ssets?(?=\sof\skeys))\b/gi;
+const CAR_NAME = /\b[a-z]{1,3}\d{1,3}\b/gi;
+/** A model name whose number stands apart or has three digits: "GLE 53", "720S", "M440i", "Porsche 911". Never one a share or a price can follow ("the GLE 65 goes to you"). */
+const CAR_NUMBER =
+  /\b(?:[mx]?[1-8]\d{2}[ie]|570s|600lt|620r|650s|675lt|720s|765lt|(?:amg|gl[abces]|gt[cs]?|cl[as]|sl)\s(?:amg\s)?(?:35|43|45|53|55|63|65)|porsche\s9(?:11|18|92)|ferrari\s(?:296|458|488|812)|2\ssets?(?=\sof\skeys))\b(?!\s?(?:[%$\d]|[,.\/-]\d|(?:k|goes|you|we|us|me|a|per|percent|each|bucks|dollars|grand|(?:to|for|is)\s(?:you|us|me|yours|ours|mine|the\sowner))\b))/gi;
 /** Two small numbers close together that add up to 100, however they are joined: "keep 70 and we keep 30", "50 to 50". With `uneven`, 50 and 50 do not count. */
 const splitPair = (bubble: string, uneven = false): boolean =>
   [...bubble.matchAll(/(?<![\d.])(\d{1,2})(?=(?!\d)[^\d$.]{1,15}(\d{1,2})(?![\d.]))/g)].some((m) => Number(m[1]) + Number(m[2]) === 100 && !(uneven && m[1] === m[2]));
@@ -1013,7 +1015,7 @@ const earnings = (bubble: string): boolean => {
 export const moneyGuard = (label: DmAiLabel | null, bubble: string): boolean =>
   earnings(bubble) ||
   (label === "investor" || label === "ebook"
-    ? MONEY_RE.test(bubble.replace(LINK_RE, "").replace(PHONE_SHAPE, "").replace(ONE_ON_ONE, "").replace(CAR_NAME, ""))
+    ? MONEY_RE.test(bubble.replace(LINK_RE, "").replace(PHONE_SHAPE, "").replace(ONE_ON_ONE, "").replace(CAR_NUMBER, "").replace(CAR_NAME, ""))
     : label === "business" && (PCT_RE.test(cardFee(bubble)) || splitPair(cardFee(bubble), true)));
 
 // "Are you a bot?" gets an honest answer. These are the words of a reply that says otherwise.
@@ -1118,7 +1120,7 @@ export function dmAiGuard({ react, ...d }: DmAiDecision, ctx: DmAiGuardCtx = {})
   // The chat's own car, for a price with no car named beside it: the quote's, else the one the known facts name.
   const chatCars = cars.filter((c) => c.slug === d.quote.slug);
   const price: DmAiPriceCtx = { filled: dmAiNumbers(money), totals, cars, chatCars: chatCars.length ? chatCars : [...new Set(carsNamed(d.facts.car, cars).map((n) => n.car))], fees: ctx.fees };
-  const known = bubbles.filter((b) => numbersGuard(b, allowed, priced, price) === null);
+  const known = bubbles.filter((b) => numbersGuard(label === "investor" ? b.replace(CAR_NUMBER, " ") : b, allowed, priced, price) === null);
   if (known.length < bubbles.length) hand("deal", "The reply held a number the website does not give", known);
   const clean = bubbles.filter((b) => !moneyGuard(label, b));
   if (clean.length && clean.length < bubbles.length) bubbles = clean;
@@ -1422,7 +1424,7 @@ const investorAsks = (facts: Partial<DmAiFacts> | null | undefined): string[] =>
   const told = INVESTOR_ASKS.filter(([f]) => facts?.[f]?.trim()).map(([, q]) => q);
   if (!told.length) return [];
   // Someone who owns the car puts nothing down.
-  const owns = /^(?:already\s)?(?:owns?|has|have|got)\b/i.test(facts?.journey?.trim() ?? "") && !/\b(?:no|not|none|want|looking|buying)\b/i.test(facts?.journey ?? "");
+  const owns = /^(?:already\s)?(?:owns?\b|(?:has|have|got)\s(?:(?:an?|the|their|his|her|my|one|two|\d+)\s)?(?:cars?|vehicles?)\b)/i.test(facts?.journey?.trim() ?? "") && !/\b(?:no|not|none|want|looking|buying)\b/i.test(facts?.journey ?? "");
   const open = INVESTOR_ASKS.filter(([f]) => !facts?.[f]?.trim() && !(owns && f === "down")).map(([, q]) => q);
   return [`Investor questions they answered, never ask one again: ${told.join("; ")}. Still open, in this order: ${open.join("; ") || "none, so the 1 on 1 message is next unless it was sent"}.`];
 };
