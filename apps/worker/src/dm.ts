@@ -112,16 +112,29 @@ async function isOwnSend(account: DmAccount, threadId: string, ev: MessageEvent)
  * Which messages of a chat, oldest first, another automation on the account
  * wrote (an old keyword bot in a tool of its own: Instagram does not say who
  * sent an echo). A whole sentence within 5 seconds of theirs, and one more line
- * within 15 seconds of it, was typed by nobody.
+ * within 15 seconds of it, was typed by nobody. Minutes after such a line a
+ * short one counts too ("Thats great."), and a long text that came faster than
+ * a person types carries the line after it ("Any questions?").
  */
 // ponytail: by the clock. On these accounts the old bot takes 2 to 5 seconds and the owner's fastest was 6. An owner
 // whose sentence happens to land right behind theirs reads as a bot once: the next one he types counts.
 export function otherBot(rows: ReadonlyArray<{ direction: string; sentAt: Date; text: string | null }>): boolean[] {
   const bot: boolean[] = [];
+  let lastBotAt = -Infinity;
+  const gapAt = (n: number) => (n > 0 ? rows[n]!.sentAt.getTime() - rows[n - 1]!.sentAt.getTime() : Infinity);
+  // 100 characters and up, over 25 a second: nobody types that.
+  const untyped = (n: number) => (rows[n]!.text ?? "").length >= Math.max(100, (gapAt(n) / 1000) * 25);
   rows.forEach((m, n) => {
     const before = rows[n - 1];
-    const gap = before ? m.sentAt.getTime() - before.sentAt.getTime() : Infinity;
-    bot.push(m.direction === "out" && !!before && (before.direction === "in" ? gap <= 5_000 && (m.text ?? "").length >= 25 : !!bot[n - 1] && rows[n - 2]?.direction === "in" && gap <= 15_000));
+    const gap = gapAt(n);
+    const is =
+      m.direction === "out" &&
+      !!before &&
+      (before.direction === "in"
+        ? gap <= 5_000 && ((m.text ?? "").length >= 25 || m.sentAt.getTime() - lastBotAt <= 10 * 60_000)
+        : !!bot[n - 1] && gap <= 15_000 && (rows[n - 2]?.direction === "in" || untyped(n - 1)));
+    if (is) lastBotAt = m.sentAt.getTime();
+    bot.push(is);
   });
   return bot;
 }
@@ -141,7 +154,7 @@ async function ownerReplied(account: DmAccount, thread: { id: string; aiPausedUn
   const last = await prisma.dmMessage.findMany({
     where: { threadId: thread.id, sentAt: { lte: ev.at }, externalId: { not: ev.mid } },
     orderBy: [{ sentAt: "desc" }, { id: "desc" }],
-    take: 6,
+    take: 12,
     select: { direction: true, sentAt: true, text: true },
   });
   if (otherBot([...last.reverse(), { direction: "out", sentAt: ev.at, text: ev.text }]).at(-1)) {

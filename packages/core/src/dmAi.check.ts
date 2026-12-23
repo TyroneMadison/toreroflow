@@ -461,6 +461,12 @@ assert.match(other.volatile, /^Label so far: booking \(Booking lead\), set by a 
 assert.ok(owner.live.endsWith("\n\nLIVE\n(none)"), "no links line when there are none");
 assert.match(owner.volatile, /^The Live section was read [^\n]*\.\n\nPICKED KNOWLEDGE \(for this chat\)\n\(none\)\n\nTHIS CHAT\nLabel so far: none yet\nKnown facts: none yet$/m);
 assert.doesNotMatch(owner.volatile, /could not be read just now|About this turn/, "no failed line and no hint when there is none");
+// An investor's answered questions are spelled out: the model asked "when you trying to start?" of one who had told it.
+const asksOf = (label: "investor" | "booking", facts: Record<string, string>) => dmAiPrompt(promptOf({ ...dud, label, facts })).volatile;
+assert.match(asksOf("investor", { ready: "30 to 60 days", credit: "700+", age: "30" }), /^Investor questions they answered, never ask one again: when they want to start; their credit\. Still open, in this order: which car; what they want to make a month; own a car, buying one or new to this; how much they can put down; how they heard about us\.$/m);
+assert.doesNotMatch(asksOf("investor", {}) + asksOf("booking", { car: "Urus" }), /Investor questions/);
+assert.equal(moneyGuard("investor", "Repairs are on the owner. We can put part of each rental in a reserve to cover it, anything over that is on you"), false, "who pays for repairs is told");
+assert.equal(moneyGuard("investor", "We put $50 from each rental in a maintenance reserve"), true, "the amount is not");
 for (const [part, heads] of [
   [other.live, ["Today is", "Coming days:", "LIVE\n", "LIVE SOURCE:", "You may send these links"]],
   [other.volatile, ["THIS ACCOUNT", "The Live section was read", "LIVE, more", "PICKED KNOWLEDGE", "THIS CHAT"]],
