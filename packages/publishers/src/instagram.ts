@@ -647,6 +647,12 @@ export interface IgMedia {
   at: Date | null;
 }
 
+/** The stories the account has up right now, by the id a reply to one carries. Instagram gives some no file (music it may not hand out): those have no url. */
+export async function igStories(token: string): Promise<Array<{ id: string; url: string | null }>> {
+  const page = await graph<{ data?: Array<Record<string, string | undefined>> }>("/me/stories?fields=id,media_url", token);
+  return (page.data ?? []).filter((m) => m.id).map((m) => ({ id: String(m.id), url: m.media_url ?? null }));
+}
+
 /** The account's newest posts and reels: the post picker, and what "next post" locks onto. Ads are left out. */
 export async function igRecentMedia(token: string, limit = 24): Promise<IgMedia[]> {
   const q = new URLSearchParams({ fields: "id,caption,permalink,timestamp,media_type,media_product_type,thumbnail_url,media_url", limit: String(limit) });

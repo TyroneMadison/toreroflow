@@ -1006,6 +1006,12 @@ const handedOff = threadAiInfo({ ...base, aiHandoffAt: minsAgo(5), aiHandoffReas
 assert.equal(handedOff.handoff, "deal");
 assert.ok(handedOff.texted, "when the owner was texted");
 assert.deepEqual(handedOff.events.map((e) => e.text), ["No reply for 10 minutes. Follow-up 1 of 2", "Handed to your team: Asked for a lower price", "The owner got a text about this chat"]);
+// The row is stamped sent a moment after its message left: the line takes the time it was due, so it sits above its own message and not above the next one.
+{
+  const due = minsAgo(20);
+  const late = sentByAi({ kind: "follow2", sendAt: due, sentAt: new Date(due.getTime() + 7_600), createdAt: minsAgo(30) });
+  assert.equal(threadAiInfo(base as never, [late, askRow] as never, true).events[0]!.at, due.toISOString(), "a follow-up's line comes before its message");
+}
 assert.equal(threadAiInfo({ ...base, aiHandoffAt: minsAgo(5), aiHandoffReason: "Asked about price" } as never, [], true).handoff, null, "an older row with no code");
 assert.equal(threadAiInfo({ ...base, aiHandoffAt: minsAgo(5), aiHandoffReason: "Asked about price" } as never, [], true).events[0]!.text, "Handed to your team: Asked about price");
 aiDrafts = [];

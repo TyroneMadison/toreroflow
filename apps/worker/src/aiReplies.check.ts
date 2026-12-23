@@ -39,7 +39,7 @@ process.env.STORAGE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "tf-ai-check-"))
 const { encryptSecret, getPrisma, Prisma, setDmNotify } = await import("@toreroflow/db");
 const notified: Array<Record<string, unknown>> = [];
 setDmNotify(async (_c, payload) => void notified.push(JSON.parse(payload)));
-const { aiTick, draftQuietThreads, draftThread, keepWarm, sendDueDrafts, setAiHear, setAiKnowledge, setAiPause, setAiWriter, setAiZernio, DM_AI_KILL_KEY } = await import("./aiReplies");
+const { aiTick, draftQuietThreads, draftThread, keepWarm, lookAtNewStories, sendDueDrafts, setAiHear, setAiKnowledge, setAiPause, setAiWriter, setAiZernio, DM_AI_KILL_KEY } = await import("./aiReplies");
 const { assertPublicUrl, setHostLookup } = await import("./publicHost");
 const { setStoryClaude } = await import("./storyLook");
 const { clearDmKnowledgeCache, DM_AI_ERROR_TEXT } = await import("@toreroflow/core");
@@ -266,7 +266,7 @@ fake("dmAccount", {
   findMany: async ({ where: { aiSettings, ...where } }: Row) =>
     db.accounts
       .filter((a) => match(a, where) && (!aiSettings || db.settings.some((s) => s.dmAccountId === a.id && match(s, aiSettings.is))))
-      .map((a) => ({ ...a, threads: db.threads.filter((t) => t.dmAccountId === a.id).slice(-1) })),
+      .map((a) => ({ ...a, client: { name: "Sample Client", agencyId: "A", dmAiBrand: db.brand }, threads: db.threads.filter((t) => t.dmAccountId === a.id).slice(-1) })),
 });
 fake("dmAiSettings", { findUnique: async ({ where }: Row) => db.settings.find((s) => s.dmAccountId === where.dmAccountId) ?? null });
 fake("client", { findUnique: async () => ({ agencyId: "A" }) });
@@ -375,6 +375,7 @@ const STORY_URL = "https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=story-
 const PIXEL = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
 let storyGets = 0;
 let storyLooks = 0;
+let storyLists = 0;
 let story: Row | Error = {};
 setStoryClaude(async () => {
   storyLooks++;
@@ -398,6 +399,10 @@ globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
   // The delivery fees that are read with the fleet.
   if (url.startsWith("https://dudrents.biz/api/bot/quote?")) {
     return new Response(JSON.stringify({ slug: "urus", days: 1, dailyRate: 899, total: 899, deposit: 1500, delivery: [{ area: "Miami-Dade", fee: 150 }], available: null }), { status: 200, headers: { "Content-Type": "application/json" } });
+  }
+  if (url.includes("/me/stories?")) {
+    storyLists++;
+    return new Response(JSON.stringify({ data: [{ id: "up1", media_url: STORY_URL }, { id: "nofile" }] }), { status: 200, headers: { "Content-Type": "application/json" } });
   }
   if (url === STORY_URL) {
     storyGets++;
@@ -2460,6 +2465,25 @@ for (const off of [{ enabled: false, mode: "autopilot" }, { enabled: true, mode:
 settings({ enabled: true, mode: "autopilot" });
 db.kill = { value: { at: T0.toISOString() } };
 assert.equal(await keepWarm(at(43 * 86_400)), 0, "nor while everything is stopped");
+
+// 23. A story is looked at when it goes up, so a reply to it finds it: only where the AI answers on its own.
+storyReset();
+for (const off of [{ enabled: false, mode: "autopilot" }, { enabled: true, mode: "drafts" }]) {
+  settings(off);
+  await lookAtNewStories(T0);
+}
+settings({ enabled: true, mode: "autopilot" });
+db.kill = { value: { at: T0.toISOString() } };
+await lookAtNewStories(T0);
+assert.deepEqual([storyLists, storyLooks], [0, 0], "off, on drafts or stopped: Instagram is not asked");
+db.kill = null;
+await lookAtNewStories(T0);
+await lookAtNewStories(at(60));
+assert.deepEqual([storyLists, storyGets, storyLooks, db.drafts.length, calls.length], [2, 1, 1, 0, 0], "looked at once, nothing written or sent");
+onStory("How much is this one?", "up1");
+await draftQuietThreads(T0);
+assert.deepEqual([storyGets, storyLooks, writes.length], [1, 1, 1], "the reply goes straight to the writing");
+assert.match(writes[0]!.user, /Lamborghini Urus/, "and knows the car");
 
 // Security: whatever went wrong on the way, no token and no key was ever logged.
 assert.ok(logged.length > 0, "the failures above were logged");

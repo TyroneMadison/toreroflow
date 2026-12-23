@@ -46,11 +46,11 @@ import {
   type DmAiWritten,
   type DmStage,
 } from "@toreroflow/core";
-import { igLastMessage, igMessage, igProfile, igReact, igSend, igTyping, InstagramError, partsFromApi, previewOf, pullMedia, ZernioError, ZernioProvider } from "@toreroflow/publishers";
+import { igLastMessage, igMessage, igProfile, igReact, igSend, igStories, igTyping, InstagramError, partsFromApi, previewOf, pullMedia, ZernioError, ZernioProvider } from "@toreroflow/publishers";
 import { ingest, markRevoked, otherBot, sentByAi, WROTE_AGAIN } from "./dm";
 import { env } from "./env";
 import { assertPublicUrl } from "./publicHost";
-import { knownStories, lookAtStories, storyReplyOf } from "./storyLook";
+import { knownStories, lookAhead, lookAtStories, storyReplyOf } from "./storyLook";
 import { transcribe } from "./transcribe";
 
 /**
@@ -1540,6 +1540,28 @@ export async function keepWarm(now = new Date()): Promise<number> {
     }
   }
   return n;
+}
+
+/**
+ * What the stories of every account that answers on its own show, looked up
+ * while they are up and before anyone replies to one: the first person who
+ * does then waits no longer than the next.
+ */
+export async function lookAtNewStories(now = new Date()): Promise<void> {
+  const accounts = await prisma.dmAccount.findMany({
+    where: { platform: "instagram", transport: "native", status: "active", aiSettings: { is: { enabled: true, mode: "autopilot" } } },
+    include: { client: { include: { dmAiBrand: true } } },
+  });
+  for (const a of accounts) {
+    const token = tokenOf(a);
+    if (!token || (await killedAt(a.client.agencyId))) continue;
+    try {
+      await lookAhead({ dmAccountId: a.id, dmAccount: a }, await igStories(token), now);
+    } catch (e) {
+      // A token that no longer works is told by the reply that needs it.
+      console.error("[ai] stories", a.id, msg(e));
+    }
+  }
 }
 
 /** One beat, for the checks: send what is due first (it is older), then write for chats that went quiet. The worker runs the two on their own timers (C16). */
