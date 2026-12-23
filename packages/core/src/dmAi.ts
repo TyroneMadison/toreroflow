@@ -466,7 +466,7 @@ export type DmAiAction = (typeof DM_AI_ACTIONS)[number];
 /** The reactions the AI may put on a message, by the word the model picks. */
 export const DM_AI_REACTIONS = { heart: "❤️", thumbs_up: "👍", laugh: "😂", fire: "🔥" } as const;
 const REACTION_WORDS = ["none", "heart", "thumbs_up", "laugh", "fire"] as const;
-export const DM_AI_FACTS = ["car", "dates", "area", "age", "insurance"] as const;
+export const DM_AI_FACTS = ["car", "dates", "area", "age", "insurance", "profit", "ready", "journey", "credit", "down", "heard"] as const;
 /** What the chat has told the AI so far, a few words each. "" when unknown. */
 export type DmAiFacts = Record<(typeof DM_AI_FACTS)[number], string>;
 /** The price a reply wants from the site. An empty slug and 0 days: no price. */
@@ -479,7 +479,8 @@ export interface DmAiQuoteAsk {
   area: string;
 }
 const noQuote = (): DmAiQuoteAsk => ({ slug: "", days: 0, start: "", area: "" });
-const noFacts = (): DmAiFacts => ({ car: "", dates: "", area: "", age: "", insurance: "" });
+const eachFact = <T>(v: T) => Object.fromEntries(DM_AI_FACTS.map((f) => [f, v])) as Record<(typeof DM_AI_FACTS)[number], T>;
+const noFacts = (): DmAiFacts => eachFact("");
 const MODEL_HANDOFFS = ["none", ...DM_AI_MODEL_CODES] as const;
 
 const str = { type: "string" } as const;
@@ -515,7 +516,7 @@ export const DM_AI_DECISION_SCHEMA = {
       type: "object",
       additionalProperties: false,
       required: [...DM_AI_FACTS],
-      properties: { car: str, dates: str, area: str, age: str, insurance: str },
+      properties: eachFact(str),
     },
     stage: { type: "string", enum: [...DM_STAGES] },
     note: str,
@@ -563,7 +564,7 @@ const decisionShape = z.object({
   asked: z.boolean().catch(false),
   react: z.enum(REACTION_WORDS).catch("none"),
   quote: z.object({ slug: z.string().catch(""), days: z.number().catch(0), start: z.string().catch(""), area: z.string().catch("") }).catch(noQuote),
-  facts: z.object({ car: line(120), dates: line(120), area: line(120), age: line(120), insurance: line(120) }).catch(noFacts),
+  facts: z.object(eachFact(line(120))).catch(noFacts),
   stage: z.enum(DM_STAGES).catch("engaged"),
   note: line(300),
   reason: line(300),
@@ -928,6 +929,8 @@ const MONEY_RE = /[$%\d]|\b(?:split|percent|por ciento|dollars?|bucks|grand)\b/i
 const PCT_OK = String.raw`(?!\s*(?:off|(?:card |tarjeta )?fee|discount|de descuento|descuento)\b)`;
 const PCT_RE = new RegExp(String.raw`(?:%|\bpercent\b|\bpor ciento\b)${PCT_OK}`, "i");
 const PHONE_SHAPE = /\(?\b\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}\b/g;
+/** The name of the call, "1 on 1": not a figure. */
+const ONE_ON_ONE = /\b1(?:[ -]on[ -]|:)1s?\b/gi;
 /** Two small numbers close together that add up to 100, however they are joined: "keep 70 and we keep 30", "50 to 50". With `uneven`, 50 and 50 do not count. */
 const splitPair = (bubble: string, uneven = false): boolean =>
   [...bubble.matchAll(/(?<![\d.])(\d{1,2})(?=(?!\d)[^\d$.]{1,15}(\d{1,2})(?![\d.]))/g)].some((m) => Number(m[1]) + Number(m[2]) === 100 && !(uneven && m[1] === m[2]));
@@ -996,7 +999,7 @@ const earnings = (bubble: string): boolean => {
  * A bubble this chat must not get. Every chat, whatever its label (a locked
  * one too): what a car or an owner makes, the split, a share of the money, in
  * digits or in words. Investor and ebook chats: also any digit (their own
- * links and a phone number aside: numbersGuard checks that one), any $ or %,
+ * links, a phone number and "1 on 1" aside: numbersGuard checks the number), any $ or %,
  * and the words split, percent, dollars, bucks and grand. Business chats:
  * also a percent that is not the website's own (a promo code's, the card fee)
  * and two uneven numbers that add up to 100 ("you get 70 we get 30").
@@ -1006,7 +1009,7 @@ const earnings = (bubble: string): boolean => {
 export const moneyGuard = (label: DmAiLabel | null, bubble: string): boolean =>
   earnings(bubble) ||
   (label === "investor" || label === "ebook"
-    ? MONEY_RE.test(bubble.replace(LINK_RE, "").replace(PHONE_SHAPE, ""))
+    ? MONEY_RE.test(bubble.replace(LINK_RE, "").replace(PHONE_SHAPE, "").replace(ONE_ON_ONE, ""))
     : label === "business" && (PCT_RE.test(cardFee(bubble)) || splitPair(cardFee(bubble), true)));
 
 // "Are you a bot?" gets an honest answer. These are the words of a reply that says otherwise.
@@ -1339,10 +1342,10 @@ function stablePrompt(i: DmAiPromptInput): string {
     "",
     "HANDOFF CODES",
     "- deal: they want a better price, a discount beyond a Live promo code, a custom quote, a deposit change or any special terms.",
-    "- investor: an investor chat, once they have answered its one question.",
+    "- investor: an investor chat, only once the investor steps of the Knowledge are done.",
     "- not_on_site: they want something the website does not list. You may name one similar listed option in the first message.",
     "- photo: they sent a photo, video or file.",
-    "- wants_person: they ask for a phone number, a call or to talk to a person. Give the business number first when the knowledge holds one. Asking whether this is a bot or a real person is not this code: answer that yourself.",
+    "- wants_person: they ask for a phone number, a call or to talk to a person. Give the business number first when the knowledge holds one. An investor who wants a call or to talk gets the link to book one instead, when the knowledge has it: that is a reply. Asking whether this is a bot or a real person is not this code: answer that yourself.",
     "- complaint: they are upset, they complain, or they ask about a refund.",
     "- no_answer: a clear business question that the Knowledge and Live sections do not answer.",
     "- unsure: you cannot tell whether this is a business chat. No messages.",
@@ -1351,7 +1354,7 @@ function stablePrompt(i: DmAiPromptInput): string {
     "",
     "LABELS (one per chat)",
     "- booking: wants to rent, or asks about a car, a price, dates, availability or delivery.",
-    '- investor: wants to invest in the business, or to put a car they own to work with it. First ask one question: do they have a car already, or money to put in. Once they answer, hand off with the code "investor": one message with the investor page link from the knowledge, then the holding line. Never a split, a percentage, earnings or a promise.',
+    '- investor: wants to invest in the business, or to put a car they own to work with it, also when they ask there how to start or what is next. Follow the investor steps of the Knowledge. When it has none: the investor page link, then the holding line, with the code "investor". Never a split, a percentage, earnings or a promise, and never a number, theirs included ("1 on 1" aside).',
     "- ebook: asks how to start, run or grow a business like this one, how to invest in one of their own, or about the ebook. Give the ebook link from the knowledge. No price. Someone who wants to put money or a car into this business is an investor, not this.",
     "- business: any other real question about the business.",
     "- pitch: someone selling a service, proposing a collab or looking for a job.",
@@ -1366,7 +1369,7 @@ function stablePrompt(i: DmAiPromptInput): string {
     "- asked: true only when your last message asks them a question.",
     "- react: the emoji you tap on their newest message, as a person does: heart (a thanks, a kind word, only an emoji), thumbs_up (ok, got it, a plan that is set), laugh (they joke), fire (they are hyped), else none. Most messages get none. Never on a question, a price, a complaint or bad news. It never takes the place of an answer they need.",
     '- handoff: the code when the action is "handoff", else "none".',
-    "- facts: what this chat has told you so far, a few words each: car (the car or their daily budget), dates (the start and the number of days), area (pick up or the delivery area, never a street address), age, insurance (yes or no, never a policy). An empty string when unknown. Keep what is already known. No names, handles, phone numbers, emails, street addresses or document numbers in them.",
+    "- facts: what this chat has told you so far, a few words each: car (the car or their daily budget), dates (the start and the number of days), area (pick up or the delivery area, never a street address), age, insurance (yes or no, never a policy). Only for an investor, in their own words: car (the one they want to put to work), profit (what they want a month), ready (when they want to start), journey (owns a car, wants to buy one, or new to this), credit (their range), down (what they can put down), heard (where they heard about the business). An empty string when unknown. Keep what is already known. No names, handles, phone numbers, emails, street addresses or document numbers in them.",
     `- stage: where they are now, one of ${DM_STAGES.map((k) => `${k} (${DM_STAGE_LABEL[k]})`).join(", ")}.`,
     "- note: what they asked, in a few plain words, for the team. No names, handles, numbers or addresses.",
     "- reason: why you chose this action, in a few words. No names, handles, numbers or addresses.",

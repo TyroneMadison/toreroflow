@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { DmStage } from "./dm";
 import {
   DM_AI_FACTS,
+  dmAiLinkKey,
   DM_AI_TOPIC_INFO,
   DM_AI_UNREADABLE,
   dmAiDeniesBot,
@@ -521,6 +522,8 @@ const bookQuery = (text: string): string => [text, ...BOOK_WORDS.filter(([re]) =
 
 /** Someone who also asks about a car for a day: that answer is never replaced by the ebook line. */
 const RENT_WHEN = /\b(?:(?:this|next) weekend|tonight|tomorrow|(?:this |next |on )(?:mon|tues|wednes|thurs|fri|satur|sun)day|ma\u00F1ana|(?:este|el) fin de semana)\b/i;
+/** Someone who names investing: a chat with no label yet. */
+const INVESTS = /\b(?:invest\w*|inver(?:tir|si[o\u00F3]n|siones))\b/i;
 /** Someone who bought the ebook, or paid for something, and does not have it: a person's job. */
 const BUYER =
   /\b(?:bought|purchased|paid|payed|ordered|compr[e\u00E9]|pagu[e\u00E9])(?![\p{L}])[\s\S]{0,60}(?:\be-?book|\blibro|\blink|download|descarg)|(?:\be-?book|download|\blink|\blibro)[\s\S]{0,60}\b(?:never (?:came|got|worked|sent)|didn'?t (?:come|get|work|open)|not working|wont open|won'?t open|no me lleg|no lleg|no abre|refund|reembolso)/iu;
@@ -549,7 +552,7 @@ const fit = (texts: string[], max: number): string[] => {
 
 /**
  * The pinned text of the cached prompt: the team's corrections first (pass
- * them newest first, 12 000 characters), then the study documents (24 000
+ * them newest first, 12 000 characters), then the study documents (28 000
  * together). A correction is always in front of the model, so it wins. When
  * they do not all fit, the ones a person typed get the room before the
  * learned ones, which can go live on their own. The study documents are
@@ -565,7 +568,7 @@ export function pinKnowledge(docs: DmAiDoc[]): string {
     .map((d) => `[${d.title}]\n${d.text.trim()}`)
     .sort()
     .join("\n\n")
-    .slice(0, 24000);
+    .slice(0, 28000);
   return [corrections && `Corrections from the team, newest first. If one covers the question, answer that way:\n${corrections}`, study && `Study documents:\n${study}`].filter(Boolean).join("\n\n");
 }
 
@@ -717,6 +720,9 @@ const FOLLOW_HINT: Record<Exclude<DmAiEvent, "message">, string> = {
   follow2:
     "follow-up 2 of 2, the last one. They have not answered for 10 more minutes. Write one short line that asks nothing and leaves it with them, worded differently from everything you already said.",
 };
+/** An investor who got the link to book a call and went quiet, or left one of its questions open: the next question, never the link again. */
+const FOLLOW_INVESTOR =
+  "follow-up 1 of 2. This investor has not answered for 10 minutes. Write one short message in the account's style, with no pressure: the first of the investor questions in the Knowledge that the chat and the known facts do not answer yet. Never one you already asked, in the same words or in others, and no link.";
 /** The handoffs the owner always gets a text about. The rest are the AI having no answer: he gets a few of those a day. */
 export const DM_AI_ALWAYS_TOLD = ["deal", "investor", "complaint", "wants_person"] as const;
 const alwaysTold = (c: string | null | undefined): boolean => !!c && (DM_AI_ALWAYS_TOLD as readonly string[]).includes(c);
@@ -800,8 +806,11 @@ export async function dmAiTurn<W extends { text: string; refused: boolean }>(i: 
   // One slow answer never hands a chat off: readSource already read it once more.
   const sources = (await fetchDmKnowledge(i.clientId, i.brand, { now: i.now, fetchImpl: i.fetchImpl })).results;
   const gap = knowledgeGap(text, sources);
+  // The link to book a call, when the account has one: an investor who wants to talk books it, so that is no handoff.
+  const callLink = i.settings.links.find((l) => /\bcall\b/i.test(l.label))?.url;
+  const books = !!callLink && (i.label === "investor" || INVESTS.test(text ?? ""));
   // With live sources, listed prices are answered from them: the price topic stays out, custom deals still hand off.
-  const ruleSettings = sources.length ? { ...i.settings, handoffTopics: i.settings.handoffTopics.filter((t) => t !== "price") } : i.settings;
+  const ruleSettings = { ...i.settings, handoffTopics: i.settings.handoffTopics.filter((t) => !(t === "price" && sources.length) && !(t === "person" && books)) };
   const rule = i.rules ? dmAiHandoffMatch(text, ruleSettings) : null;
   // Their messages since our last one. A photo, video or file is never read; a voice note counts only when the caller could not turn it into text.
   const fresh = i.lines.slice(i.lines.map((l) => l.direction).lastIndexOf("out") + 1);
@@ -825,8 +834,8 @@ export async function dmAiTurn<W extends { text: string; refused: boolean }>(i: 
   // A book the brand sells. Its text reaches the prompt only for what it teaches, and only while the chat has free answers left.
   const bookLeft = Math.max(0, DM_AI_BOOK_FREE - (i.bookAnswers ?? 0));
   const hasBook = !force && !follow && docs.some((d) => d.kind === "book" && usable(d));
-  const onBook = hasBook && asksBook([text, ...freshIn].join(" "), i.label);
-  const hint = force ? `${force.why}. A person takes over this chat: choose "handoff".` : i.event && i.event !== "message" ? FOLLOW_HINT[i.event] : onBook ? bookHint(bookLeft) : "";
+  const onBook = hasBook && i.label !== "investor" && asksBook([text, ...freshIn].join(" "), i.label);
+  const hint = force ? `${force.why}. A person takes over this chat: choose "handoff".` : i.event === "follow1" && books ? FOLLOW_INVESTOR : i.event && i.event !== "message" ? FOLLOW_HINT[i.event] : onBook ? bookHint(bookLeft) : "";
   const inbound = i.lines.filter((l) => l.direction === "in" && l.text).map((l) => l.text);
   const theirs = inbound.slice(-3);
   // The fleet, the promo codes, the tolls and the pages go into every prompt. Yachts, chauffeur, hotels and the
@@ -944,6 +953,8 @@ export async function dmAiTurn<W extends { text: string; refused: boolean }>(i: 
   // Whether the owner is always told: a deal, an investor, a complaint or someone who wants a person, by the model's own
   // read or by the code, also when another reason (a photo, a source that is down, a reply held back) names the handoff.
   const urgent = mustTell || [wrote.handoff, decision.handoff, force?.code].some(alwaysTold) || decision.label === "investor";
+  // A link to book a call waits for them as a question does: the follow-ups start from it too.
+  if (callLink && decision.action === "reply" && decision.stage !== "won" && decision.bubbles.some((b) => b.toLowerCase().includes(dmAiLinkKey(callLink)))) decision = { ...decision, asked: true };
   // Whatever the model was told, these never go out: the whole reply is held back and a person takes the chat.
   const stop = (why: string): void => {
     decision = { ...dmAiNoAnswer(why, decision.stage), label: decision.label, facts: decision.facts, note: decision.note };

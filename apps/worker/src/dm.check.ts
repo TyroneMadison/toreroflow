@@ -13,7 +13,7 @@ import assert from "node:assert/strict";
 process.env.TOKEN_ENCRYPTION_KEY = Buffer.alloc(32, 9).toString("base64");
 
 const { decryptSecret, encryptSecret, getPrisma, Prisma, setDmNotify, DM_CHANNEL } = await import("@toreroflow/db");
-const { processWebhookEvent, refreshTokens, sentByAi, syncAccount, WROTE_AGAIN } = await import("./dm");
+const { otherBot, processWebhookEvent, refreshTokens, sentByAi, syncAccount, WROTE_AGAIN } = await import("./dm");
 
 type Row = Record<string, any>;
 const db = { accounts: [] as Row[], contacts: [] as Row[], threads: [] as Row[], messages: [] as Row[], events: [] as Row[], alerts: [] as Row[], settings: [] as Row[], drafts: [] as Row[], runs: [] as Row[] };
@@ -87,6 +87,8 @@ fake("dmMessage", {
     db.messages.push(row);
     return row;
   },
+  findMany: async ({ where, take }: Row) =>
+    db.messages.filter((m) => m.threadId === where.threadId && m.externalId !== where.externalId.not && +m.sentAt <= +where.sentAt.lte).sort((a, b) => +b.sentAt - +a.sentAt).slice(0, take),
   // Any message of theirs in a chat (their first ever), or with an order their newest one that is still there.
   findFirst: async ({ where, orderBy }: Row) =>
     where.threadId
@@ -353,6 +355,26 @@ assert.equal(await own("mid.o8", "Here is the link"), null, "an automation whose
 Object.assign(db.runs[0]!, { status: "ignored", reason: "No keyword matched" });
 assert.ok(await own("mid.o9", "Saw your comment, I can do Friday"), "a comment nobody answered does not hide the owner");
 db.runs.length = 0;
+
+// An old keyword bot in a tool of its own answers in 2 to 5 seconds, and Instagram does not say who sent it. It is not
+// the owner: a whole sentence right behind theirs, and what follows it at once. His next one, or a quick word, is him.
+const BOT = "Hey, wussup! What are you looking to do?";
+await deliver([theirs("mid.b0", "Invest", NOW - 19_000, "55501")], ME2);
+const lead = db.threads.at(-1)!;
+const pausedBy = async (mid: string, text: string, at: number) => {
+  lead.aiPausedUntil = null;
+  await deliver([echo(mid, text, at, "55501")], ME2);
+  return lead.aiPausedUntil;
+};
+const queuedNow = draft({ threadId: lead.id });
+assert.equal(await pausedBy("mid.b1", BOT, NOW - 16_000), null, "the bot's answer pauses nothing");
+assert.equal(queuedNow.status, "queued", "and drops nothing");
+assert.equal(await pausedBy("mid.b2", "Any questions?", NOW - 5_000), null, "nor does its next line");
+await deliver([theirs("mid.b3", "how I start?", NOW - 4_000, "55501")], ME2);
+assert.ok(await pausedBy("mid.b4", "what car do you have?", NOW - 2_000), "a short line is the owner, however fast");
+assert.ok(await pausedBy("mid.b5", "I can call you tomorrow about the car if you want", NOW - 1_000), "and so is what he types after it");
+assert.deepEqual(otherBot([["in", 0, "Invest"], ["out", 5, BOT], ["out", 20, "Any questions?"], ["out", 36, "you still there"], ["in", 50, "yes"], ["out", 56, "ok send me the car and the year"]].map(([direction, s, text]) => ({ direction: direction as string, sentAt: new Date(+s! * 1000), text: text as string }))), [false, true, true, false, false, false]);
+db.drafts.length = 0;
 
 // 11. An old message the sync brings in pauses nothing, and a later pause is never shortened (C17).
 const kept = draft({ createdAt: new Date(NOW - 12 * HOUR) });

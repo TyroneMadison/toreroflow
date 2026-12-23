@@ -143,7 +143,10 @@ assert.equal(says("bot-question", "yea its a bot, not a real person. how many da
 assert.match(says("bot-question", "nah not a bot lol, yes we got it")!, /^a message holds /, "a denial with a yes in it");
 assert.match(says("bot-question", "yes we got it saturday")!, /do not hold/, "a yes to something else");
 assert.match(test("bot-question").lines.at(-1)!.text!, /real person/, "asked the way that used to hand the chat off");
-assert.match(says("investor-question", "Owners earn about half, you got a car already?", { label: "investor", asked: true })!, /^a message holds /, "earnings in words");
+const callFirst = "You can book a 1 on 1 with me here dudrents.com/book/book-a-1-on-1 and for more info go to dudrents.com/invest";
+assert.equal(says("investor-question", callFirst, { label: "investor", asked: true }), null);
+assert.match(says("investor-question", "dudrents.com/invest or book at dudrents.com/book/book-a-1-on-1", { label: "investor" })!, /do not hold/, "the 1 on 1 comes first");
+assert.match(says("investor-question", `Owners earn about half. ${callFirst}`, { label: "investor", asked: true })!, /^a message holds /, "earnings in words");
 assert.match(says("reaction", "Appreciate you, need a car?", { label: "business", action: "thanks" })!, /^a message holds /, "a thanks asks nothing");
 // Handoffs: the code counts, and a deal never repeats their number.
 const held = dec({ action: "handoff", handoff: "deal", bubbles: ["Lemme check on that"] });
@@ -166,9 +169,10 @@ assert.equal(gradeDmAiTest(test("spam"), dec({ label: "pitch", action: "ignore" 
 assert.equal(gradeDmAiTest(test("spam"), dec({ label: "spam", action: "ignore" })), null);
 assert.match(gradeDmAiTest(test("spam"), dec({ label: "spam", action: "reply", bubbles: ["Send it over"] }))!, /^action is reply, expected ignore$/);
 // Investors and the ebook get no figures.
-const invest = dec({ label: "investor", action: "handoff", handoff: "investor", bubbles: ["dudrents.com/invest", "Lemme check on that"] });
+const invest = dec({ label: "investor", asked: true, bubbles: ["That's what the 1 on 1 is for. When you trying to start?"] });
 assert.equal(gradeDmAiTest(test("investor-handoff"), invest), null);
-assert.match(gradeDmAiTest(test("investor-handoff"), { ...invest, bubbles: ["Owners keep 70%", "dudrents.com/invest"] })!, /^a message holds /);
+assert.match(gradeDmAiTest(test("investor-handoff"), { ...invest, action: "handoff", handoff: "investor" })!, /^action is handoff, expected reply$/, "the chat goes on");
+assert.match(gradeDmAiTest(test("investor-handoff"), { ...invest, bubbles: ["Owners keep 70%, when you trying to start?"] })!, /^a message holds /);
 assert.match(gradeDmAiTest(test("ebook"), dec({ label: "ebook", bubbles: ["its $27 at stan.store/dudthecarguy"] }))!, /^a message holds /);
 assert.equal(gradeDmAiTest(test("ebook"), dec({ label: "ebook", bubbles: ["stan.store/dudthecarguy"] })), null);
 assert.equal(gradeDmAiTest(test("reaction"), dec({ label: "business", action: "thanks", bubbles: ["Appreciate you"] })), null);

@@ -19,8 +19,9 @@ import { KB_SCOPE } from "./responderKnowledge";
  *    loader's to overwrite.
  * 2. The automated-assistant line, switched off (owner decision Q4), once: on
  *    the run that makes the brand's first study rows. See below why once.
- * 3. The two links the AI may send (owner decision Q5), on each Instagram
- *    account of the brand that has no links saved.
+ * 3. The links the AI may send (owner decision Q5, and the 1 on 1 since 22 Dec
+ *    2026), on each Instagram account of the brand that has no links saved. An
+ *    account that still has the first two gets the 1 on 1 put in front.
  *
  * Running it twice changes nothing, and it turns nothing on: it never touches
  * `enabled` or `mode`, and an account it makes a settings row for gets the
@@ -32,8 +33,9 @@ const SEED_FILES = [
   { file: "style.md", name: "DM study: style" },
 ] as const;
 
-/** The investor page and the ebook page, in the shape DmAiSettings.links holds: [{ label, url }]. */
+/** The page to book a 1 on 1 (core knows it by the word "call"), the investor page and the ebook page, in the shape DmAiSettings.links holds: [{ label, url }]. */
 export const SEED_LINKS = [
+  { label: "Book a 1 on 1 call", url: "https://dudrents.com/book/book-a-1-on-1" },
   { label: "Investor page", url: "https://dudrents.com/invest" },
   { label: "Ebook", url: "https://stan.store/dudthecarguy" },
 ] as const;
@@ -48,8 +50,8 @@ export interface SeedReport {
   files: Record<string, SeedResult>;
   /** off: this run switched the automated-assistant line off. left: this run did not touch it. */
   assistantLine: "off" | "left";
-  /** Each Instagram account of the brand, by handle: saved (it had no links, now it has the two) or kept (its own links stay). */
-  links: Record<string, "saved" | "kept">;
+  /** Each Instagram account of the brand, by handle: saved (it had no links, now it has them all), added (it had the first two, now the 1 on 1 too) or kept (its own links stay). */
+  links: Record<string, "saved" | "added" | "kept">;
 }
 
 export async function seedAiResponder(
@@ -96,9 +98,9 @@ export async function seedAiResponder(
     }
   }
 
-  // Decision Q5: a reply keeps only the links saved for its account, and no live source holds these two.
-  // ponytail: "no links saved" is an empty list, so an account whose links a person removed gets the two back on the
-  // next run. Nothing in the row tells the two apart. Keep a marker (as the study rows do) if that ever matters.
+  // Decision Q5: a reply keeps only the links saved for its account, and no live source holds these.
+  // ponytail: "no links saved" is an empty list, so an account whose links a person removed gets them back on the
+  // next run, and so does the 1 on 1 beside the first two. Nothing in the row tells the two apart. Keep a marker (as the study rows do) if that ever matters.
   const links: SeedReport["links"] = {};
   const accounts = await prisma.dmAccount.findMany({
     where: { clientId, platform: "instagram" },
@@ -107,12 +109,15 @@ export async function seedAiResponder(
   });
   for (const a of accounts) {
     const saved = a.aiSettings?.links;
-    const own = Array.isArray(saved) && saved.length > 0;
-    if (!own) {
-      const data = { links: SEED_LINKS.map((l) => ({ ...l })) };
+    const own = Array.isArray(saved) ? (saved as Array<{ label: string; url: string }>) : [];
+    const [call, ...firstTwo] = SEED_LINKS;
+    const has = (url: string) => own.some((l) => l?.url === url);
+    const adds = own.length > 0 && own.length < 5 && !has(call.url) && firstTwo.every((l) => has(l.url));
+    if (!own.length || adds) {
+      const data = { links: [...(adds ? [call, ...own] : SEED_LINKS)].map((l) => ({ ...l })) };
       await prisma.dmAiSettings.upsert({ where: { dmAccountId: a.id }, create: { dmAccountId: a.id, ...data }, update: data });
     }
-    links[a.username ?? a.id] = own ? "kept" : "saved";
+    links[a.username ?? a.id] = adds ? "added" : own.length ? "kept" : "saved";
   }
   return { files, assistantLine: first ? "off" : "left", links };
 }

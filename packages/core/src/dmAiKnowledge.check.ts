@@ -3,7 +3,7 @@
 // ranges, failed sources, the cap), the links it may send, the fail-safe for a
 // source that is down, opt-out, the disclosure line, and the one-minute cache.
 import assert from "node:assert/strict";
-import { DM_AI_HOLDING, dmAiOptOut, dmAiOptOutIn, dmAiSettingsOf, type DmAiDecision, type DmAiPrompt } from "./dmAi";
+import { DM_AI_FACTS, DM_AI_HOLDING, dmAiOptOut, dmAiOptOutIn, dmAiSettingsOf, type DmAiDecision, type DmAiPrompt } from "./dmAi";
 import {
   DM_AI_NAMES_RE,
   clearDmKnowledgeCache,
@@ -705,8 +705,9 @@ assert.deepEqual(sent(await turn("hey", {}, { label: "booking" }, { label: "spam
 const declined = await turn("hi", {}, { text: "", refused: true }, { stage: "qualify" });
 assert.deepEqual([...sent(declined), declined.d.reason, declined.d.stage, declined.d.label], ["handoff", "no_answer", [], "The AI declined to answer this chat", "qualify", null], "a refusal is a quiet handoff, never another model (A7)");
 assert.deepEqual(sent(await turn("hi", {}, { text: "{cut off", refused: false })), ["handoff", "no_answer", []], "an answer that cannot be read");
+const none = Object.fromEntries(DM_AI_FACTS.map((f) => [f, ""]));
 const learned = await turn("3 days", {}, { facts: { car: "", dates: "3 days", area: "", age: "", insurance: "" } }, { facts: { car: "Urus", dates: "2 days" }, label: "booking" });
-assert.deepEqual(learned.d.facts, { car: "Urus", dates: "3 days", area: "", age: "", insurance: "" }, "known facts stay unless this turn learned better");
+assert.deepEqual(learned.d.facts, { ...none, car: "Urus", dates: "3 days" }, "known facts stay unless this turn learned better");
 assert.match(learned.prompt.volatile, /^Label so far: booking \(Booking lead\)\nKnown facts: car: Urus; dates: 2 days$/m);
 // The note is kept and can become a correction in every later prompt: no email, phone number or handle stays in it (C14).
 const noted = await turn("call me", {}, { note: "Wants a call on (555) 010-0199 or renter@sample.test, IG @sample.handle about the Urus" });
@@ -721,6 +722,29 @@ assert.match((await turn("is that ok", withSources, {}, { knowledge: ageRule }))
 const nudge = await turn("Can you knock some off?", {}, { bubbles: ["Still need it?"], asked: true }, { event: "follow2", lines: [{ direction: "in", text: "Can you knock some off?" }, { direction: "out", text: "How many days?" }] });
 assert.deepEqual([...sent(nudge), nudge.d.asked], ["reply", "none", ["Still need it?"], true]);
 assert.match(nudge.prompt.volatile, /^About this turn: follow-up 2 of 2, the last one\. They have not answered for 10 more minutes\./m);
+// An investor. The link to book a call waits for an answer as a question does, so the follow-ups start from it, and
+// the first one asks the next of the investor questions. No ebook text in that chat, and what they answer is kept.
+const call = "dudrents.com/book/book-a-1-on-1";
+const investing = { settings: { ...turnSettings, links: [{ label: "Book a 1 on 1 call", url: `https://${call}` }, { label: "Investor page", url: "https://dudrents.com/invest" }, { label: "Ebook", url: `https://${shop}` }] }, knowledge: book };
+const both1 = `you can book a 1 on 1 with me here ${call} and for more info go to dudrents.com/invest`;
+const lead = await turn("Invest", {}, { label: "investor", bubbles: [both1] }, investing);
+assert.deepEqual([...sent(lead), lead.d.asked, lead.urgent], ["reply", "none", [both1], true, true]);
+assert.equal((await turn("Invest", {}, { label: "investor", bubbles: ["dudrents.com/invest"] }, investing)).d.asked, false, "another link asks nothing");
+assert.equal((await turn("booked it", {}, { label: "investor", bubbles: [`bet, its all on ${call}`], stage: "won" }, investing)).d.asked, false, "a chat that is won gets no follow-ups");
+const asks = { ...investing, label: "investor" as const, lines: [{ direction: "in" as const, text: "Invest" }, { direction: "out" as const, text: both1 }] };
+const next = await turn(null, {}, { label: "investor", bubbles: ["which car you want to put on the fleet?"], asked: true }, { ...asks, event: "follow1" });
+assert.match(next.prompt.volatile, /^About this turn: follow-up 1 of 2\. This investor has not answered for 10 minutes\./m);
+assert.match((await turn(null, {}, {}, { ...asks, event: "follow2" })).prompt.volatile, /^About this turn: follow-up 2 of 2, the last one\./m);
+assert.match((await turn(null, {}, {}, { ...asks, label: "booking", event: "follow1" })).prompt.volatile, /They have not answered for 10 minutes\. Write one short message in the account's style, with no pressure\. Never ask your last question again/, "a renter's follow-up is as it was");
+assert.doesNotMatch(JSON.stringify((await turn("ok but how do i start investing", {}, { label: "investor", bubbles: ["when you trying to start?"], asked: true }, { ...investing, label: "investor" })).prompt), /Ebook\.pdf|free answer/);
+// An investor who wants to talk books the call: no handoff by that rule. Anyone else, or an account with no such link, still gets a person.
+const talk = "can I talk to the owner about investing";
+assert.deepEqual(sent(await turn(talk, {}, { label: "investor", bubbles: [both1] }, investing)).slice(0, 2), ["reply", "none"]);
+assert.equal((await turn("can I talk to someone", {}, { label: "investor", bubbles: [both1] }, { ...investing, label: "investor" })).d.action, "reply");
+assert.equal((await turn("can I talk to someone", {}, { bubbles: ["sure"] }, investing)).d.action, "handoff");
+assert.equal((await turn(talk, {}, { label: "investor", bubbles: ["sure"] })).d.action, "handoff");
+const told7 = await turn("680, and I can do 20k down", {}, { label: "investor", bubbles: ["gotcha. how'd you hear about us?"], asked: true, facts: { car: "", dates: "", area: "", age: "", insurance: "", profit: "", ready: "", journey: "", credit: "around 680", down: "20k", heard: "" } }, { ...investing, label: "investor", facts: { car: "Huracan", journey: "owns it" } });
+assert.deepEqual(told7.d.facts, { ...none, car: "Huracan", journey: "owns it", credit: "around 680", down: "20k" });
 // The automated-assistant line, for a brand that keeps it on.
 const told = await turn("hi", { disclose: true }, {}, { needsDisclosure: () => true });
 assert.deepEqual(told.d.bubbles, ["Hi, you are chatting with Dud Rents's automated assistant. Ask for a real person anytime.", "Sure"]);
@@ -813,7 +837,7 @@ const stored = await turn("call me", {}, {
   facts: { car: "Urus", dates: "2026-12-24, 3 days", area: "deliver to 742 Evergreen Terrace, Boca Raton", age: "24, DL F255-921-50-094-0", insurance: "full coverage, policy 4521-88-1234" },
   reason: "Sample Person (@sample.handle) wants a call on (555) 010-0199",
 }, { name: "Sample Person" });
-assert.deepEqual(stored.d.facts, { car: "Urus", dates: "2026-12-24, 3 days", area: "deliver to [removed], Boca Raton", age: "24, DL [removed]", insurance: "full coverage, policy [removed]" });
+assert.deepEqual(stored.d.facts, { ...none, car: "Urus", dates: "2026-12-24, 3 days", area: "deliver to [removed], Boca Raton", age: "24, DL [removed]", insurance: "full coverage, policy [removed]" });
 assert.equal(stored.d.reason, "() wants a call on [removed]");
 
 // The fleet reaches the price check: a car's rate is its own, never another car's. A fleet with two cars.
@@ -953,7 +977,7 @@ assert.equal(pinKnowledge(docs.filter((d) => d.kind === "page")), "", "picked ki
 const many = Array.from({ length: 60 }, (_, n) => ({ kind: "correction", title: "", text: `Correction ${n}: ${"x".repeat(280)}` }));
 const pinnedMany = pinKnowledge([...many, { kind: "study", title: "Big", text: "y".repeat(30_000) }]);
 assert.ok(pinnedMany.includes("Correction 0:") && pinnedMany.includes("Correction 38:") && !pinnedMany.includes("Correction 42:"), "corrections stop at 12 000 characters, the newest first");
-assert.equal(pinnedMany.split("Study documents:\n")[1]!.length, 24_000, "the study documents stop at 24 000");
+assert.equal(pinnedMany.split("Study documents:\n")[1]!.length, 28_000, "the study documents stop at 28 000");
 // Learned answers go live on their own, so many of them never push out what a person typed. The order stays newest first.
 const typed = { kind: "correction", title: "", text: "TYPED weeks ago" };
 const pinnedLearned = pinKnowledge([...many.map((d) => ({ ...d, learned: true })), typed]);

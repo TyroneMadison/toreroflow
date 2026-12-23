@@ -1536,6 +1536,18 @@ assert.equal(alertCalls[0]!.limit, 12_000, "12 seconds: the link itself waits up
 assert.doesNotMatch(JSON.stringify(alertCalls[0]!.body), /IGSID|Wants to put/, "no Instagram id, and not the note the AI wrote for the team");
 assert.equal(+ta.aiAlertAt, +T0, "stored when the link said yes");
 assert.ok(notified.some((e) => e.threadId === ta.id && e.kind === "thread"), "the open Inboxes are told");
+// Speed to lead: he hears of an investor with the AI's first reply, once, and the AI stays in the chat.
+reset();
+settings({ enabled: true, mode: "autopilot" });
+db.brand = KEYED_BRAND;
+answer = decision({ label: "investor", bubbles: ["you can book a 1 on 1 with me"] });
+const tlead = chat("Invest");
+await draftQuietThreads(T0);
+assert.deepEqual([alertCalls.map((c) => [c.body.leadType, c.body.reason, c.body.question]), tlead.aiHandoffAt, +tlead.aiAlertAt, db.drafts.at(-1)!.status], [[["investor", "investor", "Invest"]], null, +T0, "queued"]);
+db.drafts.length = 0;
+says(tlead, "ok whats next", -40);
+await draftQuietThreads(T0);
+assert.deepEqual([writes.length, alertCalls.length], [2, 1], "the next reply in that chat texts nobody");
 // Who asked and what: a chat with no username yet asks Instagram for it and keeps it, everything they wrote since our
 // last line is the question, a photo has none, and a name stands in when Instagram does not say.
 for (const [handle, says2, name, want] of [
@@ -2047,6 +2059,13 @@ await draftQuietThreads(T0);
 assert.equal(writes.length, 0, "the model is not asked a 13th time");
 assert.deepEqual([db.drafts.at(-1)!.status, db.drafts.at(-1)!.kind, db.drafts.at(-1)!.bubbles, tloop.aiHandoffReason], ["handoff", "handoff", [], "other: 12 replies were written in this chat in 24 hours"]);
 assert.deepEqual(alertCalls.map((c) => codesOf(c.body)), [{ account: "sample.handle", leadType: "business", reason: "other" }]);
+// An investor is asked the questions of the booking page one by one: that chat gets 20.
+reset();
+settings({ enabled: true, mode: "autopilot" });
+const tinv = chat("and again", { aiLabel: "investor" });
+for (let k = 0; k < 19; k++) db.drafts.push({ id: id("d"), dmAccountId: "ig", threadId: tinv.id, forExternalId: `old-${k}`, status: "sent", kind: "reply", model: "claude-check", bubbles: [], createdAt: at(-3600), updatedAt: at(-3600) });
+await draftQuietThreads(T0);
+assert.deepEqual([writes.length, tinv.aiHandoffAt], [1, null]);
 // Under 12, or 12 that are older than a day: written as usual. And a STOP in a looping chat is still read.
 reset();
 settings({ enabled: true, mode: "autopilot" });

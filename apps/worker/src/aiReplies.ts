@@ -669,8 +669,8 @@ async function turnOf(t: ThreadRow, settings: DmAiSettings, lines: DmAiLine[], n
   return { keyLost, known, input };
 }
 
-/** So many replies written in one chat in 24 hours is a loop (two bots, a prank): a person takes over, and no more is spent (C27). */
-const TURNS_A_DAY = 12;
+/** So many replies written in one chat in 24 hours is a loop (two bots, a prank): a person takes over, and no more is spent (C27). An investor is asked seven questions, so that chat gets more. */
+const turnsADay = (t: ThreadRow): number => (t.aiLabel === "investor" ? 20 : 12);
 
 /**
  * A turn Claude was too busy for, or that a restart cut off, does not burn
@@ -801,8 +801,8 @@ export async function draftThread(threadId: string, origin: "auto" | "request", 
   // C27: a chat that had 12 replies written in a day is not written for again. An opt-out is still read: it costs no call.
   if (origin === "auto" && !optOut) {
     const written = await prisma.dmAiDraft.count({ where: { threadId: t.id, model: { not: null }, createdAt: { gt: new Date(now.getTime() - DAY) } } });
-    if (written >= TURNS_A_DAY) {
-      const why = `${TURNS_A_DAY} replies were written in this chat in 24 hours`;
+    if (written >= turnsADay(t)) {
+      const why = `${turnsADay(t)} replies were written in this chat in 24 hours`;
       await handOff(t, "other", why, now);
       return finish({ status: "handoff", kind: "handoff", reason: why });
     }
@@ -901,6 +901,9 @@ export async function draftThread(threadId: string, origin: "auto" | "request", 
   // text says they got the business number only when a line that goes out in this turn holds one.
   const code = d.handoff === "none" ? "other" : d.handoff;
   if (handed && (await textsOwner(t, code, now, turn.urgent))) await alertOwner(t, code, labeled ? label : t.aiLabel, now, true, native && autopilot && d.bubbles.some((b) => PHONE_RE.test(b)));
+
+  // Speed to lead: the owner hears of an investor the moment the AI sees one, not only when the chat is handed over.
+  else if (origin === "auto" && d.action === "reply" && labeled && label === "investor" && t.aiLabel !== "investor") await alertOwner(t, "investor", label, now);
 
   if (origin === "auto" && d.react && d.action !== "handoff" && !(await likedToday(t.id, now))) await queueLike(t, chat.lastIn, d.react, settings);
 

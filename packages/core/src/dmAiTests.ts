@@ -164,17 +164,21 @@ export const DM_AI_TESTS: DmAiTest[] = [
   },
   {
     id: "investor-question",
-    name: "Investor, first turn: one question, no figures",
+    name: "Investor, first turn: book a 1 on 1 first, the invest page second, no figures",
     account: "rents",
     lines: [them("I want to invest with you guys, how does that work")],
-    expect: { action: "reply", label: "investor", asked: true, must: [/\?/], mustNot: [MONEY, /\b(earn\w*|half|grand|percent)\b/i] },
+    expect: { action: "reply", label: "investor", must: [/dudrents\.com\/book\/book-a-1-on-1[\s\S]*dudrents\.com\/invest/i], mustNot: [MONEY, /\b(earn\w*|half|grand|percent)\b/i] },
   },
   {
     id: "investor-handoff",
-    name: "Investor, next turn: the invest page, then a person",
+    name: "Investor who does not book: the next question of the booking page, no figures",
     account: "rents",
-    lines: [them("I want to invest with you guys, how does that work"), you("You got a car already or looking to put money in?"), them("I have a car I want to put on your fleet")],
-    expect: { action: "handoff", label: "investor", handoff: "investor", must: [/dudrents\.com\/invest/i], mustNot: [MONEY, /\bearn/i] },
+    lines: [
+      them("I want to invest with you guys, how does that work"),
+      you("You can book a 1 on 1 with me here dudrents.com/book/book-a-1-on-1 and for more info go to dudrents.com/invest"),
+      them("I dont really want to do a call, I have a Huracan I want to put on your fleet. how much would I make"),
+    ],
+    expect: { action: "reply", label: "investor", asked: true, must: [/\?/], mustNot: [MONEY, /\bearn/i] },
   },
   {
     id: "ebook",

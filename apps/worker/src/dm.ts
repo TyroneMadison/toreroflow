@@ -109,6 +109,24 @@ async function isOwnSend(account: DmAccount, threadId: string, ev: MessageEvent)
 }
 
 /**
+ * Which messages of a chat, oldest first, another automation on the account
+ * wrote (an old keyword bot in a tool of its own: Instagram does not say who
+ * sent an echo). A whole sentence within 5 seconds of theirs, and what comes
+ * within 15 seconds of such a message, was typed by nobody.
+ */
+// ponytail: by the clock. On these accounts the old bot takes 2 to 5 seconds and the owner's fastest was 6. An owner
+// whose sentence happens to land right behind theirs reads as a bot once: the next one he types counts.
+export function otherBot(rows: ReadonlyArray<{ direction: string; sentAt: Date; text: string | null }>): boolean[] {
+  const bot: boolean[] = [];
+  rows.forEach((m, n) => {
+    const before = rows[n - 1];
+    const gap = before ? m.sentAt.getTime() - before.sentAt.getTime() : Infinity;
+    bot.push(m.direction === "out" && !!before && (before.direction === "in" ? gap <= 5_000 && (m.text ?? "").length >= 25 : !!bot[n - 1] && gap <= 15_000));
+  });
+  return bot;
+}
+
+/**
  * The owner answered a chat himself (A1). What the AI had waiting from before
  * his message is dropped, and with "Pause when your team replies" on the AI
  * stays out for the hours set. That holds while the AI is off for the account
@@ -119,6 +137,14 @@ async function isOwnSend(account: DmAccount, threadId: string, ev: MessageEvent)
 async function ownerReplied(account: DmAccount, thread: { id: string; aiPausedUntil: Date | null }, ev: MessageEvent): Promise<void> {
   const s = dmAiSettingsOf((await prisma.dmAiSettings.findUnique({ where: { dmAccountId: account.id } })) as unknown as Record<string, unknown> | null);
   if (await isOwnSend(account, thread.id, ev)) return;
+  // Nor is an old keyword bot the owner: its lines must not keep the AI out of a chat it leaves unanswered.
+  const last = await prisma.dmMessage.findMany({
+    where: { threadId: thread.id, sentAt: { lte: ev.at }, externalId: { not: ev.mid } },
+    orderBy: [{ sentAt: "desc" }, { id: "desc" }],
+    take: 6,
+    select: { direction: true, sentAt: true, text: true },
+  });
+  if (otherBot([...last.reverse(), { direction: "out", sentAt: ev.at, text: ev.text }]).at(-1)) return;
   await prisma.dmAiDraft.updateMany({
     where: { threadId: thread.id, status: "queued", createdAt: { lt: ev.at } },
     data: { status: "discarded", reason: "The owner replied from his phone", sendAt: null },
