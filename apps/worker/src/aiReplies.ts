@@ -28,6 +28,7 @@ import {
   dmAiSettingsOf,
   dmAiStoryLike,
   dmAiTurn,
+  fetchDmKnowledge,
   dmPlatformOf,
   DM_AI_OPT_OUT_WHY,
   sourceHeaders,
@@ -559,11 +560,11 @@ async function handOff(t: ThreadRow, code: string, why: string, now: Date, urgen
  * of theirs the webhook has not delivered yet. False when Instagram could not
  * be read. With no usable token there is nothing to read, and the gates say so.
  */
-async function pullChat(t: ThreadRow): Promise<boolean> {
+async function pullChat(t: ThreadRow, newest?: number): Promise<boolean> {
   const token = tokenOf(t.dmAccount);
   if (!token || !t.dmAccount.externalId) return true;
   try {
-    const { conversationId, events } = await igLastMessage(token, t.dmAccount.externalId, t.contact.externalId);
+    const { conversationId, events } = await igLastMessage(token, t.dmAccount.externalId, t.contact.externalId, newest);
     // Oldest first, as they were written.
     await ingest([...events].reverse(), conversationId ? { conversationId } : {});
     return true;
@@ -664,6 +665,8 @@ const NOTHING: DmAiWritten = { text: "", model: "", inputTokens: 0, cacheWriteTo
 
 const KEY_LOST = "The brand's saved Claude key could not be read. Save it again in AI Replies.";
 
+const sourceFetch: typeof fetch = async (url, init) => (await assertPublicUrl(String(url)), fetch(url, init));
+
 /** What a reply and a follow-up give core dmAiTurn alike: the brand, the chat, what is known, the stored knowledge and the writer. */
 async function turnOf(t: ThreadRow, settings: DmAiSettings, lines: DmAiLine[], now: Date) {
   const { clientId, client } = t.dmAccount;
@@ -712,7 +715,7 @@ async function turnOf(t: ThreadRow, settings: DmAiSettings, lines: DmAiLine[], n
     },
     // A saved live source is a link a person typed: it is called only at a public address, looked up again
     // before every call, because a name can move. One that fails reads as a source that could not be reached.
-    fetchImpl: async (url, init) => (await assertPublicUrl(String(url)), fetch(url, init)),
+    fetchImpl: sourceFetch,
   };
   return { keyLost, known, input };
 }
@@ -785,7 +788,11 @@ export async function draftThread(threadId: string, origin: "auto" | "request", 
   if (waits(tries)) return null;
   // C22: a chat the webhook brought only a message or two of is read from Instagram first, so the turn sees
   // what was said before, a reply the owner already typed there included.
-  if (t.source === "native" && (await prisma.dmMessage.count({ where: { threadId: t.id } })) < 3 && (await pullChat(t))) t = (await loadThread(threadId)) ?? t;
+  if (t.source === "native" && (await prisma.dmMessage.count({ where: { threadId: t.id } })) < 3) {
+    // The website is read in that time too, so a new lead does not wait for one after the other.
+    void fetchDmKnowledge(t.dmAccount.clientId, dmAiBrandOf(t.dmAccount.client.dmAiBrand, decryptSecret), { now, fetchImpl: sourceFetch }).catch(() => undefined);
+    if (await pullChat(t)) t = (await loadThread(threadId)) ?? t;
+  }
 
   const read = async (): Promise<Awaited<ReturnType<typeof chatOf>>> => {
     try {
@@ -1129,8 +1136,8 @@ async function sendLike(t: ThreadRow, d: DmAiDraft, mid: string, clock: () => Da
  * gate is checked, and only then the typing dots and the send. A follow-up is
  * written here, at its time. TikTok rows go to sendTikTok.
  *
- * The chats of a tick go side by side, the rows of one chat in order (a like
- * before its reply), and ticks may overlap: a row is leased before anything is
+ * The chats of a tick go side by side, and in a chat a like beside its reply, so
+ * the reply does not wait for it. The other rows of a chat go in order. Ticks may overlap: a row is leased before anything is
  * done with it, so one slow chat never holds up another.
  */
 export async function sendDueDrafts(now = new Date()): Promise<number> {
@@ -1181,11 +1188,14 @@ export async function sendDueDrafts(now = new Date()): Promise<number> {
     }
     // What Instagram holds, before anything else: not knowing whether the owner answered is not a yes. A reply
     // or a holding line then waits for a person; a thanks, a like or a follow-up is never left as a draft (C21).
-    if (!(await pullChat(t))) {
+    // The last few messages are enough here and come faster: what is older is stored.
+    const reads = Date.now();
+    if (!(await pullChat(t, 5))) {
       const keep = d.kind === "reply" || d.kind === "handoff";
       await finish({ status: keep ? "draft" : "discarded", reason: keptWhy(d, `Could not read the chat on Instagram before sending${keep ? ": left as a draft" : ""}`), sendAt: null });
       return;
     }
+    const readIn = Date.now() - reads;
     t = (await loadThread(d.threadId)) ?? t;
     // The message it answers (for a follow-up, the one its question answered).
     const base = d.forExternalId.split("#")[0]!;
@@ -1274,6 +1284,7 @@ export async function sendDueDrafts(now = new Date()): Promise<number> {
     const token = tokenOf(t.dmAccount)!;
     const recipientId = t.contact.externalId;
     const mids: string[] = [];
+    let sentIn = 0;
     // C20: "we spoke last" only if they have not written since the check. A message of theirs that came in
     // while this one went out keeps the chat on their side, and the next tick answers it.
     const { id: threadId, lastInboundAt } = t;
@@ -1290,7 +1301,9 @@ export async function sendDueDrafts(now = new Date()): Promise<number> {
           await finish({ status: "discarded", reason: follow ? "They wrote back" : WROTE_AGAIN, sentAt: null });
           return;
         }
+        const leaves = Date.now();
         const mid = await igSend(token, { recipientId, text });
+        sentIn += Date.now() - leaves;
         // Named at once, before anything is awaited: its echo is the AI's own whenever it comes (dm.ts isOwnSend).
         sentByAi(mid);
         mids.push(mid);
@@ -1321,12 +1334,15 @@ export async function sendDueDrafts(now = new Date()): Promise<number> {
     sent++;
     // How long they waited, in the log: no names, no words.
     const asked = follow ? null : (await prisma.dmMessage.findUnique({ where: { threadId_externalId: { threadId: t.id, externalId: base } }, select: { sentAt: true } }))?.sentAt;
-    if (asked) console.log(`[ai] ${d.kind} out ${secs(sentAt.getTime() - asked.getTime())} after their message (picked up at ${secs(d.createdAt.getTime() - asked.getTime())})`);
+    if (asked) console.log(`[ai] ${d.kind} out ${secs(sentAt.getTime() - asked.getTime())} after their message (picked up at ${secs(d.createdAt.getTime() - asked.getTime())}, chat read in ${secs(readIn)}, sent in ${secs(sentIn)})`);
     // What it arms comes after the send is on its row: a failure here never turns a sent message into a failed one.
     await armFollow(t, d, sentAt);
   };
   const chats = new Map<string, string[]>();
-  for (const d of due) chats.set(d.threadId, [...(chats.get(d.threadId) ?? []), d.id]);
+  for (const d of due) {
+    const lane = d.kind === "like" ? `${d.threadId} like` : d.threadId;
+    chats.set(lane, [...(chats.get(lane) ?? []), d.id]);
+  }
   await Promise.all(
     [...chats].map(async ([threadId, ids]) => {
       try {

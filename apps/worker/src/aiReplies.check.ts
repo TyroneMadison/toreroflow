@@ -377,6 +377,9 @@ const STORY_URL = "https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=story-
 const PIXEL = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
 let storyGets = 0;
 let storyLooks = 0;
+/** Held up while Instagram gives a chat, or takes a reaction. */
+let onRead: (() => Promise<void>) | null = null;
+let onLike: (() => Promise<void>) | null = null;
 let storyLists = 0;
 let story: Row | Error = {};
 setStoryClaude(async () => {
@@ -424,6 +427,7 @@ globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
   }
   if (url.includes("/me/conversations?platform=instagram&user_id=")) {
     reads.push(url);
+    await onRead?.();
     return convoDown ? new Response(JSON.stringify({ error: { message: "Please retry your request later.", code: 2 } }), { status: 500 }) : ok({ data: convo.length ? [{ id: "conv-live", messages: { data: convo } }] : [] });
   }
   // One message, asked for by its id (a fresh link for a voice note). Only the ones named mid.voice still have their sound.
@@ -433,6 +437,7 @@ globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
   if (body?.message) leaving.push(...db.drafts.filter((d) => d.status === "sending").map((d) => ({ kind: d.kind, bubbles: [...d.bubbles], stamped: !!d.sentAt })));
   if (!url.startsWith("https://graph.instagram.com/")) throw new Error(`unexpected fetch ${url}`);
   if (body?.sender_action === "react" && (reactDown === "all" || (reactDown === "emoji" && body.payload.reaction !== "love"))) return new Response(JSON.stringify({ error: { message: "Invalid parameter", code: 100 } }), { status: 400 });
+  if (body?.sender_action === "react") await onLike?.();
   if (body?.message) await onSend?.();
   if (url.endsWith("/me/messages")) return ok(body?.sender_action ? { recipient_id: "IGSID" } : { message_id: `mid.ai${calls.length}`, recipient_id: "IGSID" });
   throw new Error(`unexpected Graph call ${url}`);
@@ -977,15 +982,20 @@ await sendDueDrafts(at(401));
 assert.deepEqual([likes().length, sends().length > 0, writes.length], [2, true, 1], "one like a day in a chat");
 assert.match(sends()[0]!.body!.message.text, /automated/i, "a like is not a first message");
 assert.doesNotMatch(writes[0]!.user, /OWNER/);
-// With a reply: the like first, then the words. A handoff gets none, and drafts only sends nothing on its own.
+// With a reply: the like goes beside it, and the words never wait for a like that Instagram is slow to take. A handoff gets none, and drafts only sends nothing on its own.
 reset();
 settings({ enabled: true, mode: "autopilot" });
 answer = decision({ react: "laugh" });
 const tlr = chat("lol yall wild. open sunday");
 await aiTick(T0);
+let wordsFirst = false;
+onLike = async () => {
+  for (let n = 0; n < 100 && !wordsFirst; n++) await new Promise((r) => setTimeout(r, 10)).then(() => (wordsFirst = sends().length > 0));
+};
 await sendDueDrafts(at(1));
+onLike = null;
 assert.deepEqual([likes(), tlr.lastDirection], [[[db.messages[0]!.externalId, "\u{1F602}"]], "out"]);
-assert.ok(calls.findIndex((c) => c.body?.sender_action === "react") < calls.findIndex((c) => c.body?.message), "the like leaves first");
+assert.ok(wordsFirst, "the reply left while the like was still on its way");
 answer = decision({ action: "handoff", handoff: "complaint", react: "heart", bubbles: [HOLDING] });
 chat("the car was dirty");
 await aiTick(T0);
@@ -1176,7 +1186,7 @@ answer = decision({ label: "booking", bubbles: ["Yes the Urus is open tomorrow"]
 const readsBefore = sourceCalls.length;
 const tdown = chat("is the Urus free tomorrow?");
 await aiTick(T0);
-assert.equal(sourceCalls.length - readsBefore, 2, "a failed read is not cached: the source is read once more before a person takes over");
+assert.equal(sourceCalls.length - readsBefore, 4, "a failed read is not cached: a new lead's website is read ahead and once more in the turn, twice each, before a person takes over");
 assert.equal(writes.length, 1);
 assert.match(writes[0]!.volatile, /^About this turn: Fleet and availability could not be read just now, so the team should answer\. A person takes over this chat: choose "handoff"\.$/m);
 const ddown = db.drafts.find((d) => d.threadId === tdown.id)!;
@@ -2022,6 +2032,19 @@ chat("hi");
 db.messages[0]!.unsentAt = at(-100);
 for (const s of [0, 5, 10]) await aiTick(at(s));
 assert.deepEqual([reads.length, writes.length, db.drafts.length], [0, 0, 0], "a chat with nothing left to answer costs nothing");
+// A new lead waits for the website and for Instagram at once, not for one after the other: the website is asked while Instagram still reads.
+reset();
+settings({ enabled: true, mode: "autopilot" });
+db.brand = { sources: [{ kind: "fleet", url: FLEET_URL }], disclose: false };
+chat("is the urus open");
+const askedBefore = sourceCalls.length;
+let together = false;
+onRead = async () => {
+  for (let n = 0; n < 100 && !together; n++) await new Promise((r) => setTimeout(r, 10)).then(() => (together = sourceCalls.length > askedBefore));
+};
+await draftQuietThreads(T0);
+onRead = null;
+assert.deepEqual([together, sourceCalls.length - askedBefore, writes.length], [true, 1, 1], "both at once, and the website only once");
 // C22: a chat the webhook brought one message of is read from Instagram first, so the turn sees what came before.
 reset();
 settings({ enabled: true });
