@@ -754,8 +754,8 @@ export function igApiEvents(me: string, contactId: string, messages: IgApiMessag
  * chat the webhook only brought one message of (C22). No conversation yet:
  * no events.
  */
-export async function igLastMessage(token: string, me: string, igsid: string): Promise<{ conversationId: string | null; events: IgEvent[] }> {
-  const fields = `id,messages.limit(20){${IG_MSG_FIELDS}}`;
+export async function igLastMessage(token: string, me: string, igsid: string, limit = 20): Promise<{ conversationId: string | null; events: IgEvent[] }> {
+  const fields = `id,messages.limit(${limit}){${IG_MSG_FIELDS}}`;
   const page = await graph<{ data?: Pick<IgConversation, "id" | "messages">[] }>(
     `/me/conversations?platform=instagram&user_id=${encodeURIComponent(igsid)}&fields=${encodeURIComponent(fields)}`,
     token,

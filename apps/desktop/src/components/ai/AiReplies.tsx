@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   centsText,
-  DM_AI_LABEL_NAME,
   DM_AI_SOURCE_INFO,
   DM_AI_SOURCE_KINDS,
   dmAiDisclosureText,
@@ -28,8 +27,6 @@ import { aiSetupPath, linkProps, navigatePath, pathLinkProps, setQuery, useRoute
 import { channelName, tone, who } from "../../lib/inbox";
 import {
   deployRefusal,
-  FOLLOW_SHORT,
-  FOLLOW_TEXT,
   linkRows,
   NEEDS_SETUP,
   neverSummary,
@@ -301,11 +298,11 @@ export default function AiReplies({ client, onOpenThread }: { client: ClientSumm
   const sentLine = `${sentToday} ${sentToday === 1 ? "reply" : "replies"} today`;
   const cap = acct?.settings.dailyCap ?? 50;
 
-  const answerRows: Array<{ icon: string; k: string; v: string; pill?: string; s: string }> = [
+  const answerRows: Array<{ icon: string; k: string; v: string; s: string }> = [
     { icon: "i-mic", k: "Voice", v: "Each account in its own style", s: `${data.brand?.disclose ? "Opens with the assistant line" : "No assistant line"}. Says so if someone asks whether it is a bot` },
     { icon: "i-clock", k: "Reply wait", v: REPLY_WAIT_TEXT, s: `Before every reply. Up to ${cap} replies per account per day` },
-    { icon: "i-repeat", k: "Follow-ups", v: `${FOLLOW_TEXT}, then`, pill: DM_AI_LABEL_NAME.quiet, s: "Only after it asked something. It writes each one for that chat" },
-    { icon: "i-moon", k: "Hours", v: "Any hour", s: "Replies and follow-ups go out day and night" },
+    { icon: "i-repeat", k: "Follow-ups", v: "None", s: "One reply, then it waits for them. It never texts twice in a row" },
+    { icon: "i-moon", k: "Hours", v: "Any hour", s: "Replies go out day and night" },
     { icon: "i-users", k: "Who gets a reply", v: "Business chats only", s: "Friends, pitches, job requests and spam get a label, no reply" },
     { icon: "i-dollar", k: "Prices", v: "Website only, deals go to your team", s: "The live rate and the site's own multi-day discount" },
     { icon: "i-tag", k: "Promo codes", v: "Only when asked", s: "A deal question gets the live holiday code and its terms" },
@@ -467,8 +464,7 @@ export default function AiReplies({ client, onOpenThread }: { client: ClientSumm
                 <span className="mb-lt">
                   <b>{r.k}</b>
                   <small>
-                    {r.v}
-                    {r.pill ? ` ${r.pill}` : ""}. {r.s}
+                    {r.v}. {r.s}
                   </small>
                 </span>
               </div>
@@ -483,7 +479,7 @@ export default function AiReplies({ client, onOpenThread }: { client: ClientSumm
     }
     const navRows: Array<{ id: string; icon: string; b: string; s: string; badge?: number; run(): void }> = [
       { id: "knowledge", icon: "i-bulb", b: "Knowledge base", s: `${kn ? `${plural(kn.total, "source")}. ` : ""}Website read again daily`, run: () => setQuery({ view: "knowledge" }) },
-      { id: "answers", icon: "i-spark", b: "How it answers", s: `${REPLY_WAIT_TEXT}, follow-ups ${FOLLOW_SHORT}`, run: () => setQuery({ view: "answers" }) },
+      { id: "answers", icon: "i-spark", b: "How it answers", s: `${REPLY_WAIT_TEXT}, one reply at a time`, run: () => setQuery({ view: "answers" }) },
       { id: "needs", icon: "i-hand", b: "Needs you", s: data.counts.all ? `${plural(data.counts.all, "chat")} waiting on a person` : "Nobody is waiting", badge: data.counts.all, run: () => setQuery({ view: "needs" }) },
       { id: "sent", icon: "i-send", b: "Sent by AI", s: `${sentToday} today. Thumbs-down teaches it`, run: () => setQuery({ view: "sent" }) },
       ...setRows.map((r) => ({ id: r.id, icon: r.icon, b: r.b, s: r.s, run: () => setEditing(r.id) })),
@@ -675,10 +671,7 @@ export default function AiReplies({ client, onOpenThread }: { client: ClientSumm
                   <b>{r.k}</b>
                   <small title={r.s}>{r.s}</small>
                 </span>
-                <span className="wa-dv">
-                  {r.v}
-                  {r.pill && <span className="au-pill warn nodot">{r.pill}</span>}
-                </span>
+                <span className="wa-dv">{r.v}</span>
               </div>
             ))}
           </section>
@@ -1397,7 +1390,6 @@ function TestDialog({ phone, clientId, account, accounts, onPick, onClose, toast
                 <span className="v">
                   {out.optOut ? "Stays quiet" : (ACTION_TEXT[out.action] ?? out.action)}
                   {out.react ? `, and reacts ${out.react} to their message` : ""}
-                  {out.asked ? ". It asked something, so follow-ups would go out" : ""}
                 </span>
               </div>
               <div className="wa-kvr">

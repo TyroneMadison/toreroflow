@@ -1329,7 +1329,7 @@ setInterval(tiktokDmTick, 60_000).unref();
 // went quiet. Each has its own timer (C16): a slow model call or a voice note never holds up a send, and a
 // send's typing pause never holds up the writing. Nothing runs for an account
 // until a person turns AI replies on.
-// An answer is due within 7 seconds, so they look every half or quarter second, and a tick
+// An answer is due within 7 seconds, so they look every quarter second, and a tick
 // that is still at work does not hold up the next one: a row is leased and a
 // chat is written for by one tick only.
 const aiBeat = (name: string, ms: number, run: (tick: number) => Promise<unknown>): void => {
@@ -1347,7 +1347,7 @@ const aiBeat = (name: string, ms: number, run: (tick: number) => Promise<unknown
 };
 // What a reply answers from besides the live sources: the brand's knowledge base, read for each turn.
 setAiKnowledge((clientId) => responderDocs(prisma, clientId));
-aiBeat("send", 500, () => sendDueDrafts());
+aiBeat("send", 250, () => sendDueDrafts());
 // TikTok chats every 5 seconds: each one that waits is a read from Zernio. A reply that was just written goes out
 // at once, not on the next beat, and the draft beat does not wait for it.
 aiBeat("draft", 250, async (tick) => {

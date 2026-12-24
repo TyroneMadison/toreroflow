@@ -223,11 +223,16 @@ export interface DmKnowledge {
 }
 
 const CACHE_MS = 60_000;
+/** A website that takes longer than this is not waited for while there is a copy no older than STALE_MS: the worker reads every source each 10 minutes (keepWarm). */
+const WAIT_MS = 1_000;
+const STALE_MS = 15 * 60_000;
 const MAX_BYTES = 1_000_000;
 // ponytail: per process; a shared cache if the worker or the API ever runs as more than one.
 const cache = new Map<string, DmKnowledgeResult>();
+/** The reads on their way: two turns at once share one. */
+const reading = new Map<string, Promise<DmKnowledgeResult>>();
 /** Checks start each case clean. */
-export const clearDmKnowledgeCache = (): void => cache.clear();
+export const clearDmKnowledgeCache = (): void => (cache.clear(), reading.clear());
 
 /** A site that was only slow or away for a moment. Anything else (a refused key, a page that is no JSON) would answer the same again. */
 const PASSING = /^(?:timed out|could not connect|HTTP 5\d\d)$/;
@@ -263,15 +268,16 @@ async function readOnce(s: DmAiSource, headers: Record<string, string>, fetchImp
 /**
  * Every source of the brand, in parallel, each read cached for one minute per
  * client. A failed read is never cached, so the next call reads it again: one
- * slow answer must not stand for a minute. fresh skips the cache. The alert
- * source is skipped: it is not knowledge. A fleet that does not list the
+ * slow answer must not stand for a minute. A website that is only slow answers
+ * from its copy of the last minutes, and the slow read is there for the next
+ * turn. fresh skips all of that. The alert source is skipped: it is not knowledge. A fleet that does not list the
  * delivery fees gets them from the site's quote of its first car, kept with it
  * for the same minute.
  */
 export async function fetchDmKnowledge(
   clientId: string,
   b: Pick<DmAiBrandSettings, "sources" | "sourceHeader" | "sourceKey">,
-  opts: { now?: Date; fetchImpl?: typeof fetch; timeoutMs?: number; fresh?: boolean } = {},
+  opts: { now?: Date; fetchImpl?: typeof fetch; timeoutMs?: number; fresh?: boolean; waitMs?: number } = {},
 ): Promise<DmKnowledge> {
   const now = opts.now ?? new Date();
   const headers = sourceHeaders(b);
@@ -279,25 +285,37 @@ export async function fetchDmKnowledge(
   const results = await Promise.all(
     b.sources.filter((s) => s.kind !== "alert").map(async (s) => {
       const key = `${clientId}|${s.kind}|${s.url}`;
-      const hit = cache.get(key);
-      if (!opts.fresh && hit && now.getTime() - hit.fetchedAt.getTime() < CACHE_MS) return hit;
-      const from = Date.now();
-      // A web page source never gets the key: it is for the brand's own JSON sources.
-      const r = await readSource(s, s.kind === "page" ? {} : headers, opts.fetchImpl ?? fetch, timeoutMs, now);
-      const d = obj(r.data);
-      const slug = s.kind === "fleet" && Array.isArray(d.cars) && !Array.isArray(d.delivery) ? obj(d.cars[0]).slug : null;
-      if (typeof slug === "string") {
-        // In the time the fleet left of its two tries, so a reply never waits longer for it.
-        const left = Math.max(0, Math.floor((2 * timeoutMs - (Date.now() - from)) / 2));
-        const q = await fetchDmQuote({ ...b, sources: [s] }, { slug, days: 1, start: "", area: "" }, { now, fetchImpl: opts.fetchImpl, timeoutMs: left });
-        if (q) r.data = { ...d, delivery: q.delivery };
+      const hit = opts.fresh ? undefined : cache.get(key);
+      const age = hit ? now.getTime() - hit.fetchedAt.getTime() : Infinity;
+      if (hit && age < CACHE_MS) return hit;
+      let run = opts.fresh ? undefined : reading.get(key);
+      if (!run) {
+        run = read(s, key).finally(() => {
+          if (reading.get(key) === run) reading.delete(key);
+        });
+        reading.set(key, run);
       }
-      if (r.ok) cache.set(key, r);
-      else cache.delete(key);
-      return r;
+      return hit && age < STALE_MS ? Promise.race([run, new Promise<DmKnowledgeResult>((r) => setTimeout(r, opts.waitMs ?? WAIT_MS, hit))]) : run;
     }),
   );
   return { results };
+
+  async function read(s: DmAiSource, key: string): Promise<DmKnowledgeResult> {
+    const from = Date.now();
+    // A web page source never gets the key: it is for the brand's own JSON sources.
+    const r = await readSource(s, s.kind === "page" ? {} : headers, opts.fetchImpl ?? fetch, timeoutMs, now);
+    const d = obj(r.data);
+    const slug = s.kind === "fleet" && Array.isArray(d.cars) && !Array.isArray(d.delivery) ? obj(d.cars[0]).slug : null;
+    if (typeof slug === "string") {
+      // In the time the fleet left of its two tries, so a reply never waits longer for it.
+      const left = Math.max(0, Math.floor((2 * timeoutMs - (Date.now() - from)) / 2));
+      const q = await fetchDmQuote({ ...b, sources: [s] }, { slug, days: 1, start: "", area: "" }, { now, fetchImpl: opts.fetchImpl, timeoutMs: left });
+      if (q) r.data = { ...d, delivery: q.delivery };
+    }
+    if (r.ok) cache.set(key, r);
+    else cache.delete(key);
+    return r;
+  }
 }
 
 // ---------------------------------------------------------------------------

@@ -42,11 +42,12 @@ export const dmAiOneMessage = (bubbles: string[]): string[] => {
   return bubbles.length > 1 && one.length <= DM_AI_BUBBLE_MAX ? [one] : bubbles;
 };
 /**
- * Follow-ups after a question nobody answered: one 10 minutes after it, one 10
- * minutes after that, and then the AI waits for them. Two for each time they
- * go quiet: once they write back, the next question gets its own two.
+ * The wait before each follow-up to a question nobody answered, counted from
+ * the message before it. None: the AI never texts twice in a row, it sends one
+ * reply and waits for them. [10 * 60_000, 10 * 60_000] brings back the two it
+ * had, 10 minutes apart (the screens say there are none, so they change too).
  */
-export const DM_AI_FOLLOW_MS = [10 * 60_000, 10 * 60_000] as const;
+export const DM_AI_FOLLOW_MS: number[] = [];
 
 /** The labels the model may pick. One label per chat. */
 export const DM_AI_MODEL_LABELS = ["booking", "investor", "ebook", "business", "pitch", "personal", "spam"] as const;

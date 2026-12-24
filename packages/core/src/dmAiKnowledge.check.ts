@@ -322,6 +322,40 @@ for (const [why, answers, want] of [
   assert.deepEqual([r.ok, r.error, hits.length], want, why);
 }
 clearDmKnowledgeCache();
+// A lead never waits for a website that is slow: the copy of the last minutes answers, and the slow read is kept for the next one.
+{
+  const src = { ...b, sources: [b.sources[1]!] };
+  const said = (n: number) => new Response(JSON.stringify({ n }), { status: 200, headers: { "content-type": "application/json" } });
+  const ask = async (ms: number, opts = {}) => ((await fetchDmKnowledge("c1", src, { now: later(ms), fetchImpl: fakeFetch, waitMs: 20, ...opts })).results[0]!.data as { n: number }).n;
+  let let_go = (_: Response): void => undefined;
+  const hang = () => new Promise<Response>((done) => (let_go = done));
+  const MIN = 60_000;
+  hits = [];
+  reply = async () => said(1);
+  assert.equal(await ask(0), 1);
+  reply = hang;
+  assert.equal(await ask(5 * MIN), 1, "the copy of 5 minutes ago answers");
+  assert.equal(await ask(5 * MIN), 1);
+  assert.equal(hits.length, 2, "the read that is still on its way is shared, not started again");
+  let_go(said(2));
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(await ask(5 * MIN + 1), 2, "and what it brought answers the next one");
+  assert.equal(hits.length, 2);
+  // Too old to answer from, or a person who asks for a fresh read: it is waited for.
+  for (const [ms, opts] of [[5 * MIN + 15 * MIN, {}], [6 * MIN, { fresh: true }]] as const) {
+    const answer = ask(ms, opts);
+    setTimeout(() => let_go(said(3)), 60);
+    assert.equal(await answer, 3);
+    clearDmKnowledgeCache();
+    reply = async () => said(2);
+    await ask(5 * MIN);
+    reply = hang;
+  }
+  // Fast enough is always the website of now.
+  reply = async () => said(4);
+  assert.equal(await ask(7 * MIN), 4);
+}
+clearDmKnowledgeCache();
 
 // ---- 11. review fixes: redirects, web pages, phones, the agency guard, prices with sources ----
 reply = async () => new Response(null, { status: 302, headers: { location: "http://169.254.169.254/" } });

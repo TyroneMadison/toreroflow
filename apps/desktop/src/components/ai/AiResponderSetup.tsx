@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { DM_AI_FOLLOW_MS, DM_AI_REPLY_WAIT_MS, type DmAiSettingsPatch } from "@toreroflow/core";
+import { DM_AI_REPLY_WAIT_MS, type DmAiSettingsPatch } from "@toreroflow/core";
 import { startInstagramConnect } from "../DmConnect";
 import { useToast } from "../Toasts";
 import { api, ApiError, type ClientSummary } from "../../lib/api";
@@ -7,7 +7,7 @@ import { useIsPhone } from "../../lib/phone";
 import { usePageHead } from "../../lib/pageHead";
 import { usePhoneBar } from "../../lib/phoneBar";
 import { AI_SETUP, currentRoute, navigate, setQuery, useRoute } from "../../lib/routes";
-import { assistantLineNote, deployHint, deployRefusal, failedTests, FOLLOW_SHORT, FOLLOW_TEXT, missedLink, pickNote, noRoute, plural, REPLY_WAIT_TEXT, setupChecks, sourceProbe, type SetupCheck } from "../../lib/aiMetrics";
+import { assistantLineNote, deployHint, deployRefusal, failedTests, missedLink, pickNote, noRoute, plural, REPLY_WAIT_TEXT, setupChecks, sourceProbe, type SetupCheck } from "../../lib/aiMetrics";
 import { aiResponder, refusalOf, refusalText, type ResponderAccount, type ResponderOverview, type SourceCheck, type TestRun } from "../../lib/aiResponder";
 import { useAppState } from "../../state/AppState";
 import { CouldNotLoad, I, Skeleton } from "../automations/parts";
@@ -199,8 +199,8 @@ export default function AiResponderSetup({ client }: { client: ClientSummary }) 
   );
   const tiles = [
     { k: "Reply wait", pk: "Reply wait", v: REPLY_WAIT_TEXT, s: "Before every reply", pv: String(DM_AI_REPLY_WAIT_MS / 1000), ps: "seconds" },
-    { k: "Follow-ups, then it stops", pk: "Follow-ups", v: FOLLOW_SHORT, s: "Only after it asked something", pv: String(DM_AI_FOLLOW_MS.length), ps: FOLLOW_SHORT },
-    { k: "Hours", pk: "Hours", v: "Any hour", s: "Replies and follow-ups", pv: "Any", ps: "day and night" },
+    { k: "Follow-ups", pk: "Follow-ups", v: "None", s: "Never two texts in a row", pv: "0", ps: "one reply only" },
+    { k: "Hours", pk: "Hours", v: "Any hour", s: "For its replies", pv: "Any", ps: "day and night" },
   ];
 
   const stepKnowledge = (
@@ -385,7 +385,7 @@ export default function AiResponderSetup({ client }: { client: ClientSummary }) 
       <p className="wa-sum">
         {live
           ? `Live on ${plural(liveIds.length, "account")}. Every reply shows up in Sent by AI, where a thumbs-down teaches it the right answer.`
-          : `It will reply after ${REPLY_WAIT_TEXT}, follow up at ${FOLLOW_TEXT}, then stop. Deals, investors and photos go to Needs you, and the owner gets a text.`}
+          : `It will reply once after ${REPLY_WAIT_TEXT}, then wait for them. Deals, investors and photos go to Needs you, and the owner gets a text.`}
       </p>
     </>
   );

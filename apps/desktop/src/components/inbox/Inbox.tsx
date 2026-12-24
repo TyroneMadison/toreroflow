@@ -1043,7 +1043,7 @@ function Conversation({
   const [actionsFor, setActionsFor] = useState<DmMessageView | null>(null);
   const [rate, setRate] = useState(1);
   const msgsRef = useRef<HTMLDivElement>(null);
-  // AI Responder: what the AI did here ("No reply for 10 minutes. Follow-up 1 of 2") reads as lines between the bubbles.
+  // AI Responder: what the AI did here ("No reply. Follow-up 1") reads as lines between the bubbles.
   const notes = threadAiInfo(detail).events;
   const items = useMemo(() => threadItems(detail?.messages ?? [], undefined, notes), [detail?.messages, notes]);
   const byExternal = useMemo(() => new Map((detail?.messages ?? []).map((m) => [m.externalId, m])), [detail?.messages]);
@@ -1854,13 +1854,7 @@ function Details({
                 <span className="t">{f.text}</span>
               </li>
             ))}
-            <li>
-              <span className="d quiet" aria-hidden="true" />
-              <b>Still no answer</b>
-              <LabelPill label="quiet" />
-            </li>
           </ol>
-          <p className="au-help">They stop the moment {who(c).split(" ")[0]} replies.</p>
         </>)}
 
       {ai &&

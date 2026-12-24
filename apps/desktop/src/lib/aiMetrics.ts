@@ -1,6 +1,5 @@
 import {
   DM_AI_DELAYS,
-  DM_AI_FOLLOW_MS,
   DM_AI_HISTORY,
   DM_AI_REPLY_WAIT_MS,
   DM_AI_TOPIC_INFO,
@@ -140,12 +139,6 @@ export function queueNote(r: DmAiQueueRow, accounts: DmAiAccountView[]): string 
 
 /** "5 seconds": the wait before every reply. */
 export const REPLY_WAIT_TEXT = `${DM_AI_REPLY_WAIT_MS / 1000} seconds`;
-/** 7 and 14: the minutes after its question at which it follows up. */
-export const FOLLOW_MINUTES = DM_AI_FOLLOW_MS.map((_, i) => DM_AI_FOLLOW_MS.slice(0, i + 1).reduce((sum, ms) => sum + ms, 0) / 60_000);
-/** "10 and 20 minutes": the follow-ups after it asked something. */
-export const FOLLOW_TEXT = `${FOLLOW_MINUTES.join(" and ")} minutes`;
-/** "7m, 14m" for a tile. */
-export const FOLLOW_SHORT = FOLLOW_MINUTES.map((m) => `${m}m`).join(", ");
 /** The pill colour of each AI label, on the existing au-pill tones (the rest stay grey). */
 export const LABEL_TONE: Record<DmAiLabel, "" | "ok" | "info" | "warn" | "bad"> = { booking: "ok", investor: "info", ebook: "warn", business: "", pitch: "", personal: "", spam: "bad", quiet: "warn" };
 
@@ -212,7 +205,7 @@ export function responderBand(accounts: BandAccount[], killedAt: string | null):
   const n = accounts.length;
   if (!on.length) {
     const where = n === 2 ? "both accounts" : n === 1 ? acctName(accounts[0]!) : "every account";
-    return { state: "off", pill: { cls: "bad", label: "Off" }, line: `Off on ${where}. No replies or follow-ups go out.`, short: n === 2 ? "Off on both. Chats wait for a person" : "Off. Chats wait for a person" };
+    return { state: "off", pill: { cls: "bad", label: "Off" }, line: `Off on ${where}. No replies go out.`, short: n === 2 ? "Off on both. Chats wait for a person" : "Off. Chats wait for a person" };
   }
   if (killedAt) return { state: "stopped", pill: { cls: "bad", label: "Stopped" }, line: "All AI sending is stopped. Nothing goes out until you start it again.", short: "Stopped. Nothing goes out" };
   const where =

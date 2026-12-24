@@ -829,7 +829,9 @@ syncHave = null;
 // a person picks, Lead details, and the AI tag on its own messages
 // ---------------------------------------------------------------------------
 
-const { dmAiFollowAt } = await import("@toreroflow/core");
+const { DM_AI_FOLLOW_MS, dmAiFollowAt } = await import("@toreroflow/core");
+// Off as it ships (checked at the end of this part): the timeline is checked with two of them, 10 minutes apart.
+DM_AI_FOLLOW_MS.push(10 * 60_000, 10 * 60_000);
 const { threadAiInfo } = await import("./service");
 const minsAgo = (m: number) => new Date(Date.now() - m * 60_000);
 const aiThread = (over: Row): Row => ({
@@ -945,7 +947,7 @@ assert.deepEqual(
     ],
     handoff: null,
     texted: null,
-    events: [{ at: follow1At.toISOString(), text: "No reply for 10 minutes. Follow-up 1 of 2" }],
+    events: [{ at: follow1At.toISOString(), text: "No reply. Follow-up 1" }],
   },
 );
 assert.equal(follow2At.getTime(), follow1At.getTime() + 10 * 60_000, "follow-up 2 is 10 minutes after follow-up 1");
@@ -1001,11 +1003,14 @@ for (const [stopped, why] of [
 ] as Array<[Row, string]>) {
   assert.deepEqual(steps({ ...base, ...stopped }, [follow1Row, askRow]), ["1 sent"], `${why}: what went out stays, nothing more is promised`);
 }
+// Follow-ups off: nothing is promised after a question, and what went out before still shows as sent.
+DM_AI_FOLLOW_MS.length = 0;
+assert.deepEqual([steps(base, [askRow]), steps(base, [follow1Row, askRow])], [[], ["1 sent"]], "no second text is promised");
 // A handoff: its code, when the owner was texted, and both as lines for between the bubbles, oldest first.
 const handedOff = threadAiInfo({ ...base, aiHandoffAt: minsAgo(5), aiHandoffReason: "deal: Asked for a lower price", aiAlertAt: minsAgo(4) } as never, [follow1Row, askRow] as never, true);
 assert.equal(handedOff.handoff, "deal");
 assert.ok(handedOff.texted, "when the owner was texted");
-assert.deepEqual(handedOff.events.map((e) => e.text), ["No reply for 10 minutes. Follow-up 1 of 2", "Handed to your team: Asked for a lower price", "The owner got a text about this chat"]);
+assert.deepEqual(handedOff.events.map((e) => e.text), ["No reply. Follow-up 1", "Handed to your team: Asked for a lower price", "The owner got a text about this chat"]);
 // The row is stamped sent a moment after its message left: the line takes the time it was due, so it sits above its own message and not above the next one.
 {
   const due = minsAgo(20);

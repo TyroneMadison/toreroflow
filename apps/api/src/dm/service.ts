@@ -241,7 +241,7 @@ export function threadAiInfo(t: AiThread, rows: AiRow[], sending: boolean, now =
     ...sent
       .filter((r) => /^follow[12]$/.test(r.kind))
       // The time it was due: sentAt is stamped just after the message left, which would put the line under it, above the next one.
-      .map((r) => ({ at: iso(r.sendAt ?? r.sentAt)!, text: `No reply for ${DM_AI_FOLLOW_MS[Number(r.kind.slice(-1)) - 1]! / 60_000} minutes. Follow-up ${r.kind.slice(-1)} of ${DM_AI_FOLLOW_MS.length}` })),
+      .map((r) => ({ at: iso(r.sendAt ?? r.sentAt)!, text: `No reply. Follow-up ${r.kind.slice(-1)}` })),
     ...(t.aiHandoffAt ? [{ at: iso(t.aiHandoffAt)!, text: `Handed to your team${reason ? `: ${reason}` : ""}` }] : []),
     ...(t.aiAlertAt ? [{ at: iso(t.aiAlertAt)!, text: "The owner got a text about this chat" }] : []),
   ].sort((a, b) => a.at.localeCompare(b.at));
