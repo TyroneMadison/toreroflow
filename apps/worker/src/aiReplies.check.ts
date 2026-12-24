@@ -42,7 +42,9 @@ setDmNotify(async (_c, payload) => void notified.push(JSON.parse(payload)));
 const { aiTick, draftQuietThreads, draftThread, keepWarm, lookAtNewStories, sendDueDrafts, setAiHear, setAiKnowledge, setAiPause, setAiWriter, setAiZernio, DM_AI_KILL_KEY } = await import("./aiReplies");
 const { assertPublicUrl, setHostLookup } = await import("./publicHost");
 const { setStoryClaude } = await import("./storyLook");
-const { clearDmKnowledgeCache, DM_AI_ERROR_TEXT } = await import("@toreroflow/core");
+const { clearDmKnowledgeCache, DM_AI_ERROR_TEXT, DM_AI_FOLLOW_MS } = await import("@toreroflow/core");
+// Follow-ups are off (15b checks that). Everything else here runs with two of them, 10 minutes apart, so what they do stays checked.
+DM_AI_FOLLOW_MS.push(10 * 60_000, 10 * 60_000);
 // DNS as a table: one name that points inside, every other name public.
 setHostLookup(async (host) => [{ address: host === "inside.example" ? "10.0.0.7" : "93.184.216.34", family: 4 }]);
 
@@ -1795,6 +1797,26 @@ const short = await asked({ windowEndsAt: at(12 * 60) });
 assert.deepEqual([short.ask.status, short.f1, short.t.aiLabel], ["sent", undefined, "quiet"], "no room for a follow-up: the chat went quiet");
 const lockedChat = await asked({ windowEndsAt: at(12 * 60), aiLabel: "investor", aiLabelLocked: true });
 assert.deepEqual([lockedChat.ask.status, lockedChat.f1, lockedChat.t.aiLabel], ["sent", undefined, "investor"], "a label a person set is not replaced by Went quiet");
+
+// 15b. Off, as it ships: a question nobody answers is never followed by a second text, and one that was
+// already waiting when this went live is dropped, not sent. The chat keeps its label.
+DM_AI_FOLLOW_MS.length = 0;
+{
+  const one = await asked();
+  assert.deepEqual([one.ask.status, one.ask.asked, sends().length, db.drafts.length], ["sent", true, 1, 1], "one reply, and nothing armed after it");
+  db.drafts.push({ id: "left", dmAccountId: "ig", threadId: one.t.id, forExternalId: `${one.mid}#follow1`, status: "queued", origin: "auto", kind: "follow1", bubbles: [], sendAt: at(600), createdAt: at(1) });
+  for (const s of [601, 1202, 9000, 20 * 3600]) await sendDueDrafts(at(s));
+  assert.deepEqual([sends().length, db.drafts.length, db.drafts[1]!.status, db.drafts[1]!.reason], [1, 2, "discarded", "Follow-ups are off: the AI never texts twice in a row"]);
+  assert.equal(one.t.aiLabel, "booking", "the lead keeps its label");
+  // They write back: answered as before, once.
+  says(one.t, "Next friday", 21 * 3600);
+  answer = decision({ label: "booking", bubbles: ["How many days?"], asked: true });
+  await draftQuietThreads(at(21 * 3600 + 10));
+  await sendDueDrafts(at(21 * 3600 + 20));
+  await sendDueDrafts(at(22 * 3600 + 1800));
+  assert.deepEqual([sends().map((c) => c.body!.message.text), db.drafts.length], [[ASKS, "How many days?"], 3], "one reply for each time they write");
+}
+DM_AI_FOLLOW_MS.push(10 * 60_000, 10 * 60_000);
 
 // 16. What cancels the follow-ups that are left. Each time: nothing is sent, the row is dropped with its reason
 // (never kept as a draft, C21), and no later step is armed.

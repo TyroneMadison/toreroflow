@@ -78,9 +78,10 @@ import { transcribe } from "./transcribe";
  * AI Responder, native Instagram only. A handoff texts the owner through the
  * brand's alert link the moment it is stored (alertOwner: the account, the
  * lead type, the code, who asked and what they asked). A reply that asked a
- * question arms two follow-ups (10 minutes after it, then 10 minutes later),
- * each written when it is due and sent only if nobody wrote in between; after
- * the last one the chat is labeled "quiet" and the AI waits for them. A voice note is
+ * question arms the follow-ups of core DM_AI_FOLLOW_MS, each written when it
+ * is due and sent only if nobody wrote in between; after the last one the chat
+ * is labeled "quiet". There are none now: the AI never texts twice in a row,
+ * it sends one reply and waits for them. A voice note is
  * heard before the turn (30 seconds at most), one that cannot be heard goes
  * to a person. What the story they replied to shows is looked up once per
  * story (storyLook.ts, 40 seconds at most), and a story that cannot be looked
@@ -1220,7 +1221,11 @@ export async function sendDueDrafts(now = new Date()): Promise<number> {
     }
     if (follow) {
       // A follow-up that may not go out is dropped, whatever the reason: paused, handed off, AI off, the kill switch, a no-reply label.
-      const why = (await followsSent(t)) >= DM_AI_FOLLOW_MS.length ? "Two follow-ups went out since they last wrote" : dmAiNoFollow(ctx, t.aiLabel);
+      const why = !DM_AI_FOLLOW_MS.length
+        ? "Follow-ups are off: the AI never texts twice in a row"
+        : (await followsSent(t)) >= DM_AI_FOLLOW_MS.length
+          ? "Two follow-ups went out since they last wrote"
+          : dmAiNoFollow(ctx, t.aiLabel);
       if (why) {
         await finish({ status: "discarded", reason: why, sendAt: null });
         return;

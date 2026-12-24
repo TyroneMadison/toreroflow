@@ -115,13 +115,13 @@ eq(
   show(
     threadItems(chat, now, [
       { at: "2026-11-27T09:21:00Z", text: "Handed to a person. A text was sent." },
-      { at: "2026-11-27T09:19:00Z", text: "No reply for 10 minutes. Follow-up 1 of 2" },
+      { at: "2026-11-27T09:19:00Z", text: "No reply. Follow-up 1" },
       { at: "2026-11-27T08:00:00Z", text: "from a page that is not loaded" },
       { at: "not a date", text: "unreadable" },
       { at: "2026-11-27T09:19:10Z", text: "  " },
     ]),
   ),
-  ["|", "a:single*", "b:single", "~No reply for 10 minutes. Follow-up 1 of 2", "c:first", "d:last", "~Handed to a person. A text was sent."],
+  ["|", "a:single*", "b:single", "~No reply. Follow-up 1", "c:first", "d:last", "~Handed to a person. A text was sent."],
   "notes sit by time and break the run",
 );
 eq(show(threadItems([], now, [{ at: "2026-11-27T09:19:00Z", text: "Labeled Spam. No reply." }])), ["~Labeled Spam. No reply."], "a note with no message on screen still shows");
@@ -136,13 +136,13 @@ eq(show(threadItems(chat, now, null)), show(threadItems(chat, now)), "an older s
   eq(
     plain(followRows([{ step: 2, at: local(21, 0, 26), state: "scheduled" }, { step: 1, at: local(20, 14, 19), state: "sent" }], at20)),
     [
-      { step: 1, name: "10 min", text: "Sent 2:19 PM", sent: true },
-      { step: 2, name: "20 min", text: "Scheduled tomorrow 12:26 AM", sent: false },
+      { step: 1, name: "Follow-up 1", text: "Sent 2:19 PM", sent: true },
+      { step: 2, name: "Follow-up 2", text: "Scheduled tomorrow 12:26 AM", sent: false },
     ],
     "the follow-up timeline",
   );
   eq(followRows(undefined), [], "an older server sends no follow-ups: no timeline");
-  eq(followRows([{ step: 2, at: null, state: "skipped" }], at20), [{ step: 2, name: "20 min", text: "Skipped", sent: false }], "a step with no time says its state");
+  eq(followRows([{ step: 2, at: null, state: "skipped" }], at20), [{ step: 2, name: "Follow-up 2", text: "Skipped", sent: false }], "a step with no time says its state");
   eq(followRows([{ step: 1 }], at20)[0]!.text, "Scheduled", "no state reads as scheduled");
   eq(nearTime(local(19, 9, 2), at20).replace(/\s/g, " "), "yesterday 9:02 AM", "yesterday");
 }

@@ -24,7 +24,6 @@ import {
   driveBand,
   durText,
   failedTests,
-  FOLLOW_TEXT,
   fmtPct,
   groupSources,
   handoffSummary,
@@ -126,10 +125,10 @@ eq(queueNote(row({}), [acct({ accountId: "fb", platform: "facebook" })]), '"Hi! 
 eq(queueNote(row({ why: "handoff", preview: null, reason: "Asked about price" }), []), "Asked about price", "handoff line");
 
 // ---- AI Responder: the Home band, the setup checklist, a refused deploy (mockups Home, Main, PhoneSetup) ----
-eq([REPLY_WAIT_TEXT, FOLLOW_TEXT], ["5 seconds", "10 and 20 minutes"], "the wait and the follow-ups the screens name");
+eq(REPLY_WAIT_TEXT, "5 seconds", "the wait the screens name");
 // Off by default, in red, for accounts nobody deployed. On is green with the word written out.
 const two = [acct({ handle: "one" }), acct({ accountId: "b", handle: "two" })];
-eq(responderBand(two, null), { state: "off", pill: { cls: "bad", label: "Off" }, line: "Off on both accounts. No replies or follow-ups go out.", short: "Off on both. Chats wait for a person" }, "nothing deployed: Off");
+eq(responderBand(two, null), { state: "off", pill: { cls: "bad", label: "Off" }, line: "Off on both accounts. No replies go out.", short: "Off on both. Chats wait for a person" }, "nothing deployed: Off");
 const oneOn = responderBand([acct({ handle: "one" }, { enabled: true, mode: "autopilot" }), two[1]!], null);
 eq([oneOn.state, oneOn.pill, oneOn.line, oneOn.short], ["on", { cls: "ok", label: "On" }, "Answering DMs and story replies on @one only.", "Answering on 1 of 2 accounts"], "one of two on");
 eq(responderBand(two.map((a) => ({ ...a, settings: { ...a.settings, enabled: true, mode: "autopilot" as const } })), null).line, "Answering DMs and story replies on both accounts.", "both on");

@@ -864,7 +864,10 @@ assert.deepEqual(view(dmAiGuard(dec({ action: "thanks", bubbles: ["Appreciate yo
 assert.deepEqual(view(dmAiGuard(dec({ action: "ignore", bubbles: [] }))), ["ignore", "none", []]);
 
 // ---- 9. follow-ups, the lead type, the cost ----
-assert.deepEqual([...DM_AI_FOLLOW_MS], [10 * 60_000, 10 * 60_000], "two follow-ups, 10 minutes apart, and no third one");
+assert.equal(DM_AI_FOLLOW_MS.length, 0, "no follow-ups: the AI never texts twice in a row");
+assert.equal(dmAiFollowAt(1, new Date("2026-11-27T15:00:00Z"), new Date("2026-11-28T15:00:00Z")), null, "so none is ever due");
+// The timing they have when they are on.
+DM_AI_FOLLOW_MS.push(10 * 60_000, 10 * 60_000);
 const askedAt = at("2026-11-27T15:00:00Z");
 const inboundAt = at("2026-11-27T14:59:00Z");
 const windowEnds = new Date(inboundAt.getTime() + 24 * 3600_000);

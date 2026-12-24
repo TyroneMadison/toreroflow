@@ -428,6 +428,5 @@
 .ibx-fu .sent .d{background:#fff;color:#000;box-shadow:none}
 [data-theme="light"] .ibx-fu .sent .d{background:#111;color:#fff}
 .ibx-fu .d .ibx-i{width:12px;height:12px;stroke-width:2.6}
-.ibx-fu .d.quiet{box-shadow:inset 0 0 0 1.5px var(--ibx-warn)}
 .ibx-det .wa-sw .h{white-space:normal;line-height:1.35}
 .ibx-banner.ibx-12h{align-items:center;gap:10px;padding:8px 12px;border-radius:14px;font-size:12.5px;line-height:1.4}
